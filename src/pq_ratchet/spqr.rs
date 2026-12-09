@@ -1,0 +1,263 @@
+//! The Sparse Post-Quantum Ratchet (SPQR) [DR §5]: symmetric KDF chains
+//! keyed by the SCKA's epoch secrets.
+//!
+//! * `KDF_SCKA_INIT(SK_scka)` gives the root key and the two chains of
+//!   epoch 0 (one per direction).
+//! * Each new SCKA epoch key is mixed into the root key, which gives the
+//!   two chains of that epoch [DR §5.5, `KDF_SCKA_RK`].
+//! * Each message moves the sender's chain of its epoch one step, giving a
+//!   post-quantum message key `pq_mk` [DR §5.5, `KDF_SCKA_CK`]. Counters
+//!   start at 1.
+//! * Chains of the two newest epochs are kept [DR §5.7]; skipped keys are
+//!   kept for late messages, capped like the Double Ratchet's.
+
+use alloc::collections::VecDeque;
+use alloc::vec::Vec;
+use rand_core::CryptoRng;
+
+use super::braid::{Scka, SckaMessage};
+use super::kdf;
+use crate::codec::{self, Reader};
+use crate::error::{Error, Result};
+use crate::primitives::SharedSecret;
+use crate::ratchet::RatchetConfig;
+
+/// Epochs whose chains are kept.
+const KEPT_EPOCHS: usize = 2;
+
+struct Chain {
+    ck: SharedSecret,
+    n: u32,
+}
+
+struct EpochChains {
+    epoch: u64,
+    send: Chain,
+    recv: Chain,
+}
+
+struct Skipped {
+    epoch: u64,
+    n: u32,
+    mk: SharedSecret,
+}
+
+/// SPQR header data: which epoch's chain and which step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PqHeader {
+    /// The SCKA message (its `epoch − 1` names the key epoch).
+    pub scka: SckaMessage,
+    /// The message's number in the sender's chain of that epoch (from 1).
+    pub n: u32,
+}
+
+pub(crate) struct Spqr {
+    alice: bool,
+    rk: SharedSecret,
+    /// Oldest first; at most [`KEPT_EPOCHS`], consecutive epochs.
+    chains: VecDeque<EpochChains>,
+    skipped: VecDeque<Skipped>,
+    scka: Scka,
+}
+
+impl Spqr {
+    fn chains_for(alice: bool, epoch: u64, [a2b, b2a]: [SharedSecret; 2]) -> EpochChains {
+        let (send, recv) = if alice { (a2b, b2a) } else { (b2a, a2b) };
+        EpochChains { epoch, send: Chain { ck: send, n: 0 }, recv: Chain { ck: recv, n: 0 } }
+    }
+
+    /// `RatchetInitAliceSCKA` / `RatchetInitBobSCKA` [DR §5.4]. Note the
+    /// swapped chains on Bob's side.
+    pub(crate) fn init<R: CryptoRng + ?Sized>(sk_scka: &SharedSecret, alice: bool, rng: &mut R) -> Result<Self> {
+        let [rk, a2b, b2a] = kdf::scka_init(sk_scka)?;
+        let mut chains = VecDeque::with_capacity(KEPT_EPOCHS + 1);
+        chains.push_back(Self::chains_for(alice, 0, [a2b, b2a]));
+        let scka = if alice { Scka::init_alice(rng) } else { Scka::init_bob() };
+        Ok(Self { alice, rk, chains, skipped: VecDeque::new(), scka })
+    }
+
+    /// Newest epoch with chains.
+    pub(crate) fn epoch(&self) -> u64 {
+        self.chains.back().map_or(0, |c| c.epoch)
+    }
+
+    pub(crate) fn scka_state(&self) -> &'static str {
+        self.scka.state_name()
+    }
+
+    pub(crate) fn skipped_key_count(&self) -> usize {
+        self.skipped.len()
+    }
+
+    fn add_epoch(&mut self, epoch: u64, key: &SharedSecret) -> Result<()> {
+        if Some(epoch) != self.epoch().checked_add(1) {
+            return Err(Error::Malformed);
+        }
+        let [rk, a2b, b2a] = kdf::scka_rk(&self.rk, key, epoch)?;
+        self.rk = rk;
+        self.chains.push_back(Self::chains_for(self.alice, epoch, [a2b, b2a]));
+        while self.chains.len() > KEPT_EPOCHS {
+            drop(self.chains.pop_front());
+        }
+        let oldest = self.chains.front().map_or(0, |c| c.epoch);
+        self.skipped.retain(|k| k.epoch >= oldest);
+        Ok(())
+    }
+
+    /// `SCKARatchetSendKey` [DR §5.5]: the SCKA message to attach, the
+    /// message number, and `pq_mk`.
+    pub(crate) fn send_key(&mut self) -> Result<(PqHeader, SharedSecret)> {
+        let scka = self.scka.send()?;
+        let key_epoch = scka.epoch - 1;
+        let chain = &mut self.chains.iter_mut().find(|c| c.epoch == key_epoch).ok_or(Error::Malformed)?.send;
+        let n = chain.n.checked_add(1).ok_or(Error::CounterExhausted)?;
+        let (next, mk) = kdf::scka_ck(&chain.ck, n)?;
+        chain.ck = next;
+        chain.n = n;
+        Ok((PqHeader { scka, n }, mk))
+    }
+
+    /// `SCKARatchetReceiveKey` [DR §5.6]: `pq_mk` for an incoming header,
+    /// then the SCKA step. Changes `self` even on error: callers work on a
+    /// [`Self::duplicate`] and keep it only if the whole message decrypts.
+    pub(crate) fn receive_key<R: CryptoRng + ?Sized>(
+        &mut self,
+        header: &PqHeader,
+        config: &RatchetConfig,
+        rng: &mut R,
+    ) -> Result<SharedSecret> {
+        header.scka.check()?;
+        let key_epoch = header.scka.epoch - 1;
+        let n = header.n;
+        if n == 0 || n == u32::MAX {
+            return Err(Error::Malformed);
+        }
+        let mk = if let Some(i) = self.skipped.iter().position(|k| k.epoch == key_epoch && k.n == n) {
+            self.skipped.remove(i).map(|k| k.mk).ok_or(Error::DuplicateMessage)?
+        } else {
+            let chain = &mut self.chains.iter_mut().find(|c| c.epoch == key_epoch).ok_or(Error::DuplicateMessage)?.recv;
+            if n <= chain.n {
+                return Err(Error::DuplicateMessage);
+            }
+            if n - chain.n - 1 > config.max_skip {
+                return Err(Error::TooManySkippedMessages);
+            }
+            let mut skipped = Vec::new();
+            let mk = loop {
+                let step = chain.n + 1;
+                let (next, mk) = kdf::scka_ck(&chain.ck, step)?;
+                chain.ck = next;
+                chain.n = step;
+                if step == n {
+                    break mk;
+                }
+                skipped.push(Skipped { epoch: key_epoch, n: step, mk });
+            };
+            self.skipped.extend(skipped);
+            while self.skipped.len() > config.max_skipped_keys {
+                drop(self.skipped.pop_front());
+            }
+            mk
+        };
+        if let Some((epoch, key)) = self.scka.receive(&header.scka, rng)? {
+            self.add_epoch(epoch, &key)?;
+        }
+        Ok(mk)
+    }
+
+    /// An independent copy, for all-or-nothing processing.
+    pub(crate) fn duplicate(&self) -> Self {
+        let dup = |c: &Chain| Chain { ck: c.ck.duplicate(), n: c.n };
+        Self {
+            alice: self.alice,
+            rk: self.rk.duplicate(),
+            chains: self
+                .chains
+                .iter()
+                .map(|c| EpochChains { epoch: c.epoch, send: dup(&c.send), recv: dup(&c.recv) })
+                .collect(),
+            skipped: self.skipped.iter().map(|k| Skipped { epoch: k.epoch, n: k.n, mk: k.mk.duplicate() }).collect(),
+            scka: self.scka.duplicate(),
+        }
+    }
+
+    /// `alice u8 | RK 32 | chain count u8 | count × (epoch u64 | CKs 32 |
+    /// Ns u32 | CKr 32 | Nr u32) | skipped count u32 | count × (epoch u64 |
+    /// n u32 | mk 32) | SCKA state`.
+    pub(crate) fn write_state(&self, out: &mut Vec<u8>) -> Result<()> {
+        out.push(u8::from(self.alice));
+        out.extend_from_slice(self.rk.as_bytes());
+        out.push(u8::try_from(self.chains.len()).map_err(|_| Error::Malformed)?);
+        for c in &self.chains {
+            codec::put_u64(out, c.epoch);
+            out.extend_from_slice(c.send.ck.as_bytes());
+            codec::put_u32(out, c.send.n);
+            out.extend_from_slice(c.recv.ck.as_bytes());
+            codec::put_u32(out, c.recv.n);
+        }
+        codec::put_u32(out, codec::len_u32(self.skipped.len())?);
+        for k in &self.skipped {
+            codec::put_u64(out, k.epoch);
+            codec::put_u32(out, k.n);
+            out.extend_from_slice(k.mk.as_bytes());
+        }
+        self.scka.write_state(out)
+    }
+
+    /// Strict inverse of [`Self::write_state`].
+    pub(crate) fn read_state(r: &mut Reader<'_>, config: &RatchetConfig) -> Result<Self> {
+        let alice = r.flag()?;
+        let rk = SharedSecret::from_bytes(r.array()?);
+        let count = usize::from(r.u8()?);
+        if count == 0 || count > KEPT_EPOCHS {
+            return Err(Error::Malformed);
+        }
+        let mut chains = VecDeque::with_capacity(KEPT_EPOCHS + 1);
+        for _ in 0..count {
+            let epoch = r.u64()?;
+            let send = Chain { ck: SharedSecret::from_bytes(r.array()?), n: r.u32()? };
+            let recv = Chain { ck: SharedSecret::from_bytes(r.array()?), n: r.u32()? };
+            if chains.back().is_some_and(|p: &EpochChains| p.epoch.checked_add(1) != Some(epoch)) {
+                return Err(Error::Malformed);
+            }
+            chains.push_back(EpochChains { epoch, send, recv });
+        }
+        let oldest = chains.front().map_or(0, |c| c.epoch);
+        let newest = chains.back().map_or(0, |c| c.epoch);
+        let n = r.count(44)?;
+        if n > config.max_skipped_keys {
+            return Err(Error::Malformed);
+        }
+        let mut skipped = VecDeque::with_capacity(n);
+        for _ in 0..n {
+            let (epoch, n) = (r.u64()?, r.u32()?);
+            if epoch < oldest || epoch > newest {
+                return Err(Error::Malformed);
+            }
+            skipped.push_back(Skipped { epoch, n, mk: SharedSecret::from_bytes(r.array()?) });
+        }
+        let scka = Scka::read_state(r)?;
+        // The SCKA is at epoch `newest + 1` (still exchanging) or, on the
+        // encapsulating side right after encapsulating, at `newest`.
+        let e = scka.epoch();
+        if e != newest && Some(e) != newest.checked_add(1) {
+            return Err(Error::Malformed);
+        }
+        Ok(Self { alice, rk, chains, skipped, scka })
+    }
+
+    /// Test-only: does any secret currently held equal `secret`?
+    #[cfg(test)]
+    pub(crate) fn holds(&self, secret: &SharedSecret) -> bool {
+        self.rk == *secret
+            || self.chains.iter().any(|c| c.send.ck == *secret || c.recv.ck == *secret)
+            || self.skipped.iter().any(|k| k.mk == *secret)
+    }
+}
+
+#[cfg(test)]
+impl Spqr {
+    pub(crate) fn duplicate_rk_for_test(&self) -> SharedSecret {
+        self.rk.duplicate()
+    }
+}

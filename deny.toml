@@ -1,0 +1,31 @@
+# cargo-deny configuration: https://embarkstudios.github.io/cargo-deny/
+# Checked with cargo-deny 0.22. Run: `cargo deny check`.
+
+[graph]
+# Check optional dependencies too (aes-gcm, reed-solomon-simd).
+all-features = true
+
+[licenses]
+# Only permissive licenses compatible with "Apache-2.0 OR MIT". Anything
+# else (for example AGPL-3.0, as used by libsignal) fails the check.
+allow = ["Apache-2.0", "MIT", "BSD-3-Clause", "Unicode-3.0"]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"
+# Every dependency must name a version.
+wildcards = "deny"
+# Accepted duplicate: reed-solomon-simd 3.1 still uses cpufeatures 0.2,
+# the RustCrypto crates use 0.3. Tiny, no unsafe API exposed to us.
+skip = [{ crate = "cpufeatures@0.2.17", reason = "reed-solomon-simd 3.1 has not moved to 0.3 yet" }]
+
+[advisories]
+# Vulnerabilities always fail; also fail on yanked crates and on
+# unmaintained or unsound crates anywhere in the graph.
+yanked = "deny"
+unmaintained = "all"
+unsound = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

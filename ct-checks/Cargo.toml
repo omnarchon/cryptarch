@@ -1,0 +1,22 @@
+[package]
+name = "pqratchet-ct-checks"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+description = "dudect timing checks for pqratchet's own glue code (not published)."
+
+[dependencies]
+pqratchet = { path = "..", features = ["experimental-spqr"] }
+dudect-bencher = "0.7.0"
+rand = "0.10"
+chacha20 = { version = "0.10.2", default-features = false, features = ["rng"] }
+rand_core = { version = "0.10.1", default-features = false }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = false
+lto = "thin"
+codegen-units = 1

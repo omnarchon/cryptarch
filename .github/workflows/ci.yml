@@ -1,0 +1,102 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: rustfmt }
+      - run: cargo fmt --all --check
+
+  clippy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: clippy }
+      - run: cargo clippy --all-targets --all-features -- -D warnings
+
+  test:
+    strategy:
+      matrix:
+        toolchain: [stable, "1.88"]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with: { toolchain: "${{ matrix.toolchain }}" }
+      - run: cargo test --all-features
+      - run: cargo test --no-default-features
+
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo doc --no-deps --all-features
+        env: { RUSTDOCFLAGS: -D warnings }
+      - run: cargo doc --no-deps
+        env: { RUSTDOCFLAGS: -D warnings }
+
+  bench-and-ct-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # Compile only: timings on shared CI runners are too noisy to gate on.
+      - run: cargo bench --all-features --no-run
+      - run: cd ct-checks && cargo build --release
+
+  no_std-and-wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "wasm32-unknown-unknown,thumbv7em-none-eabihf" }
+      - run: cargo build --target wasm32-unknown-unknown --all-features
+      - run: cargo build --target thumbv7em-none-eabihf
+      - run: cargo build --target thumbv7em-none-eabihf --features experimental-spqr
+
+  miri:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with: { components: miri }
+      # Library unit tests only; the vector suites are too slow under Miri.
+      - run: cargo miri test --lib
+
+  fuzz-short:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - run: cargo install cargo-fuzz --locked
+      # Two minutes per target on every PR; longer runs belong in a nightly job.
+      - run: |
+          cd fuzz
+          mkdir -p corpus/pq_session_decrypt
+          for t in wire_decode session_decrypt session_accept storage_import pq_session_decrypt; do
+            cargo +nightly fuzz run "$t" "corpus/$t" -- -max_total_time=120 -max_len=8192
+          done
+
+  supply-chain:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: rustsec/audit-check@v2
+        with: { token: "${{ secrets.GITHUB_TOKEN }}" }

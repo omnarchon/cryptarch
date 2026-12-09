@@ -1,0 +1,85 @@
+//! The one error type for the whole crate.
+//!
+//! Variants say *what kind* of thing went wrong, never anything about secret
+//! values, so they are safe to log.
+
+use core::fmt;
+
+/// Everything that can go wrong in `pqratchet`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Error {
+    /// A public key could not be parsed, or is a weak / low-order key.
+    InvalidKey,
+    /// A byte string had the wrong length.
+    InvalidLength,
+    /// A signature did not verify.
+    InvalidSignature,
+    /// A KEM ciphertext had the wrong length.
+    InvalidCiphertext,
+    /// An X25519 exchange produced an all-zero result (the other side sent a
+    /// low-order point). Rejected because it would contribute no secrecy.
+    NonContributoryDh,
+    /// Authenticated decryption failed: wrong key, or the data was tampered with.
+    Decrypt,
+    /// Encryption failed (for example, the message is too long for the AEAD).
+    Encrypt,
+    /// The key derivation function was asked for an impossible output length.
+    KdfOutputLength,
+    /// The initial message names a prekey we do not hold. This is also what a
+    /// reused one-time prekey looks like, because one-time prekeys are deleted
+    /// after their first use.
+    UnknownPreKey,
+    /// A ratchet message would need more skipped message keys than the
+    /// configured limit (`RatchetConfig::max_skip`). Nothing was changed.
+    TooManySkippedMessages,
+    /// A ratchet message was already decrypted, or its key was deleted
+    /// (it arrived too late). Nothing was changed.
+    DuplicateMessage,
+    /// This side cannot send yet: Bob must receive Alice's first message
+    /// before he can reply.
+    NoSendingChain,
+    /// A chain has sent 2^32 - 1 messages; no more can be sent on it.
+    CounterExhausted,
+    /// Bytes from the network or from storage did not parse: wrong length,
+    /// unknown type, bad flags, or trailing data. Nothing was changed.
+    Malformed,
+    /// The bytes use a format version this build does not understand.
+    UnsupportedVersion,
+    /// The message (or saved state) is larger than this crate accepts.
+    MessageTooLarge,
+    /// A prekey message belongs to a different session than the one it was
+    /// given to (for example, the peer reinstalled and started over). Start
+    /// a new session with [`crate::Session::accept`] if that is expected.
+    WrongSession,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let s = match self {
+            Error::InvalidKey => "invalid or weak public key",
+            Error::InvalidLength => "invalid length",
+            Error::InvalidSignature => "signature verification failed",
+            Error::InvalidCiphertext => "invalid KEM ciphertext",
+            Error::NonContributoryDh => "non-contributory Diffie-Hellman result",
+            Error::Decrypt => "decryption failed",
+            Error::Encrypt => "encryption failed",
+            Error::KdfOutputLength => "invalid KDF output length",
+            Error::UnknownPreKey => "unknown or already used prekey",
+            Error::TooManySkippedMessages => "too many skipped messages",
+            Error::DuplicateMessage => "duplicate or expired message",
+            Error::NoSendingChain => "cannot send before receiving the first message",
+            Error::CounterExhausted => "message counter exhausted",
+            Error::Malformed => "malformed encoding",
+            Error::UnsupportedVersion => "unsupported format version",
+            Error::MessageTooLarge => "message too large",
+            Error::WrongSession => "message belongs to a different session",
+        };
+        f.write_str(s)
+    }
+}
+
+impl core::error::Error for Error {}
+
+/// Shorthand for `Result<T, pqratchet::Error>`.
+pub type Result<T> = core::result::Result<T, Error>;

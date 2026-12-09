@@ -1,0 +1,6 @@
+/target
+/chat-data/
+/fuzz/target/
+/fuzz/artifacts/
+/fuzz/coverage/
+/ct-checks/target/

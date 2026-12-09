@@ -1,0 +1,70 @@
+[package]
+name = "pqratchet"
+version = "0.1.0-alpha"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0 OR MIT"
+description = "Experimental, unaudited Signal-style end-to-end encryption (PQXDH + ratchets) with hybrid post-quantum protection. Do not use to protect real people yet."
+readme = "README.md"
+keywords = ["cryptography", "e2ee", "post-quantum", "pqxdh", "double-ratchet"]
+categories = ["cryptography", "no-std"]
+# Test vectors are large and only needed for `cargo test`; the fuzz and
+# timing-check crates and CI files are development-only.
+exclude = ["tests/vectors/**", "fuzz/**", "ct-checks/**", ".github/**"]
+repository = "https://github.com/kya-chahiye/pqratchet"
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+default = []
+# Optional AES-256-GCM AEAD (ChaCha20-Poly1305 is the default and always available).
+aes-gcm = ["dep:aes-gcm"]
+# EXPERIMENTAL: the post-quantum Triple Ratchet (SPQR, milestone M4).
+# Unaudited and newer than the rest; the wire and storage formats may change.
+experimental-spqr = ["dep:reed-solomon-simd"]
+
+[dependencies]
+ml-kem = { version = "0.3.4", default-features = false, features = ["zeroize"] }
+x25519-dalek = { version = "3.0.0", default-features = false, features = ["zeroize", "static_secrets", "precomputed-tables"] }
+ed25519-dalek = { version = "3.0.0", default-features = false, features = ["zeroize", "rand_core", "fast"] }
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "zeroize"] }
+aes-gcm = { version = "0.11.1", default-features = false, features = ["alloc", "aes", "zeroize"], optional = true }
+hkdf = { version = "0.13.0", default-features = false }
+hmac = { version = "0.13.0", default-features = false, features = ["zeroize"] }
+sha2 = { version = "0.11.3", default-features = false }
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc", "zeroize_derive"] }
+subtle = { version = "2.6.1", default-features = false }
+rand_core = { version = "0.10.1", default-features = false }
+# Erasure coding (not cryptography) for the post-quantum ratchet's chunks.
+reed-solomon-simd = { version = "3.1.0", default-features = false, optional = true }
+
+[dev-dependencies]
+# `hazmat` exposes deterministic encapsulation, needed only to check NIST/Wycheproof vectors.
+ml-kem = { version = "0.3.4", default-features = false, features = ["zeroize", "hazmat"] }
+chacha20 = { version = "0.10.2", default-features = false, features = ["rng"] }
+getrandom = { version = "0.4.4", features = ["sys_rng"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hex = "0.4"
+# Benchmarks only (`cargo bench`); no plotting or rayon, to keep the tree small.
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "pqratchet"
+harness = false
+required-features = ["experimental-spqr"]
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(pqratchet_ct)"] }
+
+[lints.clippy]
+unwrap_used = "warn"
+panic_in_result_fn = "warn"
+std_instead_of_core = "warn"
+std_instead_of_alloc = "warn"

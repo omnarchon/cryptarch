@@ -1,0 +1,28 @@
+
+running 11 benches
+bench kdf_ck                    seeded with 0xb28a75d92d3ff5ce
+bench kdf_ck                    ... : n == +0.064M, max t = -1.08411, max tau = -0.00427, (5/tau)^2 = 1371134
+bench kdf_hybrid                seeded with 0xf706b43313e3d993
+bench kdf_hybrid                ... : n == +0.100M, max t = +2.73581, max tau = +0.00866, (5/tau)^2 = 333362
+bench kdf_rk                    seeded with 0x740f0987e2f266f3
+bench kdf_rk                    ... : n == +0.100M, max t = -2.48959, max tau = -0.00788, (5/tau)^2 = 402865
+bench leaky_control             seeded with 0x0704a226ce344831
+bench leaky_control             ... : n == +0.067M, max t = +2040.99174, max tau = +7.89760, (5/tau)^2 = 0
+bench mlkem1024_decapsulate     seeded with 0xdc733a2c198beeb0
+bench mlkem1024_decapsulate     ... : n == +0.033M, max t = -1.79681, max tau = -0.00990, (5/tau)^2 = 255256
+bench mlkem768_decapsulate      seeded with 0x906d2e1eaee09e96
+bench mlkem768_decapsulate      ... : n == +0.026M, max t = +2.36495, max tau = +0.01480, (5/tau)^2 = 114120
+bench pq_session_reject_forgery seeded with 0x88cfd197c7423b15
+bench pq_session_reject_forgery ... : n == +0.031M, max t = -2.99454, max tau = -0.01700, (5/tau)^2 = 86475
+bench session_reject_forgery    seeded with 0x4f25d3818ff14585
+bench session_reject_forgery    ... : n == +0.050M, max t = -2.21390, max tau = -0.00993, (5/tau)^2 = 253617
+bench shared_secret_eq          seeded with 0x2d0fe90861de2abe
+bench shared_secret_eq          ... : n == +0.044M, max t = +1.24769, max tau = +0.00595, (5/tau)^2 = 706226
+bench storage_reject_tampered   seeded with 0x6309db640886a7ec
+bench storage_reject_tampered   ... : n == +0.048M, max t = -2.35881, max tau = -0.01080, (5/tau)^2 = 214436
+bench x25519                    seeded with 0xa6d73ce5dd3f7646
+bench x25519                    ... : n == +0.005M, max t = -1.57762, max tau = -0.02306, (5/tau)^2 = 46998
+
+dudect benches complete
+
+EXIT 0

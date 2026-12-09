@@ -1,0 +1,53 @@
+[package]
+name = "pqratchet-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+pqratchet = { path = "..", features = ["experimental-spqr"] }
+chacha20 = { version = "0.10.2", default-features = false, features = ["rng"] }
+rand_core = { version = "0.10.1", default-features = false }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "wire_decode"
+path = "fuzz_targets/wire_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "session_decrypt"
+path = "fuzz_targets/session_decrypt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "session_accept"
+path = "fuzz_targets/session_accept.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "storage_import"
+path = "fuzz_targets/storage_import.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pq_session_decrypt"
+path = "fuzz_targets/pq_session_decrypt.rs"
+test = false
+doc = false
+bench = false

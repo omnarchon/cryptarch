@@ -1,0 +1,655 @@
+# pqratchet specification (draft)
+
+Status: **draft, covers M0 to M5** (M4, §19–§23, is experimental and behind the `experimental-spqr` feature; M5 adds §24–§25 on timing and the supply chain). Reviewers should be able to check the code
+against this document line by line. Section numbers in brackets refer to
+Signal's PQXDH specification, revision 3 (2023-05-24, last updated
+2024-01-23), <https://signal.org/docs/specifications/pqxdh/>, or, when
+marked `DR`, to Signal's Double Ratchet specification, revision 4
+(2025-11-04), <https://signal.org/docs/specifications/doubleratchet/>.
+
+## 1. Primitives (M0)
+
+| Name in this doc | Algorithm | Crate | Notes |
+|------------------|-----------|-------|-------|
+| `DH` | X25519, RFC 7748 | `x25519-dalek` 3.0 | All-zero outputs rejected (`NonContributoryDh`). |
+| `SIG` | Ed25519, RFC 8032 | `ed25519-dalek` 3.0 | `verify_strict`; weak public keys rejected. |
+| `PQKEM` | ML-KEM-1024, FIPS 203 | `ml-kem` 0.3.4 | Private keys stored as 64-byte seed `d‖z`. |
+| `PQKEM-R` | ML-KEM-768, FIPS 203 | `ml-kem` 0.3.4 | The PQ ratchet (M4, §20). |
+| `AEAD` | ChaCha20-Poly1305, RFC 8439 | `chacha20poly1305` 0.11 | AES-256-GCM optional (`aes-gcm` feature). |
+| `HKDF` | HKDF, RFC 5869, SHA-256 / SHA-512 | `hkdf` 0.13, `sha2` 0.11 | |
+| `HMAC` | HMAC-SHA-256, RFC 2104 | `hmac` 0.13, `sha2` 0.11 | Added in M2 for `KDF_CK`. |
+
+Known-answer tests: RFC 7748 §5.2 and §6.1, RFC 8032 §7.1 test 1, RFC 8439
+§2.8.2, RFC 5869 A.1 and A.3, NIST ACVP ML-KEM keyGen / encapDecap
+(768 and 1024), Wycheproof (x25519, ed25519, chacha20_poly1305,
+hkdf_sha256/512, mlkem_768, mlkem_1024, mlkem_1024_encaps).
+
+## 2. Identity keys
+
+Each user has one Ed25519 key pair `IK`. For Diffie-Hellman the same key is
+converted to X25519:
+
+* private: the first 32 bytes of `SHA-512(seed)` (RFC 8032 §5.1.5), which
+  X25519 then clamps; this is the same scalar Ed25519 signs with.
+* public: the Edwards point mapped to its Montgomery u-coordinate.
+
+**Deviation D1.** Signal uses XEdDSA, where the identity key is an X25519 key
+that can also sign. We use Ed25519 plus the standard conversion because it
+needs only the most widely used crates (decision recorded in the plan). Both
+designs use one key for signing and DH; see Thormarker, "On using the same
+key pair for Ed25519 and an X25519 based KEM", ePrint 2021/509. XEdDSA can be
+revisited after review.
+
+## 3. PQXDH parameters [§2.2]
+
+| Parameter | Value |
+|-----------|-------|
+| curve | curve25519 |
+| hash | SHA-512 |
+| info | `pqratchet_CURVE25519_SHA-512_ML-KEM-1024` |
+| pqkem | ML-KEM-1024 |
+| AEAD | ChaCha20-Poly1305 (used from M2 on) |
+| `EncodeEC(PK)` | `0x05 ‖ PK` (32-byte little-endian u-coordinate) |
+| `EncodeKEM(PK)` | `0x21 ‖ PK` (1568-byte FIPS 203 encoding) |
+
+The type bytes keep the two encodings disjoint, as the spec requires.
+`0x21` (ML-KEM-1024) and `0x20` (ML-KEM-768) are **our own** values.
+pqratchet is not wire-compatible with Signal and does not try to be.
+
+`KDF(KM)` [§2.5] = HKDF-SHA-512 with salt = 64 zero bytes, input key
+material `F ‖ KM` where `F` = 32 bytes of `0xFF`, info as above, 32-byte
+output.
+
+## 4. Prekeys and bundles [§3.2]
+
+Bob holds:
+
+* `SPK_B`: signed X25519 prekey; `Sig(IK_B, EncodeEC(SPK_B))`.
+* `PQSPK_B`: signed last-resort ML-KEM-1024 prekey; `Sig(IK_B, EncodeKEM(PQSPK_B))`.
+* `PQOPK_B[i]`: signed one-time ML-KEM-1024 prekeys, same signature form.
+* `OPK_B[i]`: unsigned one-time X25519 prekeys.
+
+Every prekey has a `u32` identifier, unique per `PreKeySecrets`. Identifiers
+are not signed; per [§4.10] they are not security-critical.
+
+A bundle handed to Alice contains `IK_B`, `SPK_B`, **one** KEM prekey (a
+one-time one if available, otherwise the last-resort one) and at most one
+`OPK_B`. `PreKeyUpload::next_bundle` models the server doing this.
+
+## 5. Alice: `initiate` [§3.3]
+
+1. Verify both signatures with `IK_B` (strict Ed25519). Abort on failure.
+2. Generate ephemeral `EK_A`.
+3. `DH1 = DH(IK_A, SPK_B)`, `DH2 = DH(EK_A, IK_B)`, `DH3 = DH(EK_A, SPK_B)`,
+   and if `OPK_B` is present `DH4 = DH(EK_A, OPK_B)`. Abort if any is all zero.
+4. `(CT, SS) = PQKEM-ENC(PQPK_B)`.
+5. `SK = KDF(DH1 ‖ DH2 ‖ DH3 [‖ DH4] ‖ SS)`.
+6. `AD = IK_A ‖ IK_B` (see D2).
+7. Send `InitialMessage { IK_A, EK_A, CT, id(SPK_B), id(PQPK_B), id(OPK_B)? }`.
+8. `EK_A` private, the DH outputs and `SS` are wiped when they go out of scope.
+
+**Deviation D2.** The spec says `AD = EncodeEC(IK_A) ‖ EncodeEC(IK_B)`. Our
+identity keys are Ed25519, so AD contains the two raw 32-byte Ed25519 public
+keys (64 bytes total). Same purpose (binding both identities), different bytes.
+
+The spec's optional extra AD (usernames, certificates) is left to the
+application.
+
+**KEM binding [§4.13].** ML-KEM's shared secret hashes the encapsulation key,
+so, as the spec allows, `PQPK_B` is not added to AD.
+
+## 6. Bob: `accept` / `accept_with` [§3.4]
+
+1. Reject a ciphertext that is not exactly 1568 bytes.
+2. Look up `SPK_B`, the KEM prekey (one-time first, then last-resort) and, if
+   named, `OPK_B`. Unknown id → `UnknownPreKey`. This is also what a reused
+   one-time prekey produces, because used ones are deleted.
+3. Recompute `DH1..DH4`, decapsulate `SS`, derive `SK` and `AD` as in §5.
+4. Run the caller's `confirm` step (from M2 on: decrypt Alice's first message).
+   If it fails, return its error; **nothing is deleted** and `SK` is wiped.
+5. Delete the used `OPK_B` and the used `PQOPK_B` (if it was one-time). The
+   last-resort KEM prekey and the signed prekey are kept.
+
+**Deviation D3 (resolved in M2).** The spec's initial message includes the
+first AEAD ciphertext, and Bob only deletes one-time keys after it decrypts.
+`ratchet::DoubleRatchet::accept` does exactly this: it calls `accept_with`
+with "start the ratchet and decrypt Alice's first message" as the confirm
+step. The bare `handshake::accept` (which deletes immediately) remains for
+handshake-only tests and should not be used by applications.
+
+## 7. Extra checks beyond the spec
+
+* Strict Ed25519 verification; weak (small-order) identity keys rejected.
+* All-zero X25519 results rejected (catches low-order `OPK_B`, `SPK_B`, `EK_A`).
+* Corrupted ML-KEM ciphertexts of the right length do not error (implicit
+  rejection); they produce an unrelated `SK`, caught by AEAD from M2 on.
+
+## 8. Open questions for review
+
+* **Replay without one-time prekeys [§4.2].** When the server has run out of
+  `OPK_B`, an initial message can be replayed and Bob will accept it again,
+  starting a second ratchet with the same keys. The spec leaves mitigation
+  optional. M3 decision: the crate stays storage-free, so it exposes a
+  public `handshake_id` (§15) and the docs tell applications to keep the
+  ids of accepted handshakes and refuse repeats. Review whether a built-in
+  `ReplayStore` trait would be better.
+* **Signed prekey rotation schedule.** `rotate_signed_prekey` /
+  `remove_signed_prekey` exist; the policy (e.g. rotate weekly, delete after a
+  grace period) is the application's and should be recommended in the docs.
+* **Hash choice.** SHA-512 in the handshake (matching the PQXDH example
+  parameters), SHA-256 in the Double Ratchet (§9). Both are allowed by the
+  specs; review whether one hash throughout is preferable.
+* **Header encryption [DR §4].** Not implemented. Headers (ratchet key,
+  counters) are visible to the server, as in Signal's main protocol.
+* **Skipped-key limits (§11).** The defaults are our choice; the spec gives
+  only the example of 1000.
+
+## 9. Double Ratchet parameters (M2) [DR §5.2, §7.1]
+
+| Function | Definition |
+|----------|------------|
+| `GENERATE_DH`, `DH` | X25519 (`dh` wrapper; all-zero results rejected) |
+| `KDF_RK(rk, dh_out)` | HKDF-SHA-256, salt = `rk`, IKM = `dh_out`, info = `pqratchet_DoubleRatchet_RootKey`, 64 bytes → `rk' = out[0..32]`, `ck = out[32..64]` |
+| `KDF_CK(ck)` | `mk = HMAC-SHA-256(ck, 0x01)`, `ck' = HMAC-SHA-256(ck, 0x02)` |
+| Message-key expansion | HKDF-SHA-256, salt = 32 zero bytes, IKM = `mk`, info = `pqratchet_DoubleRatchet_MessageKey`, 44 bytes → AEAD key `out[0..32]`, nonce `out[32..44]` |
+| `ENCRYPT(mk, pt, ad)` | ChaCha20-Poly1305 with the derived key and nonce (see D4) |
+| `HEADER(dh, pn, n)` | `dh` (32 bytes) ‖ `pn` (u32 big-endian) ‖ `n` (u32 big-endian), 40 bytes |
+| `CONCAT(ad, header)` | `len(ad)` (u32 big-endian) ‖ `ad` ‖ `header` |
+
+Initialisation [DR §7.1]: `SK` is the PQXDH output, `AD` is the PQXDH `AD`
+(`IK_A ‖ IK_B`, 64 bytes), and Bob's signed prekey `SPK_B` is his initial
+ratchet key pair (Alice's `DHr`). Alice runs `RatchetInitAlice` and encrypts
+her first message straight away; Bob runs `RatchetInitBob` inside the PQXDH
+confirm step (D3).
+
+Both sides use SHA-256 for every ratchet KDF. Independent check: the KDFs
+are compared with Python `hmac`/`hashlib` in `src/ratchet/kdf.rs`, and two
+whole messages are compared with a separate Python implementation
+(`tests/vectors/gen_ratchet_kat.py`, pyca/cryptography for X25519 and
+ChaCha20-Poly1305).
+
+**Deviation D4.** The spec's recommended `ENCRYPT` is AES-256-CBC +
+HMAC-SHA-256 with keys and IV derived from `mk` by HKDF. We use
+ChaCha20-Poly1305 (project decision), keeping the same idea: the AEAD key
+and nonce are both derived from `mk` with HKDF, so no random nonce is sent.
+This is safe because each `mk` encrypts exactly one message (§10).
+
+**Deviation D5 (temporary).** The header is not versioned and messages are
+`header ‖ ciphertext`. The versioned wire format is M3; changing it then
+changes the bytes that go into `CONCAT`, which is fine before any release.
+
+## 10. Encrypt and decrypt [DR §3.4, §3.5]
+
+`encrypt` follows `RatchetEncrypt`. It refuses to run before a sending chain
+exists (Bob before his first received message: `NoSendingChain`) and when
+`Ns` would reach 2^32 − 1 (`CounterExhausted`). State changes only after the
+AEAD call succeeds.
+
+`decrypt` follows `RatchetDecrypt`, in three cases:
+
+1. `(dh, n)` is in the skipped-key cache: decrypt with that key, then delete
+   it. If decryption fails, the key stays.
+2. `dh == DHr`: `n < Nr` → `DuplicateMessage`. Otherwise derive (without
+   storing) the skipped keys `Nr..n`, the key for `n` and the next chain key;
+   decrypt; commit only on success.
+3. New `dh`: derive (without storing) the rest of the old receiving chain up
+   to `pn`, run the receiving half of `DHRatchet`, derive the new chain up to
+   `n`, decrypt. Only **after** decryption succeeds is the new sending key
+   pair generated and the sending half of `DHRatchet` run, and then
+   everything is committed.
+
+This is the spec's "if an exception is raised, discard any changes to the
+state" made concrete: no forged, replayed or corrupted message can change the
+state, start a DH ratchet step, or fill the skipped-key cache. A header with
+`n = 2^32 − 1` is rejected (`CounterExhausted`) because no honest sender
+produces it.
+
+A replayed message from a receiving chain that has since been replaced looks
+like case 3 with an unknown key; it fails as `Decrypt`, not
+`DuplicateMessage`.
+
+## 11. Skipped message keys and deletion [DR §3.2, §8.4]
+
+`RatchetConfig` (defaults in brackets):
+
+* `max_skip` [1000]: most keys one message may make us derive per chain, for
+  the old chain (`pn − Nr`) and the new chain (`n − Nr`) separately. Over the
+  limit → `TooManySkippedMessages`, nothing changed. This bounds the work an
+  attacker can cause per message to `2 × max_skip` HMACs.
+* `max_skipped_keys` [2000]: total stored. When over, the oldest keys are
+  deleted first.
+* `max_chain_age` [5]: keys from a receiving chain are deleted once that
+  many newer receiving chains exist (one per change of direction by the
+  other side). Event-based, not time-based, as the spec prefers.
+
+Deletion and wiping:
+
+* Every chain key, message key and root key is a `SharedSecret`, which is
+  not `Clone` and is zeroized on drop. Replacing a field drops (and wipes)
+  the old value, so the previous chain key is gone after each step.
+* Ratchet private keys are `dh::PrivateKey` (x25519-dalek `StaticSecret`,
+  zeroized on drop) and are replaced at each DH ratchet step.
+* A skipped key is removed from the cache, and wiped, as soon as it decrypts
+  its message.
+* Unit tests check that, after use, neither side holds the message key,
+  the chain key it came from, or an old root key
+  (`src/ratchet/mod.rs` tests).
+
+Bob's signed prekey is **copied** into his ratchet as his first ratchet
+key. The copy is replaced at his first DH ratchet step; the original stays
+in `PreKeySecrets` until the application rotates it (§8).
+
+## 12. Our own regression vector
+
+`tests/vectors/ratchet_regression.txt` holds three messages (Alice's first,
+Bob's reply, Alice's answer) produced from fixed seeds through the full
+PQXDH + Double Ratchet path. Any change to these bytes is a compatibility
+break and must be listed in `CHANGELOG.md`.
+
+## 13. Wire format (M3)
+
+All integers big-endian. Every encoding starts `version (u8) = 0x01 | kind (u8)`.
+Parsing is strict: exact field sizes, no trailing bytes, unknown flag bits
+rejected (`Malformed`), unknown version rejected (`UnsupportedVersion`).
+Parsers do not panic and allocate at most the input size (fuzzed, §17).
+
+**Ratchet message, kind `0x02`** (66 + plaintext bytes for a 0-byte body is
+not allowed; minimum ciphertext is the 16-byte tag):
+
+| Field | Size |
+|-------|------|
+| version, kind | 1 + 1 |
+| header: `DHs` public key, `PN`, `N` | 32 + 4 + 4 |
+| ciphertext length `L` | 4 (`16 ≤ L ≤ 2^20 + 16`) |
+| AEAD ciphertext with tag | `L` |
+
+**Prekey message, kind `0x01`**: what Alice sends until her first reply
+arrives (§14).
+
+| Field | Size |
+|-------|------|
+| version, kind | 1 + 1 |
+| flags (bit 0: one-time prekey id present; other bits must be 0) | 1 |
+| `IK_A` (Ed25519 public key) | 32 |
+| `EK_A` (X25519 public key) | 32 |
+| signed prekey id, KEM prekey id | 4 + 4 |
+| one-time prekey id (only if flag bit 0) | 4 |
+| ML-KEM-1024 ciphertext | 1568 |
+| ratchet message body (header, `L`, ciphertext, as above) | 48 + `L` |
+
+**Prekey bundle, kind `0x03`**:
+
+| Field | Size |
+|-------|------|
+| version, kind, flags (bit 0: one-time prekey present) | 3 |
+| `IK_B` | 32 |
+| signed prekey id, `SPK_B`, signature | 4 + 32 + 64 |
+| KEM prekey id, ML-KEM-1024 encapsulation key, signature | 4 + 1568 + 64 |
+| one-time prekey id, `OPK_B` (only if flag bit 0) | 4 + 32 |
+
+Bundle decoding does not verify signatures; `Session::initiate` always
+does (`PreKeyBundle::verify`).
+
+The maximum plaintext is 1 MiB (`wire::MAX_PLAINTEXT_LEN`); larger payloads
+should be encrypted separately with their key sent in a message.
+
+Our own format, not Signal's. The bare M2 encoding
+(`ratchet::Message::to_bytes`, no version byte) is kept for low-level use
+and the M2 regression vectors only.
+
+## 14. Sessions (M3)
+
+`Session` composes §5, §6 and §10 and adds:
+
+* **Associated data.** The ratchet's `AD` is `IK_A || IK_B ||
+  "pqratchet_Session_v1"` (PQXDH §3.3 allows appending information to AD).
+  The label binds every message to this session format and wire version.
+  The low-level `DoubleRatchet::initiate` / `accept` keep plain
+  `IK_A || IK_B`, so `Session` and raw-ratchet peers do not interoperate.
+* **Prekey messages until acknowledged.** Until Alice has decrypted any
+  message from Bob, every message she sends is a prekey message carrying the
+  same PQXDH initial message. Bob can therefore start the session from
+  whichever arrives first; later ones are routed to `Session::decrypt`,
+  which accepts a prekey message only if its handshake id (§15) equals the
+  session's, and otherwise returns `WrongSession`. Alice never accepts
+  prekey messages.
+* **One-time prekeys** are deleted only after the first message decrypts
+  (unchanged from M2, §6).
+* All-or-nothing: a failed `accept` leaves `PreKeySecrets` unchanged; a
+  failed `decrypt` leaves the session unchanged.
+
+## 15. Handshake id (M3)
+
+`handshake_id = SHA-256("pqratchet_HandshakeId" || flags || IK_A || EK_A ||
+ids || KEM ciphertext)`, that is, over the prekey-message fields before the
+ratchet body. Public; the same on both sides. Used to match re-sent prekey
+messages to their session and offered to applications as a replay-cache key.
+
+## 16. Safety numbers (M3)
+
+Per identity key `IK` (32-byte Ed25519 public key):
+`h_1 = SHA-512(0x0001 || "pqratchet_SafetyNumber" || IK)`,
+`h_{i+1} = SHA-512(h_i || IK)` up to `h_5200`. The first 30 bytes of
+`h_5200` are split into six 5-byte big-endian integers, each reduced mod
+100000 and written as 5 digits: 30 digits per person. The two halves are
+sorted ascending and concatenated: 60 digits, shown as 12 groups of 5.
+
+Modelled on the format Signal describes publicly (60 digits, 30 per person,
+iterated SHA-512), but with our own label and no phone number or account id,
+so the digits differ from Signal's. Known-answer vector computed with
+Python's `hashlib`: `tests/vectors/gen_safety_number.py`,
+`tests/vectors/safety_number.txt`.
+
+Open question: whether to include an application-supplied stable user id
+in the hash (Signal does), which ties the number to an account as well as
+a key.
+
+## 17. Encrypted storage (M3)
+
+`IdentityKeyPair`, `PreKeySecrets` and `Session` each have
+`export_encrypted(&StorageKey, rng)` / `import_encrypted`. Blob layout:
+
+| Field | Size |
+|-------|------|
+| magic `"pqrs"` | 4 |
+| version = 1 | 1 |
+| kind (1 identity, 2 prekeys, 3 session) | 1 |
+| random salt | 32 |
+| ChaCha20-Poly1305 ciphertext + tag | rest |
+
+AEAD key and nonce = HKDF-SHA-256(salt = salt, IKM = storage key,
+info = `pqratchet_Storage_v1`), 32 + 12 bytes. AD = the first 38 bytes.
+A fresh salt per blob means no (key, nonce) pair repeats. State buffers are
+sized exactly and wiped after use. Decrypted state is parsed strictly
+(counts checked against remaining bytes, duplicate ids rejected,
+`skipped.len() ≤ max_skipped_keys`).
+
+**Rollback is not detected.** Restoring an older session blob would reuse
+message keys (and so AEAD key/nonce pairs) that were already used. The API
+docs say to overwrite the blob after every `encrypt` / `decrypt` and to
+keep no older copies. Review whether to add a monotonic counter that the
+application must persist separately.
+
+## 18. Fuzzing (M3)
+
+`fuzz/` holds four `cargo-fuzz` targets: `wire_decode` (every parser, plus
+parse → encode round trip must be byte-identical), `session_decrypt`
+(failure must leave the session usable), `session_accept` (failure must not
+consume prekeys) and `storage_import` (also feeds arbitrary decrypted state
+to the state parsers). The plan's exit criterion is 24 hours per target
+without a crash; so far they have run for 20 minutes each (see CHANGELOG).
+
+
+## 19. Post-quantum ratchet: overview and KDFs (M4, experimental)
+
+Feature `experimental-spqr`. Sources: Signal's Double Ratchet
+specification revision 4 (2025-11-04) §5 (Sparse Post-Quantum Ratchet,
+"SPQR"), §6 (Triple Ratchet), §7.1–§7.2, written `DR`; and the ML-KEM
+Braid specification <https://signal.org/docs/specifications/mlkembraid/>,
+written `Braid`. We followed the public specifications only; we did not
+read Signal's (AGPL) implementation.
+
+The Triple Ratchet [DR §6] runs our Double Ratchet (§9–§11) and an SPQR
+side by side. Each message gets one key from each and mixes them:
+
+```
+TripleRatchetEncrypt(pt):
+  ec_mk, ec_header        = Double Ratchet sending step      (§10)
+  scka_msg, n, pq_mk      = SPQR sending step                (§20, §21)
+  key, nonce              = KDF_HYBRID(ec_mk, pq_mk)
+  header                  = ec_header (40) || pq_header (13 or 47)
+  ct                      = ChaCha20-Poly1305(key, nonce, CONCAT(AD, header), pt)
+```
+
+Reading a message therefore needs both the classical and the
+post-quantum chain keys.
+
+**Unspecified details, our choices.** The DR spec names these functions
+but does not fix their encodings (and its §7.2 table repeats the "Chain
+Start" label for `KDF_SCKA_CK`, which looks like an editing slip). Every
+choice below is ours and is an **open question for review**. All use
+HKDF-SHA-256; checked against Python `hmac`/`hashlib`
+(`tests/vectors/gen_pq_kdf.py`, `src/pq_ratchet/kdf_vectors/`).
+
+| Function | Salt | IKM | Info | Out |
+|----------|------|-----|------|-----|
+| split `SK → SK_ec ‖ SK_scka` [DR §7.1] | zero | PQXDH `SK` | `pqratchet_TripleRatchet_v1_SplitSecret` | 64 |
+| `KDF_SCKA_INIT` → `RK ‖ CK_A→B ‖ CK_B→A` | zero | `SK_scka` | `SPQR_INFO ‖ ":Chain Start"` | 96 |
+| `KDF_SCKA_RK(RK, key, e)` → `RK' ‖ CK_A→B ‖ CK_B→A` | `RK` | epoch key | `SPQR_INFO ‖ ":Chain Add Epoch" ‖ e (u64 BE)` | 96 |
+| `KDF_SCKA_CK(CK, n)` → `CK' ‖ mk` | zero | `CK` | `SPQR_INFO ‖ ":Chain Next" ‖ n (u32 BE)` | 64 |
+| `KDF_OK(ss, e)` [Braid] | zero | ML-KEM secret | `BRAID_INFO ‖ ":SCKA Key" ‖ e (u64 BE)` | 32 |
+| `KDF_HYBRID(ec_mk, pq_mk)` [DR §7.2] | `pq_mk` | `ec_mk` | `TR_INFO` | 44 = key 32 ‖ nonce 12 |
+
+`SPQR_INFO = "pqratchet_SPQR_v1_ML-KEM-768_SHA-256"`,
+`BRAID_INFO = "pqratchet_MLKEM768_SHA-256"`,
+`TR_INFO = "pqratchet_TripleRatchet_v1"`. `KDF_HYBRID` follows DR §7.2
+(salt = `scka_mk`, IKM = `ec_mk`) and expands straight to our AEAD key and
+nonce, replacing the Double Ratchet's message-key expansion (§9, D4). The
+epoch number in `KDF_SCKA_RK` and the counter in `KDF_SCKA_CK` are extra
+binding that the spec's table does not list.
+
+## 20. SPQR chains [DR §5]
+
+* Init [DR §5.4]: `RK, CK_A→B, CK_B→A = KDF_SCKA_INIT(SK_scka)`, epoch 0.
+  Alice sends on `A→B` and receives on `B→A`; Bob the reverse.
+* Send [DR §5.5]: ask the SCKA (§21) for a message; its epoch label `e`
+  means "use the chain of epoch `e − 1`". Increment that sending chain's
+  counter `n` (the first message is `n = 1`), then
+  `CK, pq_mk = KDF_SCKA_CK(CK, n)`.
+* Receive [DR §5.6]: look up `(e − 1, n)` among stored skipped keys;
+  otherwise walk the receiving chain of epoch `e − 1` to `n`, storing the
+  keys passed over. `n` at or below the chain's counter →
+  `DuplicateMessage`; more than `max_skip` steps →
+  `TooManySkippedMessages`; no chain for that epoch → `DuplicateMessage`
+  (the epoch was retired). Then feed the SCKA message to the SCKA; if it
+  outputs a new key for epoch `e'`, require `e' = newest + 1` and
+  `RK, CK_A→B, CK_B→A = KDF_SCKA_RK(RK, key, e')`.
+* Clearing [DR §5.7]: chains of the **two** newest epochs are kept; older
+  chains, and skipped keys from them, are deleted. `max_skip` and
+  `max_skipped_keys` from `RatchetConfig` apply to SPQR's own skipped keys
+  as well (so a session holds at most twice `max_skipped_keys`).
+* All-or-nothing: `decrypt` works on a copy of the SPQR state and keeps it
+  only if the whole message (both ratchets, the AEAD) succeeds. Forged
+  messages can therefore neither move a chain nor plant a chunk.
+
+## 21. The ML-KEM-768 SCKA [Braid]
+
+One ML-KEM-768 exchange per epoch. In odd epochs Alice owns the key pair
+and Bob encapsulates; in even epochs the roles swap. Every message carries
+the sender's SCKA state epoch `e` and is keyed from epoch `e − 1`, which is
+the newest key the other side is sure to have [Braid `Send`:
+`sending_epoch = epoch − 1`].
+
+| State | Sends | On receiving | Next |
+|-------|-------|--------------|------|
+| `EkSending(e)` (key owner) | next `Ek` chunk | first `Ct` chunk of `e` | `CtReceiving(e)` |
+| `CtReceiving(e)` | `None` | `Ct` chunks of `e` until any 34 distinct → decapsulate, output `KDF_OK(ss, e)` | `WaitingForEk(e+1)` |
+| `WaitingForEk(e)` (encapsulator) | `None` | `Ek` chunks of `e` until any 37 distinct → check key (FIPS 203), encapsulate, output `KDF_OK(ss, e)` | `CtSending(e)` |
+| `CtSending(e)` | next `Ct` chunk | any message with epoch `e + 1` → make a new key pair | `EkSending(e+1)` |
+
+Start: Alice `EkSending(1)` (key pair made at session start), Bob
+`WaitingForEk(1)`. Messages from other epochs, or of an unexpected kind,
+are ignored, as in the braid.
+
+**Deviation D6 (non-incremental ML-KEM).** The braid splits ML-KEM into a
+64-byte header plus vector, and the ciphertext into `ct1` / `ct2`, so the
+encapsulator can start before the whole key has arrived. That needs an
+"incremental" ML-KEM API that the RustCrypto `ml-kem` crate does not
+offer, and writing it ourselves would mean writing ML-KEM internals (ruled
+out by the project's rules). We exchange whole FIPS 203 encapsulation keys
+(1184 bytes) and ciphertexts (1088 bytes) instead. Security is that of
+ML-KEM-768 itself; the cost is latency: the ciphertext can only start once
+the key is complete. About 71 messages (37 + 34) complete an exchange
+without losses. A later switch to `libcrux-ml-kem`, whose incremental API
+is formally verified, would allow the full braid.
+
+**Deviation D7 (no braid authenticator).** The braid MACs its header and
+ciphertext with keys ratcheted from the epoch secrets, and says this "could
+be removed" when a higher layer authenticates [Braid §3.3]. Every SCKA
+chunk here sits inside a Triple Ratchet message whose AEAD key depends on
+the post-quantum chain of the previous epoch (seeded by ML-KEM-1024 in
+PQXDH), and chunks are only kept once that message decrypts. Review
+whether this is enough against an attacker with a quantum computer **and**
+a one-time state compromise.
+
+**Deviation D8 (key pairs made on state changes).** Fresh key pairs and
+encapsulations are made while processing an incoming message (or at session
+start), not while sending, so `encrypt` needs no random number generator,
+as before M4. The key pair therefore exists slightly earlier than in the
+braid.
+
+**Erasure code.** Keys and ciphertexts are cut into 32-byte chunks and
+encoded with Reed-Solomon over GF(2^16) (the braid's recommendation), from
+the `reed-solomon-simd` crate (MIT AND BSD-3-Clause; not cryptography). A
+payload of `k` chunks gets indices `0..4k`: `0..k` are the payload itself,
+`k..4k` recovery chunks. The sender walks the indices in order and starts
+over after the last. Any `k` distinct chunks rebuild the payload, so lost
+messages only delay an exchange. Chunk indices outside `0..4k` are
+rejected.
+
+## 22. Wire and storage format (M4)
+
+**Post-quantum header** (inside every Triple Ratchet message):
+
+| Field | Size |
+|-------|------|
+| SCKA epoch `e` (≥ 1) | 8 (u64) |
+| SPQR counter `n` (≥ 1, < 2^32 − 1) | 4 |
+| kind: 0 `None`, 1 `Ek`, 2 `Ct` | 1 |
+| chunk index, chunk (only for `Ek` / `Ct`) | 2 + 32 |
+
+**Triple Ratchet message, kind `0x04`**: `version, kind (2) | Double
+Ratchet header (40) | post-quantum header (13 or 47) | ct_len u32 | ct`.
+
+**Prekey message with flag bit 1 set**: as §13, then a Triple Ratchet
+message body instead of a classic one. Flag bit 1 is unknown (so
+`Malformed`) in builds without the feature. The handshake id of such a
+session covers the flags byte with bit 1 set (`wire::pq_handshake_id`),
+and the ratchet AD label is `pqratchet_Session_v1_TripleRatchet` instead of
+`pqratchet_Session_v1`, so a flipped flag makes the first message fail to
+decrypt (and no one-time prekey is used up). Classic and post-quantum
+messages are never accepted by a session of the other kind.
+
+**Session state version 2** (post-quantum sessions; classic sessions keep
+writing version 1 unchanged): the version 1 layout (§17) followed by the
+SPQR state: `alice u8 | RK 32 | chain count u8 (1–2) | count × (epoch u64
+| CKs 32 | Ns u32 | CKr 32 | Nr u32) | skipped count u32 | count × (epoch
+u64 | n u32 | mk 32) | SCKA state`, where the SCKA state is `tag u8 |
+epoch u64` then: 1 `EkSending`: ML-KEM seed (64) | next index u16; 2
+`CtReceiving`: seed (64) | chunks; 3 `WaitingForEk`: chunks; 4
+`CtSending`: ciphertext (1088) | next index u16; with `chunks = count u16 |
+count × (index u16 | data 32)`. Parsing is strict (consecutive epochs,
+skipped keys only from kept epochs, the SCKA epoch consistent with the
+chains, no duplicate chunk indices).
+
+## 23. Tests, regression vector and open questions (M4)
+
+`tests/pq_ratchet.rs`: exchanges complete during ordinary chat; 30%
+message loss in both directions (lost chunks); reordered batches; long
+one-sided stretches and a 900-message gap; a message held back across a
+whole exchange still decrypts, one held back across two is refused
+cleanly; every tampered position, truncation, extension and replay is
+refused and changes nothing; forged chunks are never stored; save /
+restore at every stage of an exchange; the PQ flag cannot be flipped;
+re-sent PQ prekey messages; exact wire layout; random conversations with
+loss, reordering and restarts; and a fixed-seed regression vector
+(`tests/vectors/pq_ratchet_regression.txt`, SHA-256 of a 300-message
+transcript). Unit tests: erasure code (any `k` chunks), SCKA agreement and
+state round trips, "both message keys are needed", old PQ keys deleted,
+KDF vectors. Fuzz target `pq_session_decrypt`; `wire_decode` covers the
+new encodings.
+
+Open questions for review, beyond §19's KDF choices and D6–D8:
+
+* **Bandwidth.** Each message carries 47 extra bytes while an exchange is
+  running (13 otherwise). Signal tunes chunk sizes; we fixed 32 bytes.
+* **Two kept epochs.** A message held back across two completed exchanges
+  cannot be read (DR §5.7 keeps two). With ~71 messages per exchange this
+  is rare, but busy group-like traffic patterns could hit it.
+* **Policy.** `Session::accept` takes either kind of session;
+  applications that require post-quantum sessions should check
+  `Session::has_pq_ratchet`. Review whether a built-in policy is better.
+* **Interoperability.** None with Signal (different encodings, D6, D7).
+
+
+## 24. Constant-time behaviour (M5)
+
+Our rule: no branch, loop bound or memory index in our own code may depend
+on a secret. Secret *values* are only ever combined inside dependencies
+(RustCrypto, dalek), which are written to be constant-time; we rely on
+them for that and do not re-check their internals.
+
+**Inventory of comparisons.** Reviewed by reading every `==`, `!=`,
+`PartialEq` and `match` in `src/` (December 2026):
+
+| Where | Compares | Secret? | How |
+|-------|----------|---------|-----|
+| `SharedSecret: PartialEq` | any 32-byte secret | yes | `subtle::ConstantTimeEq` |
+| AEAD tag check | Poly1305 / GHASH tag | yes | inside `chacha20poly1305` / `aes-gcm` |
+| `dh::PrivateKey::diffie_hellman` | all-zero output check | yes | `x25519-dalek` `was_contributory` (constant-time) |
+| ML-KEM decapsulation | FO re-encryption check | yes | inside `ml-kem` (implicit rejection) |
+| Ed25519 verification | signature | no (public) | `verify_strict` |
+| `Session::decrypt` handshake id | SHA-256 of public data | no | `subtle` anyway (`same_id`), since M5 |
+| Skipped-key lookup | ratchet public key, counter | no (header) | plain `==` |
+| PQ epochs, chunk indexes, wire kinds, flags, lengths, storage magic / version / kind | public framing | no | plain `==` |
+| `SafetyNumber: PartialEq` | hash of public identity keys | no | derived |
+
+Errors are returned as soon as a public check fails (a malformed header,
+an unknown prekey id), which reveals only public facts. A failed
+authentication always takes the same path whatever byte was wrong.
+
+**Timing checks.** `ct-checks/` is a separate, unpublished crate that runs
+[dudect](https://eprint.iacr.org/2016/1123) (crate `dudect-bencher` 0.7)
+on our glue. Each check times two classes of input that would differ if
+the code leaked, then applies Welch's t-test; `|t| < 5` means no leak
+found, `|t| > 10` means a leak is near-certain. Crate-private KDFs are
+reached through `pqratchet::ct_hooks`, which exists only when built with
+`--cfg pqratchet_ct` (set in `ct-checks/.cargo/config.toml`).
+
+| Check | Left class | Right class | max \|t\| (9 Dec 2026) |
+|-------|-----------|-------------|-------------------------|
+| `leaky_control` (must fail) | equal 4 KiB slices, `==` | differ in byte 0 | **2041** (leak seen, as intended) |
+| `shared_secret_eq` | equal secrets | differ in byte 0 | 1.2 |
+| `kdf_ck` (HMAC chain step) | all-zero chain key | random | 1.1 |
+| `kdf_rk` (HKDF root step) | all-zero DH output | random | 2.5 |
+| `kdf_hybrid` (`KDF_HYBRID`) | all-zero PQ key | random | 2.7 |
+| `x25519` wrapper | fixed peer key | random peer keys | 1.6 |
+| `mlkem768_decapsulate` | valid ciphertext | one bit flipped (implicit rejection) | 2.4 |
+| `mlkem1024_decapsulate` | valid ciphertext | one bit flipped | 1.8 |
+| `session_reject_forgery` | bit flipped in first ciphertext byte | in last tag byte | 2.2 |
+| `pq_session_reject_forgery` | same, post-quantum session | | 3.0 |
+| `storage_reject_tampered` | blob flipped in first ciphertext byte | in last tag byte | 2.4 |
+
+Raw output: `ct-checks/RESULTS-2026-12-09.txt`. Machine: 4-vCPU Intel
+Xeon cloud VM, Linux 6.18, Rust 1.97, release build, between 5,000 and
+100,000 samples per check after dudect's outlier cropping.
+
+Limits: dudect finds leaks, it cannot prove their absence. A shared cloud
+VM is noisy, the checks ran on one CPU model and one compiler version,
+and LLVM may compile the same source differently elsewhere (for example
+on WebAssembly). Cache-timing attacks by a co-located process and power
+or electromagnetic side channels are out of scope (THREAT_MODEL). An
+expert review of the dependencies' constant-time claims is part of the
+planned audit.
+
+## 25. Supply chain and release (M5)
+
+* `cargo deny check` (cargo-deny 0.22, `deny.toml`): licences limited to
+  Apache-2.0, MIT, BSD-3-Clause and Unicode-3.0; crates.io only; no
+  wildcard versions; vulnerable, yanked, unmaintained and unsound crates
+  fail the check; all features included. One warning is accepted and
+  listed in `deny.toml`: two versions of `cpufeatures` (0.2 via
+  `reed-solomon-simd`, 0.3 via the RustCrypto crates).
+* `cargo audit` (cargo-audit 0.23, RustSec database of 9 Dec 2026): no
+  findings for the library's `Cargo.lock` (69 crates).
+* The development-only crates are checked separately and are never
+  shipped: `fuzz/` has no findings; `ct-checks/` pulls in `clap` 2 through
+  `dudect-bencher`, which brings three informational advisories
+  (`ansi_term` and `atty` unmaintained, RUSTSEC-2021-0145 for `atty` on
+  Windows). They affect only the timing tool's command-line parsing.
+* `Cargo.lock` is committed, so CI and `cargo install` see the audited set.
+* The published package (`cargo package --list`) leaves out `tests/vectors`,
+  `fuzz/`, `ct-checks/` and `.github/`.
+* Versions stay `0.x`; `0.1.0-alpha` is the first release, marked
+  experimental in the description, README and crate docs, with the
+  post-quantum ratchet behind `experimental-spqr`.
