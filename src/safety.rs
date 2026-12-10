@@ -63,7 +63,7 @@ fn half(key: &IdentityKey) -> [u8; 30] {
         h = hash::sha512(&[&h, &ik]);
     }
     let mut out = [0u8; 30];
-    for (i, chunk) in h[..30].chunks_exact(5).enumerate() {
+    for (i, chunk) in h[..30].as_chunks::<5>().0.iter().enumerate() {
         let mut v = 0u64;
         for b in chunk {
             v = (v << 8) | u64::from(*b);
