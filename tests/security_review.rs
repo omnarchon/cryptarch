@@ -13,6 +13,13 @@ use pqratchet::handshake::{self, PreKeyBundle, PreKeyOptions, PreKeySecrets};
 use pqratchet::primitives::dh;
 use pqratchet::{Error, IdentityKeyPair, Session, wire};
 
+/// A classic (v1, Ed25519-only) identity: the v1 wire layout and
+/// regression vectors must stay byte-for-byte unchanged (SPEC §26.3).
+#[allow(deprecated)]
+fn classic<R: rand_core::CryptoRng + ?Sized>(r: &mut R) -> IdentityKeyPair {
+    IdentityKeyPair::generate_classic(r)
+}
+
 fn rng() -> rand_core::UnwrapErr<getrandom::SysRng> {
     rand_core::UnwrapErr(getrandom::SysRng)
 }
@@ -24,8 +31,8 @@ const INITIAL_FIELDS_LEN: usize = 2 + 1 + 32 + 32 + 4 + 4;
 
 fn no_opk() -> (IdentityKeyPair, IdentityKeyPair, PreKeySecrets, PreKeyBundle) {
     let mut r = rng();
-    let a = IdentityKeyPair::generate(&mut r);
-    let b = IdentityKeyPair::generate(&mut r);
+    let a = classic(&mut r);
+    let b = classic(&mut r);
     let (mut server, pk) =
         PreKeySecrets::generate(&b, PreKeyOptions { one_time_prekeys: 0, kem_one_time_prekeys: 0 }, &mut r);
     let bundle = server.next_bundle();

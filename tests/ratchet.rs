@@ -9,6 +9,13 @@ use pqratchet::ratchet::{DoubleRatchet, HEADER_LEN, Header, Message, RatchetConf
 use pqratchet::{Error, IdentityKeyPair};
 use rand_core::{Rng, SeedableRng};
 
+/// A classic (v1, Ed25519-only) identity: the v1 wire layout and
+/// regression vectors must stay byte-for-byte unchanged (SPEC §26.3).
+#[allow(deprecated)]
+fn classic<R: rand_core::CryptoRng + ?Sized>(r: &mut R) -> IdentityKeyPair {
+    IdentityKeyPair::generate_classic(r)
+}
+
 fn rng() -> rand_core::UnwrapErr<getrandom::SysRng> {
     rand_core::UnwrapErr(getrandom::SysRng)
 }
@@ -507,8 +514,8 @@ fn tampered_kem_ciphertext_is_caught_by_the_first_message() {
 #[test]
 fn deterministic_regression_vector() {
     let mut r = ChaCha20Rng::from_seed([7u8; 32]);
-    let alice = IdentityKeyPair::generate(&mut r);
-    let bob = IdentityKeyPair::generate(&mut r);
+    let alice = classic(&mut r);
+    let bob = classic(&mut r);
     let (mut upload, mut secrets) =
         PreKeySecrets::generate(&bob, PreKeyOptions { one_time_prekeys: 1, kem_one_time_prekeys: 1 }, &mut r);
     let bundle = upload.next_bundle();

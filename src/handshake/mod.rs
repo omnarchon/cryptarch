@@ -21,17 +21,50 @@ use rand_core::CryptoRng;
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
-use crate::keys::{IdentityKey, IdentityKeyPair};
+use crate::keys::{IdentityKey, IdentityKeyPair, IdentitySignature, Purpose};
 use crate::primitives::kem::mlkem1024;
-use crate::primitives::{SharedSecret, dh, kdf};
+use crate::primitives::{SharedSecret, dh, hash, kdf};
 
 /// HKDF info string: `<name>_CURVE25519_<hash>_<kem>` as the spec prescribes.
 pub const INFO: &[u8] = b"pqratchet_CURVE25519_SHA-512_ML-KEM-1024";
 
+/// HKDF info prefix for v2 handshakes (hybrid identities); the transcript
+/// hash `TH` follows it (SPEC §26.3).
+pub const INFO_V2: &[u8] = b"pqratchet_v2_CURVE25519_SHA-512_ML-KEM-1024_MLDSA65-Ed25519";
+
+/// Label hashed first into the v2 transcript hash.
+const TRANSCRIPT_LABEL: &[u8] = b"pqratchet_v2_Transcript";
+
+/// Prekey-message flag: a one-time prekey id is present.
+pub(crate) const FLAG_ONE_TIME: u8 = 0x01;
+/// Prekey-message flag: the session uses the post-quantum Triple Ratchet.
+pub(crate) const FLAG_PQ_RATCHET: u8 = 0x02;
+/// Prekey-message flag (v2 only): an initiator signature is present.
+pub(crate) const FLAG_INITIATOR_SIG: u8 = 0x04;
+
+/// Protocol version of a handshake between two identities: 2 if either is
+/// hybrid, else 1 (byte-for-byte the v1 protocol). SPEC §26.3.
+pub fn protocol_version(a: &IdentityKey, b: &IdentityKey) -> u8 {
+    if a.is_hybrid() || b.is_hybrid() { 2 } else { 1 }
+}
+
+/// Choices Alice makes when starting a handshake.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HandshakeOptions {
+    /// Start a post-quantum Triple Ratchet session (flag bit 1).
+    pub triple_ratchet: bool,
+    /// Sign the transcript with Alice's hybrid identity (flag bit 2,
+    /// SPEC §26.4). Gives post-quantum authentication of Alice to Bob, at
+    /// the cost of deniability: Bob can prove Alice started a session with
+    /// him. Off by default. Needs a hybrid identity.
+    pub sign_initiator: bool,
+}
+
 /// HKDF hash for the handshake.
 pub const HASH: kdf::Hash = kdf::Hash::Sha512;
 
-/// Length of the associated data: Alice's then Bob's Ed25519 identity key.
+/// Length of the v1 associated data: Alice's then Bob's Ed25519 identity
+/// key. A v2 handshake's AD is `Enc(IK_A) || Enc(IK_B)` instead.
 pub const ASSOCIATED_DATA_LEN: usize = 64;
 
 /// The result of a successful handshake, the same on both sides.
@@ -39,9 +72,15 @@ pub const ASSOCIATED_DATA_LEN: usize = 64;
 pub struct HandshakeOutput {
     /// `SK`: the 32-byte shared secret that seeds the Double Ratchet (M2).
     pub shared_secret: SharedSecret,
-    /// `AD = IK_A || IK_B`: must be authenticated with every message of the
-    /// session so both identities are bound to it.
+    /// `AD = IK_A || IK_B` (v1) or `Enc(IK_A) || Enc(IK_B)` (v2): must be
+    /// authenticated with every message of the session so both identities
+    /// are bound to it.
     pub associated_data: Vec<u8>,
+    /// 1 or 2, see [`protocol_version`].
+    pub version: u8,
+    /// Whether Bob verified an initiator signature from Alice (always
+    /// `false` for Alice's own output unless she signed).
+    pub initiator_signed: bool,
 }
 
 /// What Alice sends Bob to complete the handshake (besides her first
@@ -60,11 +99,52 @@ pub struct InitialMessage {
     pub kem_prekey_id: PreKeyId,
     /// Which X25519 one-time prekey Alice used, if any.
     pub one_time_prekey_id: Option<PreKeyId>,
+    /// Whether this handshake starts a Triple Ratchet session (flag bit 1).
+    pub triple_ratchet: bool,
+    /// Alice's signature over the transcript hash (v2 only, SPEC §26.4).
+    pub initiator_signature: Option<IdentitySignature>,
+}
+
+impl InitialMessage {
+    /// The prekey-message flags byte this message encodes to.
+    pub fn flags(&self) -> u8 {
+        (if self.one_time_prekey_id.is_some() { FLAG_ONE_TIME } else { 0 })
+            | (if self.triple_ratchet { FLAG_PQ_RATCHET } else { 0 })
+            | (if self.initiator_signature.is_some() { FLAG_INITIATOR_SIG } else { 0 })
+    }
+}
+
+/// The public values a v2 transcript hash covers, in order (SPEC §26.3).
+struct Transcript<'a> {
+    flags: u8,
+    alice: &'a IdentityKey,
+    bob: &'a IdentityKey,
+    ephemeral: &'a dh::PublicKey,
+    signed_prekey: &'a dh::PublicKey,
+    one_time_prekey: Option<&'a dh::PublicKey>,
+    kem_prekey: &'a mlkem1024::EncapsulationKey,
+    kem_ciphertext: &'a [u8],
+}
+
+impl Transcript<'_> {
+    fn hash(&self) -> [u8; 64] {
+        let a = self.alice.to_bytes();
+        let b = self.bob.to_bytes();
+        let ek = self.ephemeral.to_bytes();
+        let spk = self.signed_prekey.to_bytes();
+        let opk = self.one_time_prekey.map(|k| k.to_bytes());
+        let kem = bundle::encode_kem(self.kem_prekey);
+        let opk: &[u8] = match &opk {
+            Some(k) => k,
+            None => &[],
+        };
+        hash::sha512(&[TRANSCRIPT_LABEL, &[self.flags], &a, &b, &ek, &spk, opk, &kem, self.kem_ciphertext])
+    }
 }
 
 /// `KDF(KM)` from the spec: HKDF with salt = 64 zero bytes, input
 /// `F || KM` where `F` = 32 bytes of 0xFF, info = [`INFO`], 32-byte output.
-fn kdf(dhs: &[&SharedSecret], ss: &SharedSecret) -> Result<SharedSecret> {
+fn kdf(dhs: &[&SharedSecret], ss: &SharedSecret, info: &[u8]) -> Result<SharedSecret> {
     let mut ikm = Zeroizing::new(Vec::with_capacity(32 * (dhs.len() + 2)));
     ikm.extend_from_slice(&[0xFF; 32]);
     for d in dhs {
@@ -72,14 +152,31 @@ fn kdf(dhs: &[&SharedSecret], ss: &SharedSecret) -> Result<SharedSecret> {
     }
     ikm.extend_from_slice(ss.as_bytes());
     let mut out = Zeroizing::new([0u8; 32]);
-    kdf::hkdf(HASH, Some(&[0u8; 64]), &ikm, INFO, out.as_mut())?;
+    kdf::hkdf(HASH, Some(&[0u8; 64]), &ikm, info, out.as_mut())?;
     Ok(SharedSecret::from_bytes(*out))
 }
 
+/// `INFO` (v1) or `INFO_V2 || TH` (v2).
+fn kdf_info(version: u8, transcript: &Transcript<'_>) -> Vec<u8> {
+    let mut info = Vec::with_capacity(INFO_V2.len() + 64);
+    if version == 1 {
+        info.extend_from_slice(INFO);
+    } else {
+        info.extend_from_slice(INFO_V2);
+        info.extend_from_slice(&transcript.hash());
+    }
+    info
+}
+
 fn associated_data(alice: &IdentityKey, bob: &IdentityKey) -> Vec<u8> {
-    let mut ad = Vec::with_capacity(ASSOCIATED_DATA_LEN);
-    ad.extend_from_slice(&alice.to_bytes());
-    ad.extend_from_slice(&bob.to_bytes());
+    let mut ad = Vec::with_capacity(alice.encoded_len() + bob.encoded_len());
+    if protocol_version(alice, bob) == 1 {
+        ad.extend_from_slice(&alice.ed25519_bytes());
+        ad.extend_from_slice(&bob.ed25519_bytes());
+    } else {
+        alice.write_to(&mut ad);
+        bob.write_to(&mut ad);
+    }
     ad
 }
 
@@ -100,7 +197,26 @@ pub fn initiate<R: CryptoRng + ?Sized>(
     bundle: &PreKeyBundle,
     rng: &mut R,
 ) -> Result<(HandshakeOutput, InitialMessage)> {
+    initiate_with(alice, bundle, HandshakeOptions::default(), rng)
+}
+
+/// [`initiate`] with [`HandshakeOptions`].
+///
+/// # Errors
+///
+/// As [`initiate`], plus [`Error::InvalidKey`] if `sign_initiator` is set
+/// and Alice's identity is classic.
+pub fn initiate_with<R: CryptoRng + ?Sized>(
+    alice: &IdentityKeyPair,
+    bundle: &PreKeyBundle,
+    options: HandshakeOptions,
+    rng: &mut R,
+) -> Result<(HandshakeOutput, InitialMessage)> {
+    if options.sign_initiator && !alice.is_hybrid() {
+        return Err(Error::InvalidKey);
+    }
     bundle.verify()?;
+    let version = protocol_version(alice.public(), &bundle.identity);
 
     let ik_a = alice.x25519_private();
     let ek_a = dh::PrivateKey::generate(rng);
@@ -115,20 +231,46 @@ pub fn initiate<R: CryptoRng + ?Sized>(
     };
     let (kem_ciphertext, ss) = bundle.kem_prekey.public.encapsulate(rng);
 
-    let shared_secret = match &dh4 {
-        Some(dh4) => kdf(&[&dh1, &dh2, &dh3, dh4], &ss)?,
-        None => kdf(&[&dh1, &dh2, &dh3], &ss)?,
-    };
-
-    let message = InitialMessage {
-        identity: *alice.public(),
+    let mut message = InitialMessage {
+        identity: alice.public().clone(),
         ephemeral: ek_a.public_key(),
         kem_ciphertext,
         signed_prekey_id: bundle.signed_prekey.id,
         kem_prekey_id: bundle.kem_prekey.id,
         one_time_prekey_id: bundle.one_time_prekey.as_ref().map(|k| k.id),
+        triple_ratchet: options.triple_ratchet,
+        initiator_signature: None,
     };
-    let output = HandshakeOutput { shared_secret, associated_data: associated_data(alice.public(), &bundle.identity) };
+    // The flags (and so `TH`) say whether a signature follows; the
+    // signature itself is over `TH` and so is not part of it.
+    let flags = message.flags() | if options.sign_initiator { FLAG_INITIATOR_SIG } else { 0 };
+    let transcript = Transcript {
+        flags,
+        alice: alice.public(),
+        bob: &bundle.identity,
+        ephemeral: &message.ephemeral,
+        signed_prekey: spk_b,
+        one_time_prekey: bundle.one_time_prekey.as_ref().map(|k| &k.public),
+        kem_prekey: &bundle.kem_prekey.public,
+        kem_ciphertext: &message.kem_ciphertext,
+    };
+    let info = kdf_info(version, &transcript);
+    if options.sign_initiator {
+        let th = transcript.hash();
+        message.initiator_signature = Some(alice.sign_for(Purpose::Initiator, &th, rng)?);
+    }
+
+    let shared_secret = match &dh4 {
+        Some(dh4) => kdf(&[&dh1, &dh2, &dh3, dh4], &ss, &info)?,
+        None => kdf(&[&dh1, &dh2, &dh3], &ss, &info)?,
+    };
+
+    let output = HandshakeOutput {
+        shared_secret,
+        associated_data: associated_data(alice.public(), &bundle.identity),
+        version,
+        initiator_signed: options.sign_initiator,
+    };
     Ok((output, message))
 }
 
@@ -173,11 +315,38 @@ pub fn accept_with<T>(
     if !message.ephemeral.is_canonical() {
         return Err(Error::InvalidKey);
     }
+    let version = protocol_version(&message.identity, bob.public());
+    // An initiator signature needs a hybrid Alice (and so a v2 handshake).
+    if message.initiator_signature.is_some() && !message.identity.is_hybrid() {
+        return Err(Error::Malformed);
+    }
     let spk_b = prekeys.signed(message.signed_prekey_id)?;
     let (pqpk_b, kem_slot) = prekeys.kem(message.kem_prekey_id)?;
     let opk_b = match message.one_time_prekey_id {
         Some(id) => Some(prekeys.one_time(id)?),
         None => None,
+    };
+
+    let info = if version == 1 {
+        kdf_info_v1()
+    } else {
+        let spk_pub = spk_b.public_key();
+        let opk_pub = opk_b.map(|k| k.public_key());
+        let kem_pub = pqpk_b.encapsulation_key();
+        let transcript = Transcript {
+            flags: message.flags(),
+            alice: &message.identity,
+            bob: bob.public(),
+            ephemeral: &message.ephemeral,
+            signed_prekey: &spk_pub,
+            one_time_prekey: opk_pub.as_ref(),
+            kem_prekey: &kem_pub,
+            kem_ciphertext: &message.kem_ciphertext,
+        };
+        if let Some(sig) = &message.initiator_signature {
+            message.identity.verify(Purpose::Initiator, &transcript.hash(), sig)?;
+        }
+        kdf_info(version, &transcript)
     };
 
     let ik_b = bob.x25519_private();
@@ -191,14 +360,23 @@ pub fn accept_with<T>(
     let ss = pqpk_b.decapsulate(&message.kem_ciphertext)?;
 
     let shared_secret = match &dh4 {
-        Some(dh4) => kdf(&[&dh1, &dh2, &dh3, dh4], &ss)?,
-        None => kdf(&[&dh1, &dh2, &dh3], &ss)?,
+        Some(dh4) => kdf(&[&dh1, &dh2, &dh3, dh4], &ss, &info)?,
+        None => kdf(&[&dh1, &dh2, &dh3], &ss, &info)?,
     };
-    let output = HandshakeOutput { shared_secret, associated_data: associated_data(&message.identity, bob.public()) };
+    let output = HandshakeOutput {
+        shared_secret,
+        associated_data: associated_data(&message.identity, bob.public()),
+        version,
+        initiator_signed: message.initiator_signature.is_some(),
+    };
 
     let confirmed = confirm(&output)?;
     prekeys.consume(message.one_time_prekey_id, (message.kem_prekey_id, kem_slot));
     Ok((output, confirmed))
+}
+
+fn kdf_info_v1() -> Vec<u8> {
+    INFO.to_vec()
 }
 
 #[cfg(test)]
@@ -213,7 +391,7 @@ mod tests {
     /// against an independent Python `hmac`/`hashlib` HKDF-SHA-512.
     #[test]
     fn kdf_matches_independent_computation() {
-        let three = kdf(&[&s(1), &s(2), &s(3)], &s(9)).expect("kdf");
+        let three = kdf(&[&s(1), &s(2), &s(3)], &s(9), INFO).expect("kdf");
         assert_eq!(
             three.as_bytes(),
             &[
@@ -221,7 +399,7 @@ mod tests {
                 0xca, 0x22, 0x3a, 0xa4, 0x0f, 0x18, 0x18, 0xff, 0xae, 0xe8, 0x97, 0xba, 0x11, 0xfb, 0xbc
             ]
         );
-        let four = kdf(&[&s(1), &s(2), &s(3), &s(4)], &s(9)).expect("kdf");
+        let four = kdf(&[&s(1), &s(2), &s(3), &s(4)], &s(9), INFO).expect("kdf");
         assert_eq!(
             four.as_bytes(),
             &[

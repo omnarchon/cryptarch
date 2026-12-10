@@ -14,7 +14,8 @@ pub fn rng() -> ChaCha20Rng {
 pub const KEY: [u8; 32] = [7; 32];
 
 pub struct Fixture {
-    pub bob_secret: [u8; 32],
+    /// Bob's identity secret (hybrid: 64 bytes).
+    pub bob_secret: Vec<u8>,
     /// Bob's prekeys, exported (so each run starts from the same state).
     pub prekeys: Vec<u8>,
     /// An established Bob session, exported.
@@ -53,7 +54,7 @@ pub fn fixture() -> &'static Fixture {
         Fixture {
             pq_bob_session: pb.export_encrypted(&key, &mut r).expect("export"),
             pq_message,
-            bob_secret: *bob.to_secret_bytes(),
+            bob_secret: bob.to_secret_bytes().to_vec(),
             prekeys,
             bob_session: b.export_encrypted(&key, &mut r).expect("export"),
             prekey_message: m0,

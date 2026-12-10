@@ -13,6 +13,11 @@
 //! digits = for each 5-byte chunk c of h[0..30]: (big-endian c) mod 100000, as 5 digits
 //! ```
 //!
+//! A hybrid identity (SPEC §26.7) uses version `0x00 0x02` and its full
+//! encoding `Enc(IK)` (ML-DSA-65 and Ed25519 keys, 1985 bytes) in place of
+//! the 32-byte key, so its digits change if either half changes. A
+//! classic key's digits are the same as in 0.1.
+//!
 //! The 5200 iterations make it costlier to search for a different key that
 //! gives the same 30 digits. The two 30-digit halves are put in ascending
 //! order, so both people see the same 60 digits.
@@ -22,8 +27,10 @@ use core::fmt;
 use crate::keys::IdentityKey;
 use crate::primitives::hash;
 
-/// Format version, hashed in first.
+/// Format version, hashed in first: classic identity keys.
 const VERSION: [u8; 2] = [0x00, 0x01];
+/// Format version for hybrid identity keys.
+const VERSION_HYBRID: [u8; 2] = [0x00, 0x02];
 const LABEL: &[u8] = b"pqratchet_SafetyNumber";
 /// Number of SHA-512 invocations per identity.
 pub const ITERATIONS: usize = 5200;
@@ -57,8 +64,9 @@ impl SafetyNumber {
 }
 
 fn half(key: &IdentityKey) -> [u8; 30] {
-    let ik = key.to_bytes();
-    let mut h = hash::sha512(&[&VERSION, LABEL, &ik]);
+    let (version, ik) =
+        if key.is_hybrid() { (VERSION_HYBRID, key.to_bytes()) } else { (VERSION, key.ed25519_bytes().to_vec()) };
+    let mut h = hash::sha512(&[&version, LABEL, &ik]);
     for _ in 1..ITERATIONS {
         h = hash::sha512(&[&h, &ik]);
     }

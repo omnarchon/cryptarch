@@ -52,6 +52,12 @@ pub enum Error {
     /// given to (for example, the peer reinstalled and started over). Start
     /// a new session with [`crate::Session::accept`] if that is expected.
     WrongSession,
+    /// A contact pinned with a hybrid (post-quantum) identity presented a
+    /// classic-only one: a possible downgrade attack (SPEC §26.8).
+    Downgrade,
+    /// A contact's identity key is not the one pinned, and is not a valid
+    /// upgrade of it (SPEC §26.8). Ask the user before trusting it.
+    IdentityChanged,
 }
 
 impl fmt::Display for Error {
@@ -74,6 +80,8 @@ impl fmt::Display for Error {
             Error::UnsupportedVersion => "unsupported format version",
             Error::MessageTooLarge => "message too large",
             Error::WrongSession => "message belongs to a different session",
+            Error::Downgrade => "classic identity from a contact pinned as hybrid",
+            Error::IdentityChanged => "identity key differs from the pinned one",
         };
         f.write_str(s)
     }

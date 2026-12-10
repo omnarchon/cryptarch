@@ -89,8 +89,19 @@ pub struct DrSecrets {
 
 pub fn parse_session(state: &[u8]) -> (DrSecrets, usize) {
     let mut r = Rd(state);
-    let _version = r.u8();
-    r.take(1 + 32 + 32 + 32);
+    let version = r.u8();
+    if version >= 3 {
+        // Version-2 sessions (hybrid identities): initiator, signed flag,
+        // then the two typed identity keys, length-prefixed.
+        r.take(2);
+        for _ in 0..2 {
+            let l = r.u32() as usize;
+            r.take(l);
+        }
+        r.take(32);
+    } else {
+        r.take(1 + 32 + 32 + 32);
+    }
     if r.u8() == 1 {
         let l = r.u32() as usize;
         r.take(l);

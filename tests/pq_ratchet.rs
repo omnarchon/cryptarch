@@ -13,6 +13,13 @@ use pqratchet::wire::{self, Incoming, Kind};
 use pqratchet::{Error, IdentityKeyPair, Session, StorageKey};
 use rand_core::{Rng, SeedableRng};
 
+/// A classic (v1, Ed25519-only) identity: the v1 wire layout and
+/// regression vectors must stay byte-for-byte unchanged (SPEC §26.3).
+#[allow(deprecated)]
+fn classic<R: rand_core::CryptoRng + ?Sized>(r: &mut R) -> IdentityKeyPair {
+    IdentityKeyPair::generate_classic(r)
+}
+
 fn rng() -> rand_core::UnwrapErr<getrandom::SysRng> {
     rand_core::UnwrapErr(getrandom::SysRng)
 }
@@ -320,7 +327,11 @@ fn wire_layout_of_pq_messages() {
         let Incoming::PqMessage(tm) = wire::decode_incoming(&m).expect("decode") else { panic!("kind") };
         let pq_len = if tm.pq.scka.chunk.is_some() { PQ_HEADER_MAX_LEN } else { PQ_HEADER_MIN_LEN };
         assert_eq!(m.len(), 2 + HEADER_LEN + pq_len + 4 + 3 + 16);
-        assert_eq!(wire::encode_pq_message(&tm).expect("encode"), m, "byte-identical round trip");
+        assert_eq!(
+            wire::encode_pq_message_version(&tm, wire::version(&m).expect("version")).expect("encode"),
+            m,
+            "byte-identical round trip"
+        );
         assert_eq!(&m[2 + HEADER_LEN..2 + HEADER_LEN + 8], &tm.pq.scka.epoch.to_be_bytes());
         b.decrypt(&m, &mut rng()).expect("dec");
         let m = b.encrypt(b"").expect("enc");
@@ -410,8 +421,8 @@ fn random_conversations() {
 #[test]
 fn pq_wire_regression_vector() {
     let mut r = ChaCha20Rng::from_seed([4u8; 32]);
-    let alice = IdentityKeyPair::generate(&mut r);
-    let bob = IdentityKeyPair::generate(&mut r);
+    let alice = classic(&mut r);
+    let bob = classic(&mut r);
     let (mut upload, mut secrets) =
         PreKeySecrets::generate(&bob, PreKeyOptions { one_time_prekeys: 1, kem_one_time_prekeys: 1 }, &mut r);
     let bundle = upload.next_bundle();

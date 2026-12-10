@@ -14,13 +14,17 @@
 //! | [`mac`]  | HMAC-SHA-256              | `hmac` + `sha2`      |
 //! | [`hash`] | SHA-256 / SHA-512         | `sha2`               |
 //! | [`sign`] | Ed25519 (strict verify)   | `ed25519-dalek`      |
+//! | [`mldsa`] | ML-DSA-65                | `ml-dsa` (or `libcrux-ml-dsa`, feature) |
+//! | [`composite`] | ML-DSA-65 + Ed25519, RFC 10073 | the two above |
 
 pub mod aead;
+pub mod composite;
 pub mod dh;
 pub mod hash;
 pub mod kdf;
 pub mod kem;
 pub mod mac;
+pub mod mldsa;
 pub mod sign;
 
 mod secret;

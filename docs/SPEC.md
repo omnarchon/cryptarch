@@ -1,6 +1,6 @@
 # pqratchet specification (draft)
 
-Status: **draft, covers M0 to M5** (M4, §19–§23, is experimental and behind the `experimental-spqr` feature; M5 adds §24–§25 on timing and the supply chain). Reviewers should be able to check the code
+Status: **draft, covers M0 to M5, plus v2 Phase 1 (hybrid identities, §26)** (M4, §19–§23, is experimental and behind the `experimental-spqr` feature; M5 adds §24–§25 on timing and the supply chain). Reviewers should be able to check the code
 against this document line by line. Section numbers in brackets refer to
 Signal's PQXDH specification, revision 3 (2023-05-24, last updated
 2024-01-23), <https://signal.org/docs/specifications/pqxdh/>, or, when
@@ -666,3 +666,345 @@ planned audit.
 * Versions stay `0.x`; `0.1.0-alpha` is the first release, marked
   experimental in the description, README and crate docs, with the
   post-quantum ratchet behind `experimental-spqr`.
+
+## 26. Hybrid identities (v2, roadmap Phase 1)
+
+Status: **design note, implemented in this tree, not yet reviewed or
+audited.** Goal: a forger must break **both** Ed25519 and ML-DSA-65 to
+impersonate anyone. Version 1 identities, sessions and wire bytes keep
+working unchanged.
+
+### 26.1 Algorithm: RFC 10073 composite ML-DSA
+
+We use `id-MLDSA65-Ed25519-SHA512` (OID 1.3.6.1.5.5.7.6.48) from RFC 10073
+(composite ML-DSA, November 2026) exactly as specified, so its test vectors
+apply to our code:
+
+```text
+Prefix = "CompositeAlgorithmSignatures2025"         (32 bytes)
+Label  = "COMPSIG-MLDSA65-Ed25519-SHA512"
+M'     = Prefix || Label || len(ctx) (1 byte) || ctx || SHA-512(M)
+sig    = ML-DSA-65.Sign(sk_ml, M', ctx = Label) || Ed25519.Sign(sk_ed, M')
+valid  ⇔ ML-DSA-65.Verify(pk_ml, M', sig_ml, ctx = Label)
+         AND Ed25519.Verify_strict(pk_ed, M', sig_ed)
+```
+
+| Item | Encoding | Size |
+|------|----------|------|
+| public key | `pk_ml (1952) || pk_ed (32)` | 1984 |
+| private key | `seed_ml (32) || seed_ed (32)` (RFC order) | 64 |
+| signature | `sig_ml (3309) || sig_ed (64)` | 3373 |
+
+ML-DSA signing is *hedged* (FIPS 204 default: 32 fresh random bytes per
+signature); verification is deterministic. Both halves are always
+evaluated before the result is combined, so the time taken does not say
+which half failed. The ML-DSA private key is kept as its 32-byte seed `ξ`
+and expanded with `ML-DSA.KeyGen_internal(ξ)` (FIPS 204 Alg. 6), which is
+what the RFC's private-key format requires.
+
+**Domain separation.** The RFC's `Label` names the algorithm and must stay
+as is; pqratchet's own label goes in the RFC's application context `ctx`,
+which is its intended use. Every pqratchet signature uses one of:
+
+Every hybrid signature is over `M = Enc(IK) || body`, where `IK` is the
+signer's own identity:
+
+| Purpose (`keys::Purpose`) | `ctx` | `body` |
+|---------|-------|--------------------|
+| signed X25519 prekey | `pqratchet_v2_SignedPreKey` | `EncodeEC(SPK)` |
+| signed ML-KEM prekey | `pqratchet_v2_KemPreKey` | `EncodeKEM(PQPK)` |
+| identity upgrade (§26.6) | `pqratchet_v2_IdentityUpgrade` | empty |
+| initiator signature (§26.4) | `pqratchet_v2_Initiator` | `TH` (§26.3) |
+
+Two choices go beyond the RFC, on purpose:
+
+* **The signer's full identity is in `M`.** RFC 10073's `M'` does not
+  contain the composite public key, so the two component signatures of one
+  composite signature can be recombined with *another* key's components
+  over the same `M'`. Concretely, without this, an attacker could take
+  Bob's real v2 bundle, keep his Ed25519 half-signatures, add ML-DSA
+  signatures made with the attacker's own key, and present the identity
+  `(pk_ml_attacker, pk_ed_Bob)`, which would verify. Putting `Enc(IK)` in
+  `M` ties both halves to one composite key. (ML-DSA already hashes its own
+  public key into `μ`, and Ed25519 its own key into `k`; this ties each
+  half to the *other* half too.)
+* **v1 signatures can never be reused as v2 ones, or the reverse.** A v1
+  Ed25519 signature is over the bare `EncodeEC(SPK)`; a v2 Ed25519
+  half-signature is over `M'`, which starts with the 32-byte RFC prefix.
+  So stripping the ML-DSA half of a v2 bundle does not give a valid v1
+  bundle.
+
+**Crate.** RustCrypto `ml-dsa` 0.1.3 by default, behind
+`primitives::mldsa`, with its `zeroize` feature so the expanded key wipes
+itself. It matches the other RustCrypto primitives in the crate, keeps the
+build under "Apache-2.0 OR MIT", and adds no build-time proc macros or
+`deny.toml` exceptions. It says it has never been independently audited.
+
+The optional `libcrux-ml-dsa` cargo feature swaps in Cryspen's
+`libcrux-ml-dsa` 0.0.13 (portable), whose field arithmetic, NTT and
+serialisation are formally verified with hax/F*, for users who want that.
+It is wire-compatible (same keys, same signatures, either verifies the
+other's). Its costs are an Apache-2.0-only licence and build-time
+dependencies (`hax-lib` in two versions, `syn` 2, and the unmaintained
+`proc-macro-error2`, RUSTSEC-2026-0173) that need the exceptions recorded
+in `deny-libcrux.toml`; the default `deny.toml` leaves the feature out.
+With the feature on (`--all-features`), a test cross-checks the two crates
+on the same keys, messages and contexts. NIST ACVP ML-DSA-65 keyGen /
+sigVer, Wycheproof `mldsa_65_verify` / `mldsa_65_sign_seed` and the
+RFC 10073 vector run against whichever backend is built. Swapping the
+backend touches only the `backend` module in `src/primitives/mldsa.rs`.
+
+### 26.2 Identity keys
+
+```text
+IdentityKey      = Classic { ed25519 }              (v1, 32-byte key)
+                 | Hybrid  { mldsa65, ed25519 }      (v2, 1984-byte key)
+Enc(IK)          = 0x01 || pk_ed                      (classic, 33 bytes)
+                 | 0x02 || pk_ml || pk_ed             (hybrid, 1985 bytes)
+```
+
+* The X25519 key used in PQXDH's DH1 / DH2 is still derived from the
+  Ed25519 half (D1, §2). The ML-DSA half is used only for signing; it is
+  never converted or used for key agreement.
+* `IdentityKeyPair::generate` makes a **hybrid** identity.
+  `IdentityKeyPair::generate_classic` makes a v1 identity and is kept for
+  tests and for apps that are not ready yet; it is deprecated.
+* A classic identity signs with plain Ed25519 exactly as in v1 (no `ctx`,
+  no `Enc(IK)`), so v1 peers can still check its bundles. A hybrid
+  identity signs only with the composite scheme. `IdentityKey::verify`
+  accepts only the signature type that matches the key type.
+* Secret storage (§17, kind 1): 32 bytes = classic, 64 bytes = hybrid
+  (`seed_ml || seed_ed`). Any other length is `Malformed`.
+
+### 26.3 Handshake transcript (PQXDH v2)
+
+A session is **v2** when either identity is hybrid; between two classic
+identities nothing changes, byte for byte (so v1 regression vectors still
+pass). A v2 handshake differs from §5–§6 in three places:
+
+1. **Transcript hash.** Both sides compute
+   ```text
+   TH = SHA-512("pqratchet_v2_Transcript" || flags || Enc(IK_A) || Enc(IK_B)
+                || EK_A || SPK_B || [OPK_B] || EncodeKEM(PQPK_B) || CT)
+   ```
+   `flags` is the prekey message's flags byte (§26.5), which says whether a
+   one-time prekey and an initiator signature are present.
+2. **KDF.** `SK = HKDF-SHA-512(salt = 0^64, IKM = F || DH1..DH4 || SS,
+   info = "pqratchet_v2_CURVE25519_SHA-512_ML-KEM-1024_MLDSA65-Ed25519" || TH)`.
+   `SK` therefore depends on both full identity keys (both halves) and on
+   every public value in the handshake. Agreeing on `SK` (which the first
+   reply confirms) means agreeing on the whole transcript.
+3. **Associated data.** `AD = Enc(IK_A) || Enc(IK_B)`, and the session
+   label is `pqratchet_Session_v2` (or `..._v2_TripleRatchet`). The v1
+   64-byte AD is unchanged for v1 sessions.
+
+What this gives, stated for the ProVerif model (§26.9):
+
+* **Alice authenticates Bob's prekeys** against both halves of his
+  identity: a quantum attacker who can forge Ed25519 still cannot make
+  Alice accept a prekey Bob did not sign with ML-DSA, and the reverse.
+* **Bob's implicit authentication of Alice is still classical** unless the
+  initiator signature is used: PQXDH authenticates Alice only through DH1,
+  which a quantum attacker who recovers her X25519 key can compute. This is
+  the same as Signal's PQXDH.
+
+### 26.4 Initiator signature (optional, flag bit 2)
+
+When the application asks for it (`SessionOptions::sign_initiator`, per
+session), Alice adds `sig_A = CompositeSign(IK_A,
+ctx = "pqratchet_v2_Initiator", M = Enc(IK_A) || TH)` to her prekey message. Bob checks
+it before deriving anything or consuming prekeys. It requires a hybrid
+`IK_A` (a classic initiator with the flag set is `Malformed`).
+
+* With it, Bob's authentication of Alice also needs both Ed25519 and
+  ML-DSA broken. `TH` contains `IK_B`, `EK_A` and `CT`, so the signature
+  says "Alice started this handshake with Bob" and cannot be replayed to
+  anyone else.
+* **Cost: deniability.** Without it, Bob cannot prove to a third party
+  that Alice talked to him (as in Signal). With it, the signature is
+  transferable proof that Alice started a conversation with Bob at some
+  point. The message contents stay deniable. It also adds 3,373 bytes to
+  every prekey message.
+* The flag is inside `TH` and so inside `SK`: removing the signature and
+  clearing the flag makes the first message fail to decrypt. An
+  application that requires the signature from a given contact sets
+  `SessionOptions::require_initiator_signature` when accepting (refused
+  with `InvalidSignature` before any prekey is used); either side can read
+  `Session::initiator_signed()`.
+* Default: **off** (deniable). Decision of 10 December 2026: each
+  application chooses per session.
+
+### 26.5 Wire format v2
+
+Version byte `0x02`. Kinds are as in §13, plus `0x05` identity upgrade
+(refused in version 1). A session between a classic Alice and a hybrid
+Bob is v2 too, with Alice's identity encoded as the 33-byte classic
+`Enc(IK_A)`.
+A v2 session sends every message (including ratchet messages, kinds
+`0x02` / `0x04`) with version `0x02`, and refuses version `0x01` messages
+and the reverse (`WrongSession`), so a message cannot be moved between the
+two formats. Decoders accept both versions; v1 decoding is unchanged.
+
+**Prekey message, v2, kind `0x01`:**
+
+| Field | Size |
+|-------|------|
+| version = 2, kind | 1 + 1 |
+| flags (bit 0: OPK id; bit 1: Triple Ratchet; bit 2: initiator signature) | 1 |
+| `Enc(IK_A)` | 33 or 1985 |
+| `EK_A` (canonical) | 32 |
+| signed prekey id, KEM prekey id, [OPK id] | 4 + 4 + [4] |
+| ML-KEM-1024 ciphertext | 1568 |
+| initiator signature (only if bit 2) | 3373 |
+| ratchet message body | as §13 / §22 |
+
+**Prekey bundle, v2, kind `0x03`:**
+
+| Field | Size |
+|-------|------|
+| version = 2, kind, flags | 3 |
+| `Enc(IK_B)` (must be hybrid: a classic bundle is sent as v1) | 1985 |
+| SPK id, `SPK_B`, composite signature | 4 + 32 + 3373 |
+| KEM id, ML-KEM-1024 key, composite signature | 4 + 1568 + 3373 |
+| [OPK id, `OPK_B`] | [36] |
+
+**Handshake id, v2.** For a hybrid Alice, `handshake_id` hashes the
+label `pqratchet_v2_HandshakeId` and the v2 initial-message fields *without*
+the initiator signature (its flag bit is included). For a classic Alice it
+is the v1 value (§15), whatever Bob's identity.
+
+Sizes, measured by `tests/hybrid_identity.rs::sizes`:
+
+| Encoding | v1 (both classic) | v2 (hybrid) | Growth |
+|----------|----|----|--------|
+| bundle with OPK | 1,807 | 10,378 | +8,571 |
+| prekey message with OPK, empty plaintext | 1,707 | 3,660 | +1,953 |
+| the same with initiator signature | — | 7,033 | +5,326 |
+| ratchet message | unchanged | unchanged | 0 |
+
+The roadmap's "about 5 KB" assumed one signature per bundle; a bundle
+carries **two** signed prekeys (X25519 and ML-KEM) plus the larger
+identity, so it grows by about 8.6 KB. Each extra ML-KEM one-time prekey
+uploaded to the server grows from 1,636 to 4,945 bytes. Servers storing
+100 one-time KEM prekeys per user need about 0.5 MB per user instead of
+0.16 MB. Ideas to shrink this later (not done): sign a Merkle root of a
+batch of one-time KEM prekeys once, and ship the per-key path.
+
+### 26.6 Migrating a v1 identity
+
+`IdentityKeyPair::upgrade(rng)` turns a classic identity into a hybrid one
+that **keeps the same Ed25519 key** and adds a fresh ML-DSA-65 key. It
+returns the new identity and an `IdentityUpgrade`:
+
+```text
+IdentityUpgrade = Enc(IK_new) || CompositeSign(IK_new,
+                     ctx = "pqratchet_v2_IdentityUpgrade", M = Enc(IK_new))
+wire: 02 | 05 | Enc(IK_new) (1985) | signature (3373)
+```
+
+Because the Ed25519 half of `IK_new` *is* the old key, the composite
+signature contains an Ed25519 signature by the old identity over the new
+key (the cross-signature), and an ML-DSA signature by the new half over the
+same bytes (so nobody can attach somebody else's ML-DSA key).
+`IdentityUpgrade::verify_from(old)` checks that `old` is classic, that its
+Ed25519 key equals the new key's Ed25519 half, and the signature.
+
+* Keeping the Ed25519 key keeps DH1 / DH2 unchanged, so v1 sessions that
+  already exist continue as they are.
+* **Grace period.** A contact who fetched Bob's old bundle before the
+  upgrade sends a version-1 prekey message, which the hybrid identity
+  refuses (the version does not match the identities). Bob accepts it with
+  `IdentityKeyPair::to_classic()` (same Ed25519 key) and his existing
+  prekeys, for as long as such messages may still arrive. The result is a
+  v1 session.
+* The app re-signs its prekeys with the hybrid identity
+  (`PreKeySecrets::resign`) and uploads the new bundle and the upgrade.
+* A contact who had pinned the classic key and sees a valid upgrade
+  updates its pin silently (`IdentityCheck::Upgraded`). The safety number
+  changes (§26.7), but the app should show it as an upgrade of a verified
+  contact, not as a "safety number changed" warning. A hybrid key with the
+  right Ed25519 half but **no** valid upgrade is `IdentityCheck::Changed`.
+* Limit: the upgrade is only as strong as Ed25519 on the day it is
+  verified. Once a quantum attacker can forge Ed25519, they can forge an
+  upgrade to their own ML-DSA key for any contact still pinned as classic.
+  This is why the upgrade has to happen well before that day.
+
+### 26.7 Safety numbers
+
+A classic key's 30 digits are computed as in §16 (unchanged). A hybrid
+key's 30 digits use version bytes `0x0002` and `Enc(IK)` (1985 bytes) in
+place of the 32-byte key, with the same 5,200 iterations:
+`h_1 = SHA-512(0x0002 || "pqratchet_SafetyNumber" || Enc(IK))`,
+`h_{i+1} = SHA-512(h_i || Enc(IK))`. The digits cover both halves, so
+swapping either half changes them. Cost: about 10 MB of SHA-512 per
+hybrid key, about 15–25 ms on a phone; apps should cache the result.
+
+### 26.8 Downgrade protection
+
+The library does not keep a contact list, so it gives the app one check to
+run whenever it sees a contact's identity (from a bundle, a prekey message
+or a session):
+
+```text
+check_identity(pinned, presented, upgrade?) ->
+  pinned hybrid, presented classic        -> Err(Downgrade)
+  pinned == presented                     -> Same
+  pinned classic, presented hybrid,
+     valid upgrade from pinned            -> Upgraded   (re-pin)
+  otherwise                               -> Changed    (warn the user)
+```
+
+`Session::initiate_pinned` / `accept_pinned` run this check before any key
+agreement and refuse `Downgrade` and `Changed`. Once a contact is pinned
+as hybrid, a classic-only bundle or prekey message from them fails with
+`Error::Downgrade`. The wire format adds a second layer: v2 signatures
+never verify as v1 ones (§26.1), so an attacker who cannot forge Ed25519
+cannot strip a v2 bundle into a v1 one either.
+
+### 26.9 ProVerif
+
+`formal/models/pqxdh_v2.pvm` with `run_v2.sh` is kept separate from the v1
+model, so the running v1 proofs are untouched. It uses the v1 model's
+terminating structure (no DH equation, secrecy hints, Alice initiates and
+Bob responds) and models the composite signature as two independent
+schemes, each over `(ctx, Enc(IK), body)`. It has no one-time prekeys,
+because the OPK and replay results carry over from v1 unchanged.
+
+| Query | SC_NONE | SC_MLDSABROKEN | SC_EDBROKEN | SC_KEMBROKEN |
+|-------|---------|----------------|-------------|--------------|
+| secrecy of both first messages and both replies | true | true | not finished | not finished |
+| Bob authenticates Alice, signed (Q5) | true | true | not finished | not finished |
+| Bob authenticates Alice, unsigned (Q6) | true | true | not finished (expected false) | not finished |
+| Alice authenticates Bob, agreeing on flag and TH (Q7) | true | true | not finished | not finished |
+
+The SC_EDBROKEN (active quantum attacker) and SC_KEMBROKEN columns do not
+terminate. SC_EDBROKEN was tried with a discrete-log destructor and again
+with every X25519/Ed25519 private value published; the second run hit the
+40-minute limit with 23,600 rules derived and 23,029 still queued.
+SC_KEMBROKEN ran out of memory (15 GB) after 7,800 rules. Getting these two
+to terminate (splitting by query, restricting the number of sessions, or
+moving to CryptoVerif or Tamarin for the quantum-attacker cases) is left to
+the formal-proofs work (Phase 2). Logs are in `formal/results-v2/`.
+
+### 26.10 Open questions for review
+
+1. Initiator signature on or off by default (§26.4): deniability against
+   post-quantum authentication of the initiator.
+2. Whether the bundle size growth is acceptable, or whether to batch-sign
+   one-time KEM prekeys (§26.5).
+3. XEdDSA (D1) is no longer an option for hybrid identities without a
+   second Ed25519 key, because the RFC needs a standard Ed25519 key.
+4. Whether `generate_classic` should be removed before 1.0.
+5. **Backend (decided).** RustCrypto `ml-dsa` is the default and
+   `libcrux-ml-dsa` an opt-in feature (§26.1). Licence and supply-chain
+   exceptions apply only to builds with that feature.
+6. `no_std`: the crate and both ML-DSA backends are `no_std`, but a build
+   for a bare-metal target was not tried in this phase.
+7. CI should run `cargo test --all-features` and
+   `cargo deny --config deny-libcrux.toml check` as well as the defaults,
+   so the libcrux backend and the cross-check stay exercised.
+8. Both backends build the expanded signing key through temporaries that
+   are not all wiped (libcrux: two stack buffers; RustCrypto: stack copies
+   during `KeyGen_internal`). The heap copy we keep is wiped
+   (`leak-checks`); stack residue is out of scope as for the other crates
+   (§24).

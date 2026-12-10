@@ -7,6 +7,13 @@ use pqratchet::wire::{self, Kind};
 use pqratchet::{Error, IdentityKey, IdentityKeyPair, SafetyNumber, Session, StorageKey};
 use rand_core::{Rng, SeedableRng};
 
+/// A classic (v1, Ed25519-only) identity: the v1 wire layout and
+/// regression vectors must stay byte-for-byte unchanged (SPEC §26.3).
+#[allow(deprecated)]
+fn classic<R: rand_core::CryptoRng + ?Sized>(r: &mut R) -> IdentityKeyPair {
+    IdentityKeyPair::generate_classic(r)
+}
+
 fn rng() -> rand_core::UnwrapErr<getrandom::SysRng> {
     rand_core::UnwrapErr(getrandom::SysRng)
 }
@@ -312,11 +319,11 @@ fn safety_numbers_match_and_detect_a_different_key() {
 /// (see `tests/vectors/gen_safety_number.py`).
 #[test]
 fn safety_number_known_answer() {
-    let a = IdentityKeyPair::from_secret_bytes(&[1; 32]);
-    let b = IdentityKeyPair::from_secret_bytes(&[2; 32]);
+    let a = IdentityKeyPair::from_secret_bytes(&[1; 32]).expect("classic secret");
+    let b = IdentityKeyPair::from_secret_bytes(&[2; 32]).expect("classic secret");
     let want: Vec<&str> = include_str!("vectors/safety_number.txt").lines().map(str::trim).collect();
-    assert_eq!(hex::encode(a.public().to_bytes()), want[0]);
-    assert_eq!(hex::encode(b.public().to_bytes()), want[1]);
+    assert_eq!(hex::encode(a.public().ed25519_bytes()), want[0]);
+    assert_eq!(hex::encode(b.public().ed25519_bytes()), want[1]);
     assert_eq!(SafetyNumber::new(a.public(), b.public()).as_str(), want[2]);
     assert_eq!(core::str::from_utf8(&SafetyNumber::digits_for(a.public())).expect("ascii"), want[3]);
     let _: &IdentityKey = a.public();
@@ -331,8 +338,8 @@ fn safety_number_known_answer() {
 #[test]
 fn session_wire_regression_vector() {
     let mut r = ChaCha20Rng::from_seed([9u8; 32]);
-    let alice = IdentityKeyPair::generate(&mut r);
-    let bob = IdentityKeyPair::generate(&mut r);
+    let alice = classic(&mut r);
+    let bob = classic(&mut r);
     let (mut upload, mut secrets) =
         PreKeySecrets::generate(&bob, PreKeyOptions { one_time_prekeys: 1, kem_one_time_prekeys: 1 }, &mut r);
     let bundle_bytes = wire::encode_bundle(&upload.next_bundle());

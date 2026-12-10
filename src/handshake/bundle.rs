@@ -19,9 +19,9 @@ use zeroize::Zeroizing;
 
 use crate::codec;
 use crate::error::{Error, Result};
-use crate::keys::{IdentityKey, IdentityKeyPair};
+use crate::keys::{IdentityKey, IdentityKeyPair, IdentitySignature, Purpose};
+use crate::primitives::dh;
 use crate::primitives::kem::mlkem1024;
-use crate::primitives::{dh, sign::Signature};
 use crate::storage::{self, StorageKey};
 
 /// Identifies a prekey so Bob knows which private key Alice used.
@@ -35,8 +35,9 @@ pub struct SignedPreKey {
     pub id: PreKeyId,
     /// The public key.
     pub public: dh::PublicKey,
-    /// Ed25519 signature over `EncodeEC(public)` by Bob's identity key.
-    pub signature: Signature,
+    /// Bob's identity signature over `EncodeEC(public)` (Ed25519 for a
+    /// classic identity, composite for a hybrid one; SPEC §26.1).
+    pub signature: IdentitySignature,
 }
 
 /// An X25519 one-time prekey (not signed, as in the spec).
@@ -55,8 +56,8 @@ pub struct SignedKemPreKey {
     pub id: PreKeyId,
     /// The public (encapsulation) key.
     pub public: mlkem1024::EncapsulationKey,
-    /// Ed25519 signature over `EncodeKEM(public)` by Bob's identity key.
-    pub signature: Signature,
+    /// Bob's identity signature over `EncodeKEM(public)`.
+    pub signature: IdentitySignature,
 }
 
 /// What Alice downloads to start a conversation with Bob.
@@ -80,9 +81,14 @@ impl PreKeyBundle {
     ///
     /// [`Error::InvalidSignature`] if either prekey signature does not verify.
     pub fn verify(&self) -> Result<()> {
-        self.identity.verify(&self.signed_prekey.public.encode(), &self.signed_prekey.signature)?;
-        self.identity.verify(&encode_kem(&self.kem_prekey.public), &self.kem_prekey.signature)?;
-        Ok(())
+        let spk = self.identity.verify(
+            Purpose::SignedPreKey,
+            &self.signed_prekey.public.encode(),
+            &self.signed_prekey.signature,
+        );
+        let kem =
+            self.identity.verify(Purpose::KemPreKey, &encode_kem(&self.kem_prekey.public), &self.kem_prekey.signature);
+        spk.and(kem)
     }
 }
 
@@ -123,7 +129,12 @@ impl PreKeyUpload {
         };
         let one_time_prekey =
             if self.one_time_prekeys.is_empty() { None } else { Some(self.one_time_prekeys.remove(0)) };
-        PreKeyBundle { identity: self.identity, signed_prekey: self.signed_prekey.clone(), kem_prekey, one_time_prekey }
+        PreKeyBundle {
+            identity: self.identity.clone(),
+            signed_prekey: self.signed_prekey.clone(),
+            kem_prekey,
+            one_time_prekey,
+        }
     }
 }
 
@@ -196,7 +207,7 @@ impl PreKeySecrets {
         let kem_one_time_prekeys = secrets.add_kem_one_time_prekeys(identity, options.kem_one_time_prekeys, rng);
         let one_time_prekeys = secrets.add_one_time_prekeys(options.one_time_prekeys, rng);
         let upload = PreKeyUpload {
-            identity: *identity.public(),
+            identity: identity.public().clone(),
             signed_prekey,
             last_resort_kem_prekey,
             one_time_prekeys,
@@ -222,7 +233,7 @@ impl PreKeySecrets {
         let id = self.take_id();
         let sk = dh::PrivateKey::generate(rng);
         let public = sk.public_key();
-        let signature = identity.sign(&public.encode());
+        let signature = identity.sign_prekey(Purpose::SignedPreKey, &public.encode(), rng);
         self.signed.insert(id, Box::new(sk));
         SignedPreKey { id, public, signature }
     }
@@ -256,7 +267,7 @@ impl PreKeySecrets {
         let id = self.take_id();
         let dk = Box::new(mlkem1024::DecapsulationKey::generate(rng));
         let public = dk.encapsulation_key();
-        let signature = identity.sign(&encode_kem(&public));
+        let signature = identity.sign_prekey(Purpose::KemPreKey, &encode_kem(&public), rng);
         (id, SignedKemPreKey { id, public, signature }, dk)
     }
 
@@ -287,6 +298,38 @@ impl PreKeySecrets {
                 prekey
             })
             .collect()
+    }
+
+    /// Re-sign every prekey held with `identity` and return a full upload:
+    /// after [`IdentityKeyPair::upgrade`], so the server hands out bundles
+    /// signed by the hybrid identity (SPEC §26.6). The newest signed and
+    /// last-resort prekeys become the current ones. Replace everything the
+    /// server holds for this user with the result.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownPreKey`] if there is no signed or no last-resort KEM prekey.
+    pub fn resign<R: CryptoRng + ?Sized>(&self, identity: &IdentityKeyPair, rng: &mut R) -> Result<PreKeyUpload> {
+        let sign_kem = |id: PreKeyId, dk: &mlkem1024::DecapsulationKey, rng: &mut R| {
+            let public = dk.encapsulation_key();
+            let signature = identity.sign_prekey(Purpose::KemPreKey, &encode_kem(&public), rng);
+            SignedKemPreKey { id, public, signature }
+        };
+        let (&spk_id, spk) = self.signed.iter().next_back().ok_or(Error::UnknownPreKey)?;
+        let public = spk.public_key();
+        let signature = identity.sign_prekey(Purpose::SignedPreKey, &public.encode(), rng);
+        let (&lr_id, lr) = self.kem_last_resort.iter().next_back().ok_or(Error::UnknownPreKey)?;
+        let last_resort_kem_prekey = sign_kem(lr_id, lr, rng);
+        let kem_one_time_prekeys = self.kem_one_time.iter().map(|(&id, dk)| sign_kem(id, dk, rng)).collect();
+        let one_time_prekeys =
+            self.one_time.iter().map(|(&id, k)| OneTimePreKey { id, public: k.public_key() }).collect();
+        Ok(PreKeyUpload {
+            identity: identity.public().clone(),
+            signed_prekey: SignedPreKey { id: spk_id, public, signature },
+            last_resort_kem_prekey,
+            one_time_prekeys,
+            kem_one_time_prekeys,
+        })
     }
 
     /// How many X25519 one-time prekeys are left (so the app knows when to top up).

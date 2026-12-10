@@ -17,6 +17,7 @@ protection. It glues together well-known, already-reviewed crypto crates
 | M3 Sessions + wire format | `Session` API, versioned wire format, encrypted export / import, safety numbers, fuzz targets, chat example | ✅ done (fuzzing: 20-minute runs so far, plan asks for 24 h) |
 | M4 PQ ratchet | Triple Ratchet: SPQR with ML-KEM-768 chunks mixed into every message key (feature `experimental-spqr`, **experimental**) | ✅ done (deviations D6–D8 in SPEC §21) |
 | M5 Hardening | Constant-time audit and dudect timing checks, complete API docs, benchmarks, cargo-deny / cargo-audit clean, `0.1.0-alpha` | ✅ done (release not yet tagged or published) |
+| v2 Phase 1 Hybrid identities | Ed25519 + ML-DSA-65 identities (RFC 10073 composite signatures), handshake transcript binding, optional initiator signature, wire format v2, migration by cross-signing, downgrade protection (SPEC §26) | 🚧 built and tested, not reviewed |
 
 `0.1.0-alpha` is the first release. It is **experimental**: the wire and
 storage formats may still change, nothing has been audited, and the
@@ -171,7 +172,9 @@ cryptography is generally treated leniently, but this is not legal advice.
 ## License
 
 Licensed under either of [Apache License 2.0](LICENSE-APACHE) or
-[MIT license](LICENSE-MIT) at your option. Unless you explicitly state
+[MIT license](LICENSE-MIT) at your option. Note that the optional
+`libcrux-ml-dsa` feature pulls in a dependency of the same name that is
+Apache-2.0 only; the default build has none. Unless you explicitly state
 otherwise, any contribution you submit for inclusion in this work, as defined
 in the Apache-2.0 license, shall be dual licensed as above, without any
 additional terms or conditions.

@@ -9,6 +9,13 @@ use pqratchet::wire::{self, Incoming, Kind};
 use pqratchet::{Error, IdentityKeyPair, Session};
 use rand_core::{Rng, SeedableRng};
 
+/// A classic (v1, Ed25519-only) identity: the v1 wire layout and
+/// regression vectors must stay byte-for-byte unchanged (SPEC §26.3).
+#[allow(deprecated)]
+fn classic<R: rand_core::CryptoRng + ?Sized>(r: &mut R) -> IdentityKeyPair {
+    IdentityKeyPair::generate_classic(r)
+}
+
 fn rng() -> rand_core::UnwrapErr<getrandom::SysRng> {
     rand_core::UnwrapErr(getrandom::SysRng)
 }
@@ -61,7 +68,7 @@ fn message_parsing_is_strict() {
 
 #[test]
 fn bundle_roundtrip_with_and_without_one_time_prekey() {
-    let bob = IdentityKeyPair::generate(&mut rng());
+    let bob = classic(&mut rng());
     let (mut up, _) =
         PreKeySecrets::generate(&bob, PreKeyOptions { one_time_prekeys: 1, kem_one_time_prekeys: 0 }, &mut rng());
     let with = up.next_bundle();
@@ -92,8 +99,8 @@ fn bundle_roundtrip_with_and_without_one_time_prekey() {
 
 #[test]
 fn tampered_bundle_signature_is_caught_by_initiate() {
-    let bob = IdentityKeyPair::generate(&mut rng());
-    let alice = IdentityKeyPair::generate(&mut rng());
+    let bob = classic(&mut rng());
+    let alice = classic(&mut rng());
     let (mut up, _) = PreKeySecrets::generate(&bob, PreKeyOptions::default(), &mut rng());
     let bytes = wire::encode_bundle(&up.next_bundle());
     // Signed prekey signature sits at 3 + 32 + 4 + 32; the KEM prekey
@@ -112,15 +119,15 @@ fn tampered_bundle_signature_is_caught_by_initiate() {
 
 #[test]
 fn prekey_message_layout_and_flags() {
-    let bob = IdentityKeyPair::generate(&mut rng());
-    let alice = IdentityKeyPair::generate(&mut rng());
+    let bob = classic(&mut rng());
+    let alice = classic(&mut rng());
     let (mut up, _) =
         PreKeySecrets::generate(&bob, PreKeyOptions { one_time_prekeys: 1, kem_one_time_prekeys: 1 }, &mut rng());
     for has_opk in [true, false] {
         let (_, bytes) = Session::initiate(&alice, &up.next_bundle(), b"abc", &mut rng()).expect("init");
         assert_eq!(&bytes[..2], &[1, 1]);
         assert_eq!(bytes[2], u8::from(has_opk));
-        assert_eq!(&bytes[3..35], &alice.public().to_bytes());
+        assert_eq!(&bytes[3..35], &alice.public().ed25519_bytes());
         let fixed = 2 + 1 + 32 + 32 + 4 + 4 + if has_opk { 4 } else { 0 } + 1568 + 40 + 4;
         assert_eq!(bytes.len(), fixed + 3 + 16);
         let p = wire::decode_prekey_message(&bytes).expect("decode");
@@ -152,8 +159,8 @@ fn random_inputs_never_panic() {
             let mut v = vec![0u8; n];
             r.fill_bytes(&mut v);
             if n >= 2 && i % 8 == 0 {
-                v[0] = 1;
-                v[1] = (r.next_u32() % 4) as u8;
+                v[0] = 1 + (i % 16 == 0) as u8;
+                v[1] = (r.next_u32() % 6) as u8;
             }
             v
         } else {

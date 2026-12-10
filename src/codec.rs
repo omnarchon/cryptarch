@@ -31,6 +31,10 @@ impl<'a> Reader<'a> {
         Ok(out)
     }
 
+    pub(crate) fn peek_u8(&self) -> Result<u8> {
+        self.buf.first().copied().ok_or(Error::Malformed)
+    }
+
     pub(crate) fn u8(&mut self) -> Result<u8> {
         Ok(self.array::<1>()?[0])
     }

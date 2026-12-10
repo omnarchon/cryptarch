@@ -50,10 +50,11 @@ fn rng() -> Rng {
 
 // ---------- framing: type (1) | length u32 BE | payload ----------
 
-const HELLO: u8 = 1; // payload: our 32-byte identity key
+const HELLO: u8 = 1; // payload: our encoded identity key, Enc(IK) (33 or 1985 bytes)
 const BUNDLE: u8 = 2; // payload: wire-encoded prekey bundle
 const MSG: u8 = 3; // payload: wire-encoded message
-const MAX_FRAME: usize = wire::MAX_CIPHERTEXT_LEN + 4096;
+// v2 prekey messages add up to ~7 KB of handshake data (SPEC §26.5).
+const MAX_FRAME: usize = wire::MAX_CIPHERTEXT_LEN + 16384;
 
 fn send_frame(s: &mut TcpStream, kind: u8, payload: &[u8]) -> io::Result<()> {
     let mut buf = Vec::with_capacity(5 + payload.len());
@@ -108,7 +109,9 @@ impl Store {
     }
 
     fn session_path(&self, peer: &IdentityKey) -> PathBuf {
-        self.dir.join("sessions").join(format!("{}.bin", hex::encode(peer.to_bytes())))
+        // Hybrid identities are 1985 bytes: name the file after a hash of the key.
+        let name = pqratchet::primitives::hash::sha256(&[&peer.to_bytes()]);
+        self.dir.join("sessions").join(format!("{}.bin", hex::encode(name)))
     }
 
     fn load_session(&self, peer: &IdentityKey) -> BoxResult<Option<Session>> {

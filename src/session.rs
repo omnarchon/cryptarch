@@ -46,7 +46,7 @@ use zeroize::{ZeroizeOnDrop, Zeroizing};
 use crate::codec::{self, Reader};
 use crate::error::{Error, Result};
 use crate::handshake::{self, InitialMessage, PreKeyBundle, PreKeySecrets};
-use crate::keys::{IdentityKey, IdentityKeyPair};
+use crate::keys::{IdentityCheck, IdentityKey, IdentityKeyPair, IdentityUpgrade, check_identity};
 #[cfg(feature = "experimental-spqr")]
 use crate::pq_ratchet::TripleRatchet;
 use crate::ratchet::{DoubleRatchet, RatchetConfig};
@@ -66,11 +66,66 @@ pub const AD_LABEL: &[u8] = b"pqratchet_Session_v1";
 #[cfg(feature = "experimental-spqr")]
 pub const PQ_AD_LABEL: &[u8] = b"pqratchet_Session_v1_TripleRatchet";
 
+/// [`AD_LABEL`] for version-2 sessions (a hybrid identity on either side,
+/// SPEC §26.3). The AD before it is `Enc(IK_A) || Enc(IK_B)`.
+pub const AD_LABEL_V2: &[u8] = b"pqratchet_Session_v2";
+
+/// [`PQ_AD_LABEL`] for version-2 sessions.
+#[cfg(feature = "experimental-spqr")]
+pub const PQ_AD_LABEL_V2: &[u8] = b"pqratchet_Session_v2_TripleRatchet";
+
 /// Version of the session state inside a storage blob: 1 for classic
 /// sessions (unchanged since M3), 2 for post-quantum ones.
 const STATE_VERSION: u8 = 1;
 #[cfg(feature = "experimental-spqr")]
 const STATE_VERSION_PQ: u8 = 2;
+/// State versions 3 and 4: version-2 sessions (typed identities, SPEC §26),
+/// classic and post-quantum ratchet.
+const STATE_VERSION_V2: u8 = 3;
+#[cfg(feature = "experimental-spqr")]
+const STATE_VERSION_V2_PQ: u8 = 4;
+
+/// Options for starting or accepting a session (SPEC §26.4, §26.8).
+#[derive(Clone, Debug, Default)]
+pub struct SessionOptions {
+    /// Ratchet limits.
+    pub config: RatchetConfig,
+    /// Initiator only: run the post-quantum Triple Ratchet (needs the
+    /// `experimental-spqr` feature; otherwise `initiate_with_options`
+    /// fails with [`Error::Malformed`]).
+    pub triple_ratchet: bool,
+    /// Initiator only: sign the handshake transcript with the hybrid
+    /// identity. Gives Bob post-quantum authentication of Alice, and costs
+    /// Alice's deniability (Bob can prove she started this session). Off by
+    /// default. Fails with [`Error::InvalidKey`] for a classic identity.
+    pub sign_initiator: bool,
+    /// Responder only: refuse prekey messages without a valid initiator
+    /// signature ([`Error::InvalidSignature`]).
+    pub require_initiator_signature: bool,
+    /// The identity pinned for this contact, if any. Checked with
+    /// [`crate::keys::check_identity`] before any key agreement; a
+    /// downgrade or an unexplained change is refused.
+    pub pinned_peer: Option<IdentityKey>,
+    /// A published upgrade of the pinned (classic) identity, if the
+    /// contact has migrated (SPEC §26.6).
+    pub peer_upgrade: Option<IdentityUpgrade>,
+}
+
+fn check_pin(options: &SessionOptions, presented: &IdentityKey) -> Result<Option<IdentityCheck>> {
+    match &options.pinned_peer {
+        Some(pinned) => check_identity(pinned, presented, options.peer_upgrade.as_ref()).map(Some),
+        None => Ok(None),
+    }
+}
+
+fn ad_label(version: u8, pq: bool) -> &'static [u8] {
+    #[cfg(feature = "experimental-spqr")]
+    if pq {
+        return if version == 1 { PQ_AD_LABEL } else { PQ_AD_LABEL_V2 };
+    }
+    let _ = pq;
+    if version == 1 { AD_LABEL } else { AD_LABEL_V2 }
+}
 
 /// The ratchet a session runs. The Triple Ratchet is boxed (it holds
 /// ML-KEM state); the classic one stays inline as before.
@@ -105,6 +160,12 @@ pub struct Session {
     /// until she has decrypted something from Bob.
     pending: Option<InitialMessage>,
     handshake_id: [u8; 32],
+    /// Wire and protocol version: 1 or 2 ([`handshake::protocol_version`]).
+    version: u8,
+    /// Whether the handshake carried a verified initiator signature.
+    initiator_signed: bool,
+    /// What the pin check found when the session started (not saved).
+    identity_check: Option<IdentityCheck>,
 }
 
 impl ZeroizeOnDrop for Session {}
@@ -169,27 +230,83 @@ impl Session {
         config: RatchetConfig,
         rng: &mut R,
     ) -> Result<(Self, Vec<u8>)> {
+        let options = SessionOptions { config, ..SessionOptions::default() };
+        Self::initiate_with_options(local, bundle, first_plaintext, &options, rng)
+    }
+
+    /// [`Self::initiate`] with [`SessionOptions`]: an initiator signature,
+    /// the Triple Ratchet, and a pinned identity for the contact.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::initiate`], plus [`Error::Downgrade`] /
+    /// [`Error::IdentityChanged`] if the bundle's identity fails the pin
+    /// check, [`Error::InvalidKey`] if `sign_initiator` is set for a classic
+    /// identity, and [`Error::Malformed`] for `triple_ratchet` without the
+    /// `experimental-spqr` feature.
+    pub fn initiate_with_options<R: CryptoRng + ?Sized>(
+        local: &IdentityKeyPair,
+        bundle: &PreKeyBundle,
+        first_plaintext: &[u8],
+        options: &SessionOptions,
+        rng: &mut R,
+    ) -> Result<(Self, Vec<u8>)> {
         check_len(first_plaintext)?;
-        let (out, initial) = handshake::initiate(local, bundle, rng)?;
-        let mut ratchet = DoubleRatchet::init_alice(
-            &out.shared_secret,
-            session_ad(&out.associated_data, AD_LABEL),
-            &bundle.signed_prekey.public,
-            config,
-            rng,
-        )?;
-        let message = ratchet.encrypt(first_plaintext)?;
+        #[cfg(not(feature = "experimental-spqr"))]
+        if options.triple_ratchet {
+            return Err(Error::Malformed);
+        }
+        let identity_check = check_pin(options, &bundle.identity)?;
+        let hs = handshake::HandshakeOptions {
+            triple_ratchet: options.triple_ratchet,
+            sign_initiator: options.sign_initiator,
+        };
+        let (out, initial) = handshake::initiate_with(local, bundle, hs, rng)?;
+        let ad = session_ad(&out.associated_data, ad_label(out.version, options.triple_ratchet));
         let handshake_id = wire::handshake_id(&initial)?;
-        let bytes = wire::encode_prekey_message(&PreKeyMessage { initial: initial.clone(), message })?;
+        #[cfg(feature = "experimental-spqr")]
+        let (ratchet, bytes) = if options.triple_ratchet {
+            let mut ratchet =
+                TripleRatchet::init_alice(&out.shared_secret, ad, &bundle.signed_prekey.public, options.config, rng)?;
+            let message = ratchet.encrypt(first_plaintext)?;
+            let bytes = wire::encode_pq_prekey_message_version(
+                &PqPreKeyMessage { initial: initial.clone(), message },
+                out.version,
+            )?;
+            (Engine::Triple(alloc::boxed::Box::new(ratchet)), bytes)
+        } else {
+            Self::alice_classic(&out, ad, bundle, &initial, first_plaintext, options.config, rng)?
+        };
+        #[cfg(not(feature = "experimental-spqr"))]
+        let (ratchet, bytes) = Self::alice_classic(&out, ad, bundle, &initial, first_plaintext, options.config, rng)?;
         let session = Self {
-            ratchet: Engine::Classic(ratchet),
-            local: *local.public(),
-            remote: bundle.identity,
+            ratchet,
+            local: local.public().clone(),
+            remote: bundle.identity.clone(),
             initiator: true,
             pending: Some(initial),
             handshake_id,
+            version: out.version,
+            initiator_signed: out.initiator_signed,
+            identity_check,
         };
         Ok((session, bytes))
+    }
+
+    fn alice_classic<R: CryptoRng + ?Sized>(
+        out: &handshake::HandshakeOutput,
+        ad: Vec<u8>,
+        bundle: &PreKeyBundle,
+        initial: &InitialMessage,
+        first_plaintext: &[u8],
+        config: RatchetConfig,
+        rng: &mut R,
+    ) -> Result<(Engine, Vec<u8>)> {
+        let mut ratchet = DoubleRatchet::init_alice(&out.shared_secret, ad, &bundle.signed_prekey.public, config, rng)?;
+        let message = ratchet.encrypt(first_plaintext)?;
+        let bytes =
+            wire::encode_prekey_message_version(&PreKeyMessage { initial: initial.clone(), message }, out.version)?;
+        Ok((Engine::Classic(ratchet), bytes))
     }
 
     /// **Experimental.** Like [`Self::initiate`], but the session runs the
@@ -227,27 +344,8 @@ impl Session {
         config: RatchetConfig,
         rng: &mut R,
     ) -> Result<(Self, Vec<u8>)> {
-        check_len(first_plaintext)?;
-        let (out, initial) = handshake::initiate(local, bundle, rng)?;
-        let mut ratchet = TripleRatchet::init_alice(
-            &out.shared_secret,
-            session_ad(&out.associated_data, PQ_AD_LABEL),
-            &bundle.signed_prekey.public,
-            config,
-            rng,
-        )?;
-        let message = ratchet.encrypt(first_plaintext)?;
-        let handshake_id = wire::pq_handshake_id(&initial)?;
-        let bytes = wire::encode_pq_prekey_message(&PqPreKeyMessage { initial: initial.clone(), message })?;
-        let session = Self {
-            ratchet: Engine::Triple(alloc::boxed::Box::new(ratchet)),
-            local: *local.public(),
-            remote: bundle.identity,
-            initiator: true,
-            pending: Some(initial),
-            handshake_id,
-        };
-        Ok((session, bytes))
+        let options = SessionOptions { config, triple_ratchet: true, ..SessionOptions::default() };
+        Self::initiate_with_options(local, bundle, first_plaintext, &options, rng)
     }
 
     /// Bob: start a session from a prekey message and return its plaintext.
@@ -292,28 +390,53 @@ impl Session {
         config: RatchetConfig,
         rng: &mut R,
     ) -> Result<(Self, Vec<u8>)> {
-        match wire::decode_incoming(prekey_message)? {
+        let options = SessionOptions { config, ..SessionOptions::default() };
+        Self::accept_with_options(local, prekeys, prekey_message, &options, rng)
+    }
+
+    /// [`Self::accept`] with [`SessionOptions`]: a pinned identity for the
+    /// sender, and whether an initiator signature is required.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::accept`], plus [`Error::Downgrade`] /
+    /// [`Error::IdentityChanged`] if the sender's identity fails the pin
+    /// check, [`Error::InvalidSignature`] for a bad initiator signature or a
+    /// missing one when `require_initiator_signature` is set, and
+    /// [`Error::Malformed`] if the message's wire version does not match
+    /// the two identities. `prekeys` is unchanged on any error.
+    pub fn accept_with_options<R: CryptoRng + ?Sized>(
+        local: &IdentityKeyPair,
+        prekeys: &mut PreKeySecrets,
+        prekey_message: &[u8],
+        options: &SessionOptions,
+        rng: &mut R,
+    ) -> Result<(Self, Vec<u8>)> {
+        let incoming = wire::decode_incoming(prekey_message)?;
+        let initial = incoming.initial().ok_or(Error::Malformed)?;
+        let version = handshake::protocol_version(&initial.identity, local.public());
+        if wire::version(prekey_message)? != version {
+            return Err(Error::Malformed);
+        }
+        let identity_check = check_pin(options, &initial.identity)?;
+        if options.require_initiator_signature && initial.initiator_signature.is_none() {
+            return Err(Error::InvalidSignature);
+        }
+        let config = options.config;
+        let (ratchet, plaintext, initial) = match incoming {
             Incoming::PreKey(p) => {
                 let spk = prekeys.signed(p.initial.signed_prekey_id)?.duplicate();
                 let (_, (ratchet, plaintext)) = handshake::accept_with(local, prekeys, &p.initial, |out| {
                     let mut ratchet = DoubleRatchet::init_bob(
                         &out.shared_secret,
-                        session_ad(&out.associated_data, AD_LABEL),
+                        session_ad(&out.associated_data, ad_label(version, false)),
                         spk,
                         config,
                     );
                     let plaintext = ratchet.decrypt(&p.message, rng)?;
                     Ok((ratchet, plaintext))
                 })?;
-                let session = Self {
-                    ratchet: Engine::Classic(ratchet),
-                    local: *local.public(),
-                    remote: p.initial.identity,
-                    initiator: false,
-                    pending: None,
-                    handshake_id: wire::handshake_id(&p.initial)?,
-                };
-                Ok((session, plaintext))
+                (Engine::Classic(ratchet), plaintext, p.initial)
             }
             #[cfg(feature = "experimental-spqr")]
             Incoming::PqPreKey(p) => {
@@ -321,7 +444,7 @@ impl Session {
                 let (_, (ratchet, plaintext)) = handshake::accept_with(local, prekeys, &p.initial, |out| {
                     let mut ratchet = TripleRatchet::init_bob(
                         &out.shared_secret,
-                        session_ad(&out.associated_data, PQ_AD_LABEL),
+                        session_ad(&out.associated_data, ad_label(version, true)),
                         spk,
                         config,
                         rng,
@@ -329,18 +452,22 @@ impl Session {
                     let plaintext = ratchet.decrypt(&p.message, rng)?;
                     Ok((ratchet, plaintext))
                 })?;
-                let session = Self {
-                    ratchet: Engine::Triple(alloc::boxed::Box::new(ratchet)),
-                    local: *local.public(),
-                    remote: p.initial.identity,
-                    initiator: false,
-                    pending: None,
-                    handshake_id: wire::pq_handshake_id(&p.initial)?,
-                };
-                Ok((session, plaintext))
+                (Engine::Triple(alloc::boxed::Box::new(ratchet)), plaintext, p.initial)
             }
-            _ => Err(Error::Malformed),
-        }
+            _ => return Err(Error::Malformed),
+        };
+        let session = Self {
+            ratchet,
+            local: local.public().clone(),
+            handshake_id: wire::handshake_id(&initial)?,
+            initiator_signed: initial.initiator_signature.is_some(),
+            remote: initial.identity,
+            initiator: false,
+            pending: None,
+            version,
+            identity_check,
+        };
+        Ok((session, plaintext))
     }
 
     /// Encrypt a message; returns wire bytes. Plaintexts over
@@ -358,18 +485,22 @@ impl Session {
             Engine::Classic(r) => {
                 let message = r.encrypt(plaintext)?;
                 match &self.pending {
-                    Some(initial) => wire::encode_prekey_message(&PreKeyMessage { initial: initial.clone(), message }),
-                    None => wire::encode_message(&message),
+                    Some(initial) => wire::encode_prekey_message_version(
+                        &PreKeyMessage { initial: initial.clone(), message },
+                        self.version,
+                    ),
+                    None => wire::encode_message_version(&message, self.version),
                 }
             }
             #[cfg(feature = "experimental-spqr")]
             Engine::Triple(r) => {
                 let message = r.encrypt(plaintext)?;
                 match &self.pending {
-                    Some(initial) => {
-                        wire::encode_pq_prekey_message(&PqPreKeyMessage { initial: initial.clone(), message })
-                    }
-                    None => wire::encode_pq_message(&message),
+                    Some(initial) => wire::encode_pq_prekey_message_version(
+                        &PqPreKeyMessage { initial: initial.clone(), message },
+                        self.version,
+                    ),
+                    None => wire::encode_pq_message_version(&message, self.version),
                 }
             }
         }
@@ -389,6 +520,11 @@ impl Session {
     /// the ratchet's errors: [`Error::Decrypt`], [`Error::DuplicateMessage`],
     /// [`Error::TooManySkippedMessages`]. The session is unchanged on any error.
     pub fn decrypt<R: CryptoRng + ?Sized>(&mut self, bytes: &[u8], rng: &mut R) -> Result<Vec<u8>> {
+        // A session speaks one wire version; a message in the other one was
+        // never produced by this session's peer (SPEC §26.5).
+        if wire::version(bytes)? != self.version {
+            return Err(Error::WrongSession);
+        }
         let plaintext = match (wire::decode_incoming(bytes)?, &mut self.ratchet) {
             (Incoming::Message(m), Engine::Classic(r)) => r.decrypt(&m, rng)?,
             (Incoming::PreKey(p), Engine::Classic(r)) => {
@@ -401,7 +537,7 @@ impl Session {
             (Incoming::PqMessage(m), Engine::Triple(r)) => r.decrypt(&m, rng)?,
             #[cfg(feature = "experimental-spqr")]
             (Incoming::PqPreKey(p), Engine::Triple(r)) => {
-                if self.initiator || !same_id(&wire::pq_handshake_id(&p.initial)?, &self.handshake_id) {
+                if self.initiator || !same_id(&wire::handshake_id(&p.initial)?, &self.handshake_id) {
                     return Err(Error::WrongSession);
                 }
                 r.decrypt(&p.message, rng)?
@@ -422,6 +558,25 @@ impl Session {
     /// The other person's identity key.
     pub fn remote_identity(&self) -> &IdentityKey {
         &self.remote
+    }
+
+    /// The wire and protocol version of this session: 1 (both identities
+    /// classic) or 2 (SPEC §26).
+    pub fn version(&self) -> u8 {
+        self.version
+    }
+
+    /// Whether the handshake carried an initiator signature (SPEC §26.4):
+    /// Alice signed it (for Alice), or Bob verified it (for Bob).
+    pub fn initiator_signed(&self) -> bool {
+        self.initiator_signed
+    }
+
+    /// What the pin check in [`Self::initiate_with_options`] /
+    /// [`Self::accept_with_options`] found: `Some(Upgraded)` means pin the
+    /// new remote identity. `None` if no pin was given or after a restore.
+    pub fn identity_check(&self) -> Option<IdentityCheck> {
+        self.identity_check
     }
 
     /// Our own identity key.
@@ -497,21 +652,35 @@ impl Session {
     /// [`Error::MessageTooLarge`] if the state is larger than [`crate::storage::MAX_STATE_LEN`];
     /// [`Error::Encrypt`] only if the AEAD itself fails.
     pub fn export_encrypted<R: CryptoRng + ?Sized>(&self, key: &StorageKey, rng: &mut R) -> Result<Vec<u8>> {
+        let v2 = self.version != 1;
         let (version, ratchet) = match &self.ratchet {
-            Engine::Classic(r) => (STATE_VERSION, r.to_state_bytes()?),
+            Engine::Classic(r) => (if v2 { STATE_VERSION_V2 } else { STATE_VERSION }, r.to_state_bytes()?),
             #[cfg(feature = "experimental-spqr")]
-            Engine::Triple(r) => (STATE_VERSION_PQ, r.to_state_bytes()?),
+            Engine::Triple(r) => (if v2 { STATE_VERSION_V2_PQ } else { STATE_VERSION_PQ }, r.to_state_bytes()?),
         };
         let pending = match &self.pending {
-            Some(i) => Some(wire::encode_initial(i)?),
+            // Version-1 states keep their 0.1 layout: no Triple Ratchet flag.
+            Some(i) if !v2 => {
+                let mut i = i.clone();
+                i.triple_ratchet = false;
+                Some(wire::encode_pending(&i, wire::VERSION_1)?)
+            }
+            Some(i) => Some(wire::encode_pending(i, wire::VERSION_2)?),
             None => None,
         };
-        let len = 1 + 1 + 32 + 32 + 32 + 1 + pending.as_ref().map_or(0, |p| 4 + p.len()) + ratchet.len();
+        let ids = if v2 { 1 + 8 + self.local.encoded_len() + self.remote.encoded_len() } else { 64 };
+        let len = 1 + 1 + ids + 32 + 1 + pending.as_ref().map_or(0, |p| 4 + p.len()) + ratchet.len();
         let mut out = Zeroizing::new(Vec::with_capacity(len));
         out.push(version);
         out.push(u8::from(self.initiator));
-        out.extend_from_slice(&self.local.to_bytes());
-        out.extend_from_slice(&self.remote.to_bytes());
+        if v2 {
+            out.push(u8::from(self.initiator_signed));
+            codec::put_bytes_u32(&mut out, &self.local.to_bytes())?;
+            codec::put_bytes_u32(&mut out, &self.remote.to_bytes())?;
+        } else {
+            out.extend_from_slice(&self.local.ed25519_bytes());
+            out.extend_from_slice(&self.remote.ed25519_bytes());
+        }
         out.extend_from_slice(&self.handshake_id);
         match &pending {
             Some(p) => {
@@ -539,26 +708,68 @@ impl Session {
         let mut r = Reader::new(&state);
         let version = r.u8()?;
         #[cfg(feature = "experimental-spqr")]
-        let known = version == STATE_VERSION || version == STATE_VERSION_PQ;
+        let (known, pq) = match version {
+            STATE_VERSION | STATE_VERSION_V2 => (true, false),
+            STATE_VERSION_PQ | STATE_VERSION_V2_PQ => (true, true),
+            _ => (false, false),
+        };
         #[cfg(not(feature = "experimental-spqr"))]
-        let known = version == STATE_VERSION;
+        let (known, pq) = (version == STATE_VERSION || version == STATE_VERSION_V2, false);
         if !known {
             return Err(Error::UnsupportedVersion);
         }
+        let v2 = version >= STATE_VERSION_V2;
+        let wire_version = if v2 { wire::VERSION_2 } else { wire::VERSION_1 };
         let initiator = r.flag()?;
-        let local = IdentityKey::from_bytes(&r.array()?)?;
-        let remote = IdentityKey::from_bytes(&r.array()?)?;
+        let (initiator_signed, local, remote) = if v2 {
+            let signed = r.flag()?;
+            let local = IdentityKey::from_bytes(r.bytes_u32(crate::keys::HYBRID_ENCODED_LEN)?)?;
+            let remote = IdentityKey::from_bytes(r.bytes_u32(crate::keys::HYBRID_ENCODED_LEN)?)?;
+            if handshake::protocol_version(&local, &remote) != 2 {
+                return Err(Error::Malformed);
+            }
+            (signed, local, remote)
+        } else {
+            (false, IdentityKey::from_classic_bytes(&r.array()?)?, IdentityKey::from_classic_bytes(&r.array()?)?)
+        };
         let handshake_id = r.array()?;
-        let pending = if r.flag()? { Some(wire::decode_initial(r.bytes_u32(4096)?)?) } else { None };
+        let pending = if r.flag()? {
+            let mut i = wire::decode_pending(r.bytes_u32(wire::MAX_PENDING_LEN)?, wire_version)?;
+            if v2 && i.triple_ratchet != pq {
+                return Err(Error::Malformed);
+            }
+            if !v2 {
+                if i.triple_ratchet {
+                    return Err(Error::Malformed);
+                }
+                i.triple_ratchet = pq;
+            }
+            Some(i)
+        } else {
+            None
+        };
         if pending.is_some() && !initiator {
             return Err(Error::Malformed);
         }
-        let ratchet = match version {
-            #[cfg(feature = "experimental-spqr")]
-            STATE_VERSION_PQ => Engine::Triple(alloc::boxed::Box::new(TripleRatchet::from_state(&mut r)?)),
-            _ => Engine::Classic(DoubleRatchet::from_state(&mut r)?),
+        #[cfg(feature = "experimental-spqr")]
+        let ratchet = if pq {
+            Engine::Triple(alloc::boxed::Box::new(TripleRatchet::from_state(&mut r)?))
+        } else {
+            Engine::Classic(DoubleRatchet::from_state(&mut r)?)
         };
+        #[cfg(not(feature = "experimental-spqr"))]
+        let ratchet = Engine::Classic(DoubleRatchet::from_state(&mut r)?);
         r.finish()?;
-        Ok(Self { ratchet, local, remote, initiator, pending, handshake_id })
+        Ok(Self {
+            ratchet,
+            local,
+            remote,
+            initiator,
+            pending,
+            handshake_id,
+            version: wire_version,
+            initiator_signed,
+            identity_check: None,
+        })
     }
 }
