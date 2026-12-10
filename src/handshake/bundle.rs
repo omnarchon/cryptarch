@@ -10,6 +10,7 @@
 //! | one-time KEM prekey | ML-KEM-1024 | yes | used once, then deleted |
 //! | last-resort KEM prekey | ML-KEM-1024 | yes | used when one-time KEM prekeys run out |
 
+use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::fmt;
@@ -147,10 +148,13 @@ impl Default for PreKeyOptions {
 /// is what stops a one-time prekey from being used twice.
 pub struct PreKeySecrets {
     next_id: PreKeyId,
-    signed: BTreeMap<PreKeyId, dh::PrivateKey>,
-    one_time: BTreeMap<PreKeyId, dh::PrivateKey>,
-    kem_one_time: BTreeMap<PreKeyId, mlkem1024::DecapsulationKey>,
-    kem_last_resort: BTreeMap<PreKeyId, mlkem1024::DecapsulationKey>,
+    // Keys are boxed so they keep one heap address: a `BTreeMap` moves its
+    // values between nodes as it grows and shrinks, and each move would
+    // leave an unwiped copy in freed memory (security review F2).
+    signed: BTreeMap<PreKeyId, Box<dh::PrivateKey>>,
+    one_time: BTreeMap<PreKeyId, Box<dh::PrivateKey>>,
+    kem_one_time: BTreeMap<PreKeyId, Box<mlkem1024::DecapsulationKey>>,
+    kem_last_resort: BTreeMap<PreKeyId, Box<mlkem1024::DecapsulationKey>>,
 }
 
 impl fmt::Debug for PreKeySecrets {
@@ -219,7 +223,7 @@ impl PreKeySecrets {
         let sk = dh::PrivateKey::generate(rng);
         let public = sk.public_key();
         let signature = identity.sign(&public.encode());
-        self.signed.insert(id, sk);
+        self.signed.insert(id, Box::new(sk));
         SignedPreKey { id, public, signature }
     }
 
@@ -248,9 +252,9 @@ impl PreKeySecrets {
         &mut self,
         identity: &IdentityKeyPair,
         rng: &mut R,
-    ) -> (PreKeyId, SignedKemPreKey, mlkem1024::DecapsulationKey) {
+    ) -> (PreKeyId, SignedKemPreKey, Box<mlkem1024::DecapsulationKey>) {
         let id = self.take_id();
-        let dk = mlkem1024::DecapsulationKey::generate(rng);
+        let dk = Box::new(mlkem1024::DecapsulationKey::generate(rng));
         let public = dk.encapsulation_key();
         let signature = identity.sign(&encode_kem(&public));
         (id, SignedKemPreKey { id, public, signature }, dk)
@@ -263,7 +267,7 @@ impl PreKeySecrets {
                 let id = self.take_id();
                 let sk = dh::PrivateKey::generate(rng);
                 let public = sk.public_key();
-                self.one_time.insert(id, sk);
+                self.one_time.insert(id, Box::new(sk));
                 OneTimePreKey { id, public }
             })
             .collect()
@@ -330,12 +334,12 @@ impl PreKeySecrets {
     pub(crate) fn from_state_bytes(bytes: &[u8]) -> Result<Self> {
         let mut r = codec::Reader::new(bytes);
         let next_id = r.u32()?;
-        let dh_map = |r: &mut codec::Reader<'_>| -> Result<BTreeMap<PreKeyId, dh::PrivateKey>> {
+        let dh_map = |r: &mut codec::Reader<'_>| -> Result<BTreeMap<PreKeyId, Box<dh::PrivateKey>>> {
             let n = r.count(36)?;
             let mut m = BTreeMap::new();
             for _ in 0..n {
                 let id = r.u32()?;
-                if m.insert(id, dh::PrivateKey::from_bytes(r.array()?)).is_some() {
+                if m.insert(id, Box::new(dh::PrivateKey::from_bytes(r.array()?))).is_some() {
                     return Err(Error::Malformed);
                 }
             }
@@ -343,13 +347,13 @@ impl PreKeySecrets {
         };
         let signed = dh_map(&mut r)?;
         let one_time = dh_map(&mut r)?;
-        let kem_map = |r: &mut codec::Reader<'_>| -> Result<BTreeMap<PreKeyId, mlkem1024::DecapsulationKey>> {
+        let kem_map = |r: &mut codec::Reader<'_>| -> Result<BTreeMap<PreKeyId, Box<mlkem1024::DecapsulationKey>>> {
             let n = r.count(4 + mlkem1024::SEED_LEN)?;
             let mut m = BTreeMap::new();
             for _ in 0..n {
                 let id = r.u32()?;
                 let seed = Zeroizing::new(r.array::<{ mlkem1024::SEED_LEN }>()?);
-                if m.insert(id, mlkem1024::DecapsulationKey::from_seed(&seed)).is_some() {
+                if m.insert(id, Box::new(mlkem1024::DecapsulationKey::from_seed(&seed))).is_some() {
                     return Err(Error::Malformed);
                 }
             }
@@ -384,18 +388,18 @@ impl PreKeySecrets {
     }
 
     pub(crate) fn signed(&self, id: PreKeyId) -> Result<&dh::PrivateKey> {
-        self.signed.get(&id).ok_or(Error::UnknownPreKey)
+        self.signed.get(&id).map(|k| &**k).ok_or(Error::UnknownPreKey)
     }
 
     pub(crate) fn one_time(&self, id: PreKeyId) -> Result<&dh::PrivateKey> {
-        self.one_time.get(&id).ok_or(Error::UnknownPreKey)
+        self.one_time.get(&id).map(|k| &**k).ok_or(Error::UnknownPreKey)
     }
 
     pub(crate) fn kem(&self, id: PreKeyId) -> Result<(&mlkem1024::DecapsulationKey, KemSlot)> {
         if let Some(k) = self.kem_one_time.get(&id) {
-            Ok((k, KemSlot::OneTime))
+            Ok((&**k, KemSlot::OneTime))
         } else if let Some(k) = self.kem_last_resort.get(&id) {
-            Ok((k, KemSlot::LastResort))
+            Ok((&**k, KemSlot::LastResort))
         } else {
             Err(Error::UnknownPreKey)
         }

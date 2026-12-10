@@ -144,7 +144,8 @@ pub fn initiate<R: CryptoRng + ?Sized>(
 /// # Errors
 ///
 /// [`Error::UnknownPreKey`] if a named prekey is not held (or was used before),
-/// [`Error::InvalidCiphertext`] for a wrong-length ML-KEM ciphertext, and
+/// [`Error::InvalidCiphertext`] for a wrong-length ML-KEM ciphertext,
+/// [`Error::InvalidKey`] for a non-canonical ephemeral key, and
 /// [`Error::NonContributoryDh`] for a low-order key. `prekeys` is unchanged on error.
 pub fn accept(bob: &IdentityKeyPair, prekeys: &mut PreKeySecrets, message: &InitialMessage) -> Result<HandshakeOutput> {
     accept_with(bob, prekeys, message, |_| Ok(())).map(|(out, ())| out)
@@ -166,6 +167,11 @@ pub fn accept_with<T>(
 ) -> Result<(HandshakeOutput, T)> {
     if message.kem_ciphertext.len() != mlkem1024::CIPHERTEXT_LEN {
         return Err(Error::InvalidCiphertext);
+    }
+    // Same check as the wire parser, for callers that build an
+    // `InitialMessage` themselves: one handshake, one encoding.
+    if !message.ephemeral.is_canonical() {
+        return Err(Error::InvalidKey);
     }
     let spk_b = prekeys.signed(message.signed_prekey_id)?;
     let (pqpk_b, kem_slot) = prekeys.kem(message.kem_prekey_id)?;

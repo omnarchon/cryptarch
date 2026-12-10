@@ -70,6 +70,16 @@ impl PrivateKey {
     }
 }
 
+/// Whether `u` (little-endian) is below p = 2^255 − 19. Public data only.
+fn is_canonical_u(u: &[u8; 32]) -> bool {
+    if u[31] & 0x80 != 0 {
+        return false;
+    }
+    // Below 2^255: only 2^255 − 19 ..= 2^255 − 1 remain to exclude, which are
+    // 0x7f, then 30 bytes of 0xff, then a low byte of 0xed or more.
+    !(u[31] == 0x7f && u[1..31].iter().all(|&b| b == 0xff) && u[0] >= 0xed)
+}
+
 /// An X25519 public key.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct PublicKey(x25519_dalek::PublicKey);
@@ -89,6 +99,31 @@ impl PublicKey {
     /// [`PrivateKey::diffie_hellman`].
     pub fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(x25519_dalek::PublicKey::from(bytes))
+    }
+
+    /// Like [`Self::from_bytes`], but only for the one canonical encoding of
+    /// each point: the little-endian u-coordinate must be below
+    /// p = 2^255 − 19 (so bit 255 is clear).
+    ///
+    /// X25519 ignores bit 255 and reduces mod p, so without this check one
+    /// key has several encodings that give the same DH result. Use it for
+    /// keys that are not otherwise authenticated byte for byte (Alice's
+    /// ephemeral key in a prekey message), so that a re-encoded message
+    /// cannot pose as a new one.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidKey`] for a non-canonical encoding.
+    pub fn from_canonical_bytes(bytes: [u8; 32]) -> Result<Self> {
+        if !is_canonical_u(&bytes) {
+            return Err(Error::InvalidKey);
+        }
+        Ok(Self::from_bytes(bytes))
+    }
+
+    /// Whether this is the canonical encoding (see [`Self::from_canonical_bytes`]).
+    pub fn is_canonical(&self) -> bool {
+        is_canonical_u(self.0.as_bytes())
     }
 
     /// Like [`Self::from_bytes`] but from a slice.
@@ -112,5 +147,31 @@ impl PublicKey {
         out[0] = KEY_TYPE_ID;
         out[1..].copy_from_slice(self.0.as_bytes());
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canonical_encodings() {
+        let mut p = [0xffu8; 32];
+        p[31] = 0x7f;
+        p[0] = 0xed; // p itself
+        assert!(PublicKey::from_canonical_bytes(p).is_err());
+        p[0] = 0xec; // p - 1
+        assert!(PublicKey::from_canonical_bytes(p).is_ok());
+        let mut high = [9u8; 32];
+        high[31] |= 0x80;
+        assert!(PublicKey::from_canonical_bytes(high).is_err());
+        high[31] &= 0x7f;
+        assert!(PublicKey::from_canonical_bytes(high).is_ok());
+        // Every honestly generated public key is canonical.
+        let mut r = rand_core::UnwrapErr(getrandom::SysRng);
+        for _ in 0..64 {
+            let k = PrivateKey::generate(&mut r).public_key().to_bytes();
+            assert!(PublicKey::from_canonical_bytes(k).is_ok());
+        }
     }
 }

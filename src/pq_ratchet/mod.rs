@@ -258,7 +258,7 @@ impl TripleRatchet {
         if !self.ec.can_send() {
             return Err(Error::NoSendingChain);
         }
-        let mut pq = self.pq.duplicate();
+        let mut pq = self.pq.duplicate_without_skipped();
         let (pq_header, pq_mk) = pq.send_key()?;
         let msg = self.ec.encrypt_with(|ec_mk, header, ad| {
             let mut m = TripleMessage { header: *header, pq: pq_header, ciphertext: Vec::new() };
@@ -266,6 +266,8 @@ impl TripleRatchet {
             m.ciphertext = ChaCha20Poly1305::seal(&k.key, &k.nonce, &concat_bytes(ad, &m.header_bytes())?, plaintext)?;
             Ok(m)
         })?;
+        // Sending never touches the skipped-key cache: carry it over.
+        pq.commit_skipped(self.pq.take_skipped(), spqr::SkippedDelta::none(), self.ec.config());
         self.pq = pq;
         Ok(msg)
     }
@@ -281,8 +283,8 @@ impl TripleRatchet {
     /// [`Error::TooManySkippedMessages`] if it would skip more than `max_skip` messages, and
     /// [`Error::Malformed`] for an inconsistent header. The state is unchanged on any error.
     pub fn decrypt<R: CryptoRng + ?Sized>(&mut self, message: &TripleMessage, rng: &mut R) -> Result<Vec<u8>> {
-        let mut pq = self.pq.duplicate();
-        let pq_mk = pq.receive_key(&message.pq, self.ec.config(), rng)?;
+        let mut pq = self.pq.duplicate_without_skipped();
+        let (pq_mk, delta) = pq.receive_key(&message.pq, self.pq.skipped(), self.ec.config(), rng)?;
         let header_bytes = message.header_bytes();
         let plaintext = self.ec.decrypt_with(
             &message.header,
@@ -292,6 +294,8 @@ impl TripleRatchet {
             },
             rng,
         )?;
+        let config = *self.ec.config();
+        pq.commit_skipped(self.pq.take_skipped(), delta, &config);
         self.pq = pq;
         Ok(plaintext)
     }
@@ -325,9 +329,14 @@ impl TripleRatchet {
     /// Double Ratchet state, then SPQR state (see `docs/SPEC.md` §22).
     pub(crate) fn to_state_bytes(&self) -> Result<Zeroizing<Vec<u8>>> {
         let ec = self.ec.to_state_bytes()?;
-        let mut out = Zeroizing::new(Vec::with_capacity(ec.len() + 8192));
+        // Sized exactly: if `out` had to grow, the freed first buffer would
+        // still hold the Double Ratchet state in clear (review F2).
+        let len = ec.len() + self.pq.state_len();
+        let mut out = Zeroizing::new(Vec::with_capacity(len));
         out.extend_from_slice(&ec);
         self.pq.write_state(&mut out)?;
+        debug_assert_eq!(out.len(), len);
+        debug_assert_eq!(out.capacity(), len);
         Ok(out)
     }
 

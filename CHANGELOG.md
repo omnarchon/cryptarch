@@ -6,6 +6,31 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Security (adversarial review, December 2026)
+- **F1 (medium):** prekey messages had one malleable bit. X25519 ignores
+  bit 255 of Alice's ephemeral key, so flipping it gave a second valid
+  encoding of the same handshake with a different `handshake_id`, which
+  defeated the replay cache that SPEC §8 / §15 recommend. `EK_A` must now
+  be canonical (`dh::PublicKey::from_canonical_bytes`, below 2^255 − 19);
+  the wire parser and `handshake::accept_with` refuse anything else with
+  `InvalidKey`. Honest peers are unaffected (their keys are always
+  canonical).
+- **F2 (low):** secrets were left unwiped in freed heap memory when
+  containers of keys grew or keys were moved out of temporary vectors:
+  skipped message keys (both ratchets), the whole Double Ratchet state
+  during a post-quantum session export (its buffer was sized
+  `ec.len() + 8192` and could grow), and prekeys in `BTreeMap` nodes.
+  Skipped keys and prekeys are now boxed so they never move, temporary
+  vectors are pre-sized, and the post-quantum export buffer is sized
+  exactly. New unpublished crate `leak-checks/` (run in CI) checks freed
+  memory with a capturing allocator.
+- **F3 (low):** less work before a message is authenticated. Keys left
+  on the old receiving chain are derived only after a message with a new
+  ratchet key authenticates (about half the worst-case cost of a forged
+  message in classic sessions), and the Triple Ratchet no longer copies the
+  SPQR skipped-key cache for every message.
+- Regression tests: `tests/security_review.rs`, `leak-checks/`.
+
 ## [0.1.0-alpha] - not yet tagged (prepared 2026-12-09)
 
 First release. **Experimental, not audited: do not use to protect real

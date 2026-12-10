@@ -60,6 +60,14 @@ jobs:
       - run: cargo bench --all-features --no-run
       - run: cd ct-checks && cargo build --release
 
+  leak-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # Single-threaded: the freed-memory allocator is global.
+      - run: cd leak-checks && cargo test --release -- --test-threads=1
+
   no_std-and-wasm:
     runs-on: ubuntu-latest
     steps:

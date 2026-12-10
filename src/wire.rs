@@ -242,7 +242,10 @@ fn read_initial(r: &mut Reader<'_>) -> Result<(InitialMessage, u8)> {
         return Err(Error::Malformed);
     }
     let identity = IdentityKey::from_bytes(&r.array()?)?;
-    let ephemeral = dh::PublicKey::from_bytes(r.array()?);
+    // Canonical only: X25519 ignores bit 255 and reduces mod p, and nothing
+    // else authenticates these bytes, so an alias would be a second valid
+    // encoding of the same handshake with a different `handshake_id`.
+    let ephemeral = dh::PublicKey::from_canonical_bytes(r.array()?)?;
     let signed_prekey_id = r.u32()?;
     let kem_prekey_id = r.u32()?;
     let one_time_prekey_id = if flags & FLAG_ONE_TIME != 0 { Some(r.u32()?) } else { None };

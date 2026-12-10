@@ -57,6 +57,7 @@ pub use header::{HEADER_LEN, Header, Message};
 #[cfg(feature = "experimental-spqr")]
 pub(crate) use kdf::AeadKey;
 
+use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::fmt;
@@ -103,8 +104,15 @@ struct SkippedKey {
     n: u32,
     /// Which receiving chain it belongs to (see `DoubleRatchet::epoch`).
     epoch: u64,
-    mk: SharedSecret,
+    /// Boxed so the key bytes never move: when the cache (or a temporary
+    /// `Vec`) grows, only the pointer is copied, and the one heap copy of
+    /// the key is wiped when it is dropped. Unboxed keys left stale copies
+    /// in freed buffers (security review F2).
+    mk: SkippedSecret,
 }
+
+/// A secret that stays at one heap address for its whole life.
+pub(crate) type SkippedSecret = alloc::boxed::Box<SharedSecret>;
 
 /// The state of one side of a Double Ratchet conversation.
 ///
@@ -350,9 +358,16 @@ impl DoubleRatchet {
 
         // 3. A new ratchet key: the other side changed direction.
         //    Work out everything first, commit only after decryption succeeds.
-        let old_chain = match (&self.ckr, self.dhr) {
-            (Some(ckr), Some(old_dh)) if header.pn > self.nr => {
-                Some((old_dh, self.derive_range(ckr, self.nr, header.pn)?.0))
+        //    The keys left on the old receiving chain are not needed to read
+        //    this message, so only the limit is checked now and they are
+        //    derived after it authenticates: a forgery costs at most one
+        //    chain walk, not two (security review F3).
+        let old_chain_to = match (&self.ckr, self.dhr) {
+            (Some(_), Some(_)) if header.pn > self.nr => {
+                if header.pn - self.nr > self.config.max_skip {
+                    return Err(Error::TooManySkippedMessages);
+                }
+                Some(header.pn)
             }
             _ => None,
         };
@@ -366,6 +381,11 @@ impl DoubleRatchet {
         let new_dhs = dh::PrivateKey::generate(rng);
         let dh_send = new_dhs.diffie_hellman(&header.dh)?;
         let (new_rk, new_cks) = kdf::kdf_rk(&rk_mid, &dh_send)?;
+
+        let old_chain = match (old_chain_to, &self.ckr, self.dhr) {
+            (Some(to), Some(ckr), Some(old_dh)) => Some((old_dh, self.derive_range(ckr, self.nr, to)?.0)),
+            _ => None,
+        };
 
         // Commit. Every replaced secret is wiped as it drops.
         if let Some((old_dh, keys)) = old_chain {
@@ -413,21 +433,22 @@ impl DoubleRatchet {
 
     /// `SkipMessageKeys` without side effects: the message keys for numbers
     /// `from..to` and the chain key at `to`. Enforces `max_skip`.
-    fn derive_range(&self, ck: &SharedSecret, from: u32, to: u32) -> Result<(Vec<(u32, SharedSecret)>, SharedSecret)> {
-        if to.saturating_sub(from) > self.config.max_skip {
+    fn derive_range(&self, ck: &SharedSecret, from: u32, to: u32) -> Result<(Vec<(u32, SkippedSecret)>, SharedSecret)> {
+        let count = to.saturating_sub(from);
+        if count > self.config.max_skip {
             return Err(Error::TooManySkippedMessages);
         }
-        let mut keys = Vec::new();
+        let mut keys = Vec::with_capacity(usize::try_from(count).map_err(|_| Error::TooManySkippedMessages)?);
         let mut cur = ck.duplicate();
         for n in from..to {
             let (next, mk) = kdf::kdf_ck(&cur);
-            keys.push((n, mk));
+            keys.push((n, Box::new(mk)));
             cur = next;
         }
         Ok((keys, cur))
     }
 
-    fn store_skipped(&mut self, dh: dh::PublicKey, epoch: u64, keys: Vec<(u32, SharedSecret)>) {
+    fn store_skipped(&mut self, dh: dh::PublicKey, epoch: u64, keys: Vec<(u32, SkippedSecret)>) {
         let dh = dh.to_bytes();
         for (n, mk) in keys {
             self.skipped.push_back(SkippedKey { dh, n, epoch, mk });
@@ -512,7 +533,7 @@ impl DoubleRatchet {
         let mut skipped = VecDeque::with_capacity(count);
         for _ in 0..count {
             let (dh, n, key_epoch) = (r.array()?, r.u32()?, r.u64()?);
-            let mk = SharedSecret::from_bytes(r.array()?);
+            let mk = Box::new(SharedSecret::from_bytes(r.array()?));
             if key_epoch > epoch {
                 return Err(Error::Malformed);
             }
@@ -527,7 +548,7 @@ impl DoubleRatchet {
         self.rk == *secret
             || self.cks.as_ref() == Some(secret)
             || self.ckr.as_ref() == Some(secret)
-            || self.skipped.iter().any(|k| k.mk == *secret)
+            || self.skipped.iter().any(|k| *k.mk == *secret)
     }
 }
 

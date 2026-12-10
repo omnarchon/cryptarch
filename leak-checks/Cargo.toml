@@ -1,0 +1,20 @@
+[package]
+name = "pqratchet-leak-checks"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+description = "Checks that pqratchet leaves no secrets in freed heap memory (not published)."
+
+[dependencies]
+
+[dev-dependencies]
+pqratchet = { path = "..", features = ["experimental-spqr"] }
+rand_core = { version = "0.10.1", default-features = false }
+getrandom = { version = "0.4.4", features = ["sys_rng"] }
+hkdf = "0.13.0"
+sha2 = "0.11.3"
+chacha20poly1305 = { version = "0.11.0", features = ["alloc"] }
+
+[workspace]
+members = ["."]

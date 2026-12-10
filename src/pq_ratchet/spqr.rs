@@ -11,6 +11,7 @@
 //! * Chains of the two newest epochs are kept [DR §5.7]; skipped keys are
 //!   kept for late messages, capped like the Double Ratchet's.
 
+use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use rand_core::CryptoRng;
@@ -20,7 +21,7 @@ use super::kdf;
 use crate::codec::{self, Reader};
 use crate::error::{Error, Result};
 use crate::primitives::SharedSecret;
-use crate::ratchet::RatchetConfig;
+use crate::ratchet::{RatchetConfig, SkippedSecret};
 
 /// Epochs whose chains are kept.
 const KEPT_EPOCHS: usize = 2;
@@ -36,10 +37,28 @@ struct EpochChains {
     recv: Chain,
 }
 
-struct Skipped {
+pub(crate) struct Skipped {
     epoch: u64,
     n: u32,
-    mk: SharedSecret,
+    /// Boxed so the key never moves when a container grows (review F2).
+    mk: SkippedSecret,
+}
+
+impl SkippedDelta {
+    /// No change (a sent message).
+    pub(crate) fn none() -> Self {
+        Self { used: None, added: Vec::new() }
+    }
+}
+
+/// What one received message changes in the skipped-key cache. Kept apart
+/// from the cache itself, so that processing a message (before it is
+/// authenticated) needs no copy of the whole cache (review F3).
+pub(crate) struct SkippedDelta {
+    /// Index of the cached key this message used, if any.
+    used: Option<usize>,
+    /// Keys passed over on the way to this message.
+    added: Vec<Skipped>,
 }
 
 /// SPQR header data: which epoch's chain and which step.
@@ -99,8 +118,6 @@ impl Spqr {
         while self.chains.len() > KEPT_EPOCHS {
             drop(self.chains.pop_front());
         }
-        let oldest = self.chains.front().map_or(0, |c| c.epoch);
-        self.skipped.retain(|k| k.epoch >= oldest);
         Ok(())
     }
 
@@ -119,31 +136,37 @@ impl Spqr {
 
     /// `SCKARatchetReceiveKey` [DR §5.6]: `pq_mk` for an incoming header,
     /// then the SCKA step. Changes `self` even on error: callers work on a
-    /// [`Self::duplicate`] and keep it only if the whole message decrypts.
+    /// [`Self::duplicate_without_skipped`] of the live state, pass the live
+    /// skipped-key cache in `skipped` (read only), and on success hand the
+    /// returned [`SkippedDelta`] to [`Self::commit_skipped`].
     pub(crate) fn receive_key<R: CryptoRng + ?Sized>(
         &mut self,
         header: &PqHeader,
+        skipped: &VecDeque<Skipped>,
         config: &RatchetConfig,
         rng: &mut R,
-    ) -> Result<SharedSecret> {
+    ) -> Result<(SharedSecret, SkippedDelta)> {
         header.scka.check()?;
         let key_epoch = header.scka.epoch - 1;
         let n = header.n;
         if n == 0 || n == u32::MAX {
             return Err(Error::Malformed);
         }
-        let mk = if let Some(i) = self.skipped.iter().position(|k| k.epoch == key_epoch && k.n == n) {
-            self.skipped.remove(i).map(|k| k.mk).ok_or(Error::DuplicateMessage)?
+        let mut delta = SkippedDelta { used: None, added: Vec::new() };
+        let mk = if let Some(i) = skipped.iter().position(|k| k.epoch == key_epoch && k.n == n) {
+            delta.used = Some(i);
+            skipped[i].mk.duplicate()
         } else {
             let chain = &mut self.chains.iter_mut().find(|c| c.epoch == key_epoch).ok_or(Error::DuplicateMessage)?.recv;
             if n <= chain.n {
                 return Err(Error::DuplicateMessage);
             }
-            if n - chain.n - 1 > config.max_skip {
+            let gap = n - chain.n - 1;
+            if gap > config.max_skip {
                 return Err(Error::TooManySkippedMessages);
             }
-            let mut skipped = Vec::new();
-            let mk = loop {
+            delta.added = Vec::with_capacity(usize::try_from(gap).map_err(|_| Error::TooManySkippedMessages)?);
+            loop {
                 let step = chain.n + 1;
                 let (next, mk) = kdf::scka_ck(&chain.ck, step)?;
                 chain.ck = next;
@@ -151,22 +174,51 @@ impl Spqr {
                 if step == n {
                     break mk;
                 }
-                skipped.push(Skipped { epoch: key_epoch, n: step, mk });
-            };
-            self.skipped.extend(skipped);
-            while self.skipped.len() > config.max_skipped_keys {
-                drop(self.skipped.pop_front());
+                delta.added.push(Skipped { epoch: key_epoch, n: step, mk: Box::new(mk) });
             }
-            mk
         };
         if let Some((epoch, key)) = self.scka.receive(&header.scka, rng)? {
             self.add_epoch(epoch, &key)?;
         }
-        Ok(mk)
+        Ok((mk, delta))
     }
 
-    /// An independent copy, for all-or-nothing processing.
-    pub(crate) fn duplicate(&self) -> Self {
+    /// Apply a successful message's [`SkippedDelta`] to the live cache
+    /// `skipped` and install the result in `self` (the processed copy).
+    /// Same order as before: delete the used key, add the new ones, cap the
+    /// count, then drop keys from retired epochs.
+    pub(crate) fn commit_skipped(
+        &mut self,
+        mut skipped: VecDeque<Skipped>,
+        delta: SkippedDelta,
+        config: &RatchetConfig,
+    ) {
+        if let Some(i) = delta.used {
+            drop(skipped.remove(i));
+        }
+        skipped.extend(delta.added);
+        while skipped.len() > config.max_skipped_keys {
+            drop(skipped.pop_front());
+        }
+        let oldest = self.chains.front().map_or(0, |c| c.epoch);
+        skipped.retain(|k| k.epoch >= oldest);
+        self.skipped = skipped;
+    }
+
+    /// Move the skipped-key cache out (the live state keeps an empty one).
+    pub(crate) fn take_skipped(&mut self) -> VecDeque<Skipped> {
+        core::mem::take(&mut self.skipped)
+    }
+
+    /// The live skipped-key cache, for [`Self::receive_key`].
+    pub(crate) fn skipped(&self) -> &VecDeque<Skipped> {
+        &self.skipped
+    }
+
+    /// An independent copy of everything except the skipped-key cache
+    /// (which is left empty), for all-or-nothing processing. Copying the
+    /// cache on every message cost up to `max_skipped_keys` key copies.
+    pub(crate) fn duplicate_without_skipped(&self) -> Self {
         let dup = |c: &Chain| Chain { ck: c.ck.duplicate(), n: c.n };
         Self {
             alice: self.alice,
@@ -176,9 +228,20 @@ impl Spqr {
                 .iter()
                 .map(|c| EpochChains { epoch: c.epoch, send: dup(&c.send), recv: dup(&c.recv) })
                 .collect(),
-            skipped: self.skipped.iter().map(|k| Skipped { epoch: k.epoch, n: k.n, mk: k.mk.duplicate() }).collect(),
+            skipped: VecDeque::new(),
             scka: self.scka.duplicate(),
         }
+    }
+
+    /// Exact length of [`Self::write_state`]'s output, so callers can size
+    /// their buffer once (a growing buffer leaves secrets in freed memory).
+    pub(crate) fn state_len(&self) -> usize {
+        1 + 32
+            + 1
+            + self.chains.len() * (8 + 32 + 4 + 32 + 4)
+            + 4
+            + self.skipped.len() * (8 + 4 + 32)
+            + self.scka.state_len()
     }
 
     /// `alice u8 | RK 32 | chain count u8 | count × (epoch u64 | CKs 32 |
@@ -234,7 +297,7 @@ impl Spqr {
             if epoch < oldest || epoch > newest {
                 return Err(Error::Malformed);
             }
-            skipped.push_back(Skipped { epoch, n, mk: SharedSecret::from_bytes(r.array()?) });
+            skipped.push_back(Skipped { epoch, n, mk: Box::new(SharedSecret::from_bytes(r.array()?)) });
         }
         let scka = Scka::read_state(r)?;
         // The SCKA is at epoch `newest + 1` (still exchanging) or, on the
@@ -251,7 +314,7 @@ impl Spqr {
     pub(crate) fn holds(&self, secret: &SharedSecret) -> bool {
         self.rk == *secret
             || self.chains.iter().any(|c| c.send.ck == *secret || c.recv.ck == *secret)
-            || self.skipped.iter().any(|k| k.mk == *secret)
+            || self.skipped.iter().any(|k| *k.mk == *secret)
     }
 }
 

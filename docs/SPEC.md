@@ -123,6 +123,11 @@ handshake-only tests and should not be used by applications.
 * All-zero X25519 results rejected (catches low-order `OPK_B`, `SPK_B`, `EK_A`).
 * Corrupted ML-KEM ciphertexts of the right length do not error (implicit
   rejection); they produce an unrelated `SK`, caught by AEAD from M2 on.
+* `EK_A` must be the canonical encoding (u < 2^255 − 19). X25519 ignores
+  bit 255 and reduces mod p, and `EK_A` is not otherwise bound byte for byte,
+  so an alias would be a second valid encoding of the same handshake with a
+  different `handshake_id`, defeating the replay cache of §8 / §15
+  (security review, December 2026, finding F1).
 
 ## 8. Open questions for review
 
@@ -214,8 +219,12 @@ like case 3 with an unknown key; it fails as `Decrypt`, not
 
 * `max_skip` [1000]: most keys one message may make us derive per chain, for
   the old chain (`pn − Nr`) and the new chain (`n − Nr`) separately. Over the
-  limit → `TooManySkippedMessages`, nothing changed. This bounds the work an
-  attacker can cause per message to `2 × max_skip` HMACs.
+  limit → `TooManySkippedMessages`, nothing changed. Only the new chain's
+  keys are needed to read the message, so the old chain's keys are derived
+  after it authenticates (its limit is checked first): an unauthenticated
+  message can cause at most `max_skip` chain steps, plus up to `max_skip`
+  SPQR steps in post-quantum sessions (security review F3). Lowering
+  `max_skip` lowers this cost proportionally.
 * `max_skipped_keys` [2000]: total stored. When over, the oldest keys are
   deleted first.
 * `max_chain_age` [5]: keys from a receiving chain are deleted once that
@@ -271,7 +280,7 @@ arrives (§14).
 | version, kind | 1 + 1 |
 | flags (bit 0: one-time prekey id present; other bits must be 0) | 1 |
 | `IK_A` (Ed25519 public key) | 32 |
-| `EK_A` (X25519 public key) | 32 |
+| `EK_A` (X25519 public key; canonical: below 2^255 − 19, so bit 255 clear, else `InvalidKey`) | 32 |
 | signed prekey id, KEM prekey id | 4 + 4 |
 | one-time prekey id (only if flag bit 0) | 4 |
 | ML-KEM-1024 ciphertext | 1568 |
@@ -450,7 +459,11 @@ binding that the spec's table does not list.
   as well (so a session holds at most twice `max_skipped_keys`).
 * All-or-nothing: `decrypt` works on a copy of the SPQR state and keeps it
   only if the whole message (both ratchets, the AEAD) succeeds. Forged
-  messages can therefore neither move a chain nor plant a chunk.
+  messages can therefore neither move a chain nor plant a chunk. The copy
+  leaves out the skipped-key cache: processing records which cached key was
+  used and which keys were passed over, and that change is applied to the
+  cache only on success (security review F3; copying up to
+  `max_skipped_keys` keys per message was wasted work).
 
 ## 21. The ML-KEM-768 SCKA [Braid]
 

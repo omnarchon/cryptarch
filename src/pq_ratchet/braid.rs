@@ -208,6 +208,18 @@ impl Scka {
         }
     }
 
+    /// Exact length of [`Self::write_state`]'s output.
+    pub(crate) fn state_len(&self) -> usize {
+        let chunks = |d: &Decoder| 2 + d.received() * (2 + chunk::CHUNK_LEN);
+        1 + 8
+            + match &self.state {
+                State::EkSending { .. } => mlkem768::SEED_LEN + 2,
+                State::CtReceiving { ct, .. } => mlkem768::SEED_LEN + chunks(ct),
+                State::WaitingForEk { ek, .. } => chunks(ek),
+                State::CtSending { ct, .. } => ct.payload().len() + 2,
+            }
+    }
+
     /// `tag u8 | epoch u64 | fields`:
     /// * 1 `EkSending`: `dk seed (64) | next u16`
     /// * 2 `CtReceiving`: `dk seed (64) | chunks`
