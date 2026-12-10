@@ -1,0 +1,249 @@
+(* pqratchet: PQXDH-style hybrid handshake + first message + Bob's reply.
+   Preprocess with cpp -P and one of the scenario macros (see run.sh).
+   Source of truth: docs/SPEC.md sections 2-7, 13-15, 22 and src/handshake, src/session.rs
+   of the security-fixed tree (pqratchet-fixed.zip).
+
+   Macros:
+     M5          the m5 parser: EK_A decoded ignoring the top bit (finding F1)
+     (default)   the fixed parser: EK_A must be canonical
+     SC_NONE     no compromise
+     SC_FS       phase 1: identity keys of A and B leak (signed / KEM prekeys rotated)
+     SC_FSALL    phase 1: identity keys, signed prekey and last-resort KEM prekey leak
+     SC_HNDL     phase 1: every X25519/Ed25519 secret leaks (quantum computer later)
+     SC_KEMBROKEN ML-KEM broken from the start (attacker decapsulates any ciphertext)
+     SC_QACTIVE  X25519/Ed25519 broken from the start (active quantum attacker; modelled by
+                 leaking the long-term X25519/Ed25519 keys, so any attack found is real)
+*)
+
+
+
+free c: channel.
+
+(* ---------- X25519 (and the Ed25519 key converted to X25519, SPEC D1) ---------- *)
+type exponent.
+(* No equational theory (it makes ProVerif diverge here): pub(x) = x*G, and dhs(a, b) is the
+   shared secret of an initiator-side key a (IK_A, EK_A, Alice's ratchet key) and a
+   responder-side key b (IK_B, SPK_B, OPK_B, Bob's ratchet key). Anyone with either private
+   key and the other public key gets it; swap gives the same value in the other order (the
+   same identity key can act on both sides). *)
+fun pub(exponent): bitstring.
+fun dhs(exponent, exponent): bitstring.
+reduc forall a: exponent, b: exponent; dhA(a, pub(b)) = dhs(a, b).
+reduc forall a: exponent, b: exponent; dhB(b, pub(a)) = dhs(a, b).
+reduc forall a: exponent, b: exponent; swap(dhs(a, b)) = dhs(b, a).
+
+(* Ed25519 signatures with the identity scalar (same scalar as the X25519 key, D1). *)
+fun sign(bitstring, exponent): bitstring.
+reduc forall m: bitstring, k: exponent; checksig(sign(m, k), m, pub(k)) = true.
+
+
+(* ---------- ML-KEM-1024 ---------- *)
+type kemsk.
+fun kempk(kemsk): bitstring.
+fun kemct(bitstring, bitstring): bitstring.     (* ek, coins *)
+fun kemss(bitstring, bitstring): bitstring.     (* ek, coins; K binds H(ek), SPEC 5 *)
+reduc forall sk: kemsk, r: bitstring; kemdec(kemct(kempk(sk), r), sk) = kemss(kempk(sk), r).
+#ifdef SC_KEMBROKEN
+reduc forall pk: bitstring, r: bitstring; kembreak(kemct(pk, r)) = kemss(pk, r).
+#endif
+
+(* ---------- KDF, hash, AEAD ---------- *)
+fun kdf(bitstring): bitstring.                  (* HKDF-SHA-512, F || DH1..DH4 || SS *)
+fun H(bitstring): bitstring.                    (* SHA-256 handshake id / ratchet KDFs *)
+fun aenc(bitstring, bitstring, bitstring): bitstring.  (* key, ad, plaintext *)
+reduc forall k: bitstring, ad: bitstring, m: bitstring; adec(k, ad, aenc(k, ad, m)) = m.
+
+(* ---------- wire encoding of EK_A (finding F1) ---------- *)
+type bit.
+const b0, b1: bit [data].
+fun encek(bitstring, bit): bitstring [data].    (* 32 bytes; the bit is X25519's ignored bit 255 *)
+reduc forall p: bitstring, b: bit; decek_m5(encek(p, b)) = p.
+reduc forall p: bitstring; decek_fixed(encek(p, b0)) = p.
+#ifdef M5
+letfun decek(w: bitstring) = decek_m5(w).
+#else
+letfun decek(w: bitstring) = decek_fixed(w).
+#endif
+
+const tEC, tKEM: bitstring [data].              (* EncodeEC / EncodeKEM type bytes *)
+const classic, pq: bitstring [data].            (* flags bit 1 + AD label *)
+const withopk, noopk: bitstring [data].         (* flags bit 0 *)
+const rep: bitstring [data].
+
+(* ---------- secrets whose secrecy we query ---------- *)
+free sA_opk, sA_hopk, sA_noopk: bitstring [private].  (* Alice -> honest Bob first message *)
+table honestopk(bitstring).
+free sB_opk, sB_noopk: bitstring [private].     (* Bob -> honest Alice reply *)
+free ikA, ikB: exponent [private].
+
+(* ---------- events ---------- *)
+event AliceInit(bitstring, bitstring, bitstring, bitstring, bitstring, bitstring).     (* kind, opk?, IK_A, IK_B, EK_A, SK *)
+event BobAccept(bitstring, bitstring, bitstring, bitstring, bitstring, bitstring).
+event AliceConfirm(bitstring, bitstring, bitstring, bitstring, bitstring, bitstring).
+event BobHid(bitstring, bitstring, bitstring, bitstring).          (* handshake id, IK_A, EK_A, KEM ct *)
+
+(* ---------- queries ---------- *)
+query attacker(sA_opk).
+query attacker(sA_hopk).
+query attacker(sA_noopk).
+query attacker(sB_opk).
+query attacker(sB_noopk).
+
+(* Bob authenticates Alice (and agrees on kind = no PQ downgrade, on IK_B, EK_A and SK). *)
+query k: bitstring, o: bitstring, b: bitstring, e: bitstring, s: bitstring;
+  event(BobAccept(k, o, pub(ikA), b, e, s)) ==> event(AliceInit(k, o, pub(ikA), b, e, s)).
+(* With a one-time prekey the acceptance is injective (no replay). *)
+query k: bitstring, b: bitstring, e: bitstring, s: bitstring;
+  inj-event(BobAccept(k, withopk, pub(ikA), b, e, s)) ==> inj-event(AliceInit(k, withopk, pub(ikA), b, e, s)).
+(* Without one: expected to fail (replayable, SPEC 8); the application's replay cache covers it. *)
+query k: bitstring, b: bitstring, e: bitstring, s: bitstring;
+  inj-event(BobAccept(k, noopk, pub(ikA), b, e, s)) ==> inj-event(AliceInit(k, noopk, pub(ikA), b, e, s)).
+(* Alice authenticates Bob once his reply decrypts (key confirmation). *)
+query k: bitstring, o: bitstring, a: bitstring, e: bitstring, s: bitstring;
+  event(AliceConfirm(k, o, a, pub(ikB), e, s)) ==> event(BobAccept(k, o, a, pub(ikB), e, s)).
+(* Replay cache soundness (F1): one captured prekey message has exactly one handshake id. *)
+(* Restricted to honest Alice: an attacker replaying its OWN prekey message is not a replay. *)
+query h1: bitstring, h2: bitstring, e: bitstring, ct: bitstring;
+  event(BobHid(h1, pub(ikA), e, ct)) && event(BobHid(h2, pub(ikA), e, ct)) ==> h1 = h2.
+
+(* Secrecy hints: ProVerif proves each of these too (it reports an error otherwise), and they
+   prune the search (without them the scenarios with leaks do not terminate). A name that a
+   scenario leaks in phase 1 gets a phase-0-only hint. *)
+#if defined(SC_FS) || defined(SC_FSALL) || defined(SC_HNDL)
+not attacker(ikA) phase 0. not attacker(ikB) phase 0.
+#elif !defined(SC_QACTIVE)
+not attacker(ikA). not attacker(ikB).
+#endif
+#if defined(SC_FSALL) || defined(SC_HNDL)
+not attacker(new spk) phase 0.
+#else
+not attacker(new spk).
+#endif
+#if defined(SC_FSALL)
+not attacker(new pqsk) phase 0.
+#elif !defined(SC_KEMBROKEN)
+not attacker(new pqsk).
+#endif
+#if !defined(SC_KEMBROKEN)
+not attacker(new pqopk).
+#endif
+#if defined(SC_HNDL)
+not attacker(new opk) phase 0. not attacker(new eka) phase 0. not attacker(new ra) phase 0.
+#else
+not attacker(new opk). not attacker(new eka). not attacker(new ra).
+#endif
+
+(* ---------- Alice ---------- *)
+let Alice(ika: exponent) =
+  let pka = pub(ika) in
+  in(c, (pkb: bitstring, spkb: bitstring, sig1: bitstring, kpk: bitstring, sig2: bitstring,
+         opkb: bitstring, useopk: bitstring, kind: bitstring));
+  if checksig(sig1, (tEC, spkb), pkb) = true then
+  if checksig(sig2, (tKEM, kpk), pkb) = true then
+  if kind = classic || kind = pq then
+  if useopk = withopk || useopk = noopk then
+  new eka: exponent; new r: bitstring; new ra: exponent;
+  (
+#if defined(SC_HNDL)
+   (phase 1; out(c, (eka, ra)))
+#else
+   0
+#endif
+  ) | (
+  let ek = pub(eka) in
+  let ct = kemct(kpk, r) in
+  let ss = kemss(kpk, r) in
+  let sk = (if useopk = withopk then
+              kdf((dhA(ika, spkb), dhA(eka, pkb), dhA(eka, spkb), dhA(eka, opkb), ss))
+            else kdf((dhA(ika, spkb), dhA(eka, pkb), dhA(eka, spkb), ss))) in
+  let ad = (pka, pkb, kind) in
+  let ekw = encek(ek, b0) in
+  let rpub = pub(ra) in
+  let mk = H((sk, dhA(ra, spkb))) in
+  event AliceInit(kind, useopk, pka, pkb, ek, sk);
+  let payload0 = (if pkb = pub(ikB) && useopk = withopk then sA_opk
+                  else if pkb = pub(ikB) then sA_noopk else rep) in
+  (* sA_hopk: the one-time prekey Alice used really is one of Bob's (an honest server);
+     sA_opk: any OPK the server handed out (it is unsigned, SPEC 4) *)
+  get honestopk(=opkb) in (
+    let payload = (if payload0 = sA_opk then sA_hopk else payload0) in
+  out(c, (kind, useopk, pka, ekw, spkb, kpk, opkb, ct, rpub, aenc(mk, (ad, rpub), payload)));
+  in(c, (rb: bitstring, reply: bitstring));
+  let mk2 = H((sk, dhA(ra, spkb), dhA(ra, rb))) in
+  let x = adec(mk2, (ad, rb), reply) in
+  event AliceConfirm(kind, useopk, pka, pkb, ek, sk)
+  ) else (
+    let payload = payload0 in
+  out(c, (kind, useopk, pka, ekw, spkb, kpk, opkb, ct, rpub, aenc(mk, (ad, rpub), payload)));
+  in(c, (rb: bitstring, reply: bitstring));
+  let mk2 = H((sk, dhA(ra, spkb), dhA(ra, rb))) in
+  let x = adec(mk2, (ad, rb), reply) in
+  event AliceConfirm(kind, useopk, pka, pkb, ek, sk)
+  )
+  ).
+
+(* ---------- Bob: common receive path ---------- *)
+let BobRecv(ikb: exponent, spk: exponent, pqsk: kemsk, opk: exponent, useopk: bitstring,
+            kind: bitstring, pka: bitstring, ekw: bitstring, ct: bitstring, ra: bitstring, body: bitstring) =
+  let pkb = pub(ikb) in
+  if kind = classic || kind = pq then
+  let ek = decek(ekw) in
+  let ss = kemdec(ct, pqsk) in
+  let sk = (if useopk = withopk then
+              kdf((dhB(spk, pka), dhB(ikb, ek), dhB(spk, ek), dhB(opk, ek), ss))
+            else kdf((dhB(spk, pka), dhB(ikb, ek), dhB(spk, ek), ss))) in
+  let ad = (pka, pkb, kind) in
+  let mk = H((sk, dhB(spk, ra))) in
+  let m = adec(mk, (ad, ra), body) in
+  let hid = H((kind, useopk, pka, ekw, pub(spk), kempk(pqsk), ct)) in
+  event BobHid(hid, pka, ek, ct);
+  event BobAccept(kind, useopk, pka, pkb, ek, sk);
+  new rb: exponent;
+#if defined(SC_HNDL)
+  (phase 1; out(c, rb)) |
+#endif
+  (
+  let rbp = pub(rb) in
+  let mk2 = H((sk, dhB(spk, ra), dhB(rb, ra))) in
+  let payload = (if pka = pub(ikA) && useopk = withopk then sB_opk
+                 else if pka = pub(ikA) then sB_noopk else rep) in
+  out(c, (rbp, aenc(mk2, (ad, rbp), payload)))
+  ).
+
+(* Bob, one signed prekey and one last-resort KEM prekey, used by many sessions (no OPK). *)
+let BobNoOPK(ikb: exponent, spk: exponent, pqsk: kemsk) =
+  ! in(c, (kind: bitstring, =noopk, pka: bitstring, ekw: bitstring, =pub(spk), =kempk(pqsk),
+           opkb: bitstring, ct: bitstring, ra: bitstring, body: bitstring));
+  BobRecv(ikb, spk, pqsk, spk, noopk, kind, pka, ekw, ct, ra, body).
+
+(* Bob, one-time X25519 + one-time KEM prekey: each is used for exactly one accepted session
+   (deleted after the first message decrypts, SPEC 6 step 5). *)
+let BobOPK(ikb: exponent, spk: exponent) =
+  let pkb = pub(ikb) in
+  ! new opk: exponent; new pqopk: kemsk;
+  insert honestopk(pub(opk));
+  out(c, (pub(opk), kempk(pqopk), sign((tKEM, kempk(pqopk)), ikb)));
+  in(c, (kind: bitstring, =withopk, pka: bitstring, ekw: bitstring, =pub(spk), =kempk(pqopk),
+         =pub(opk), ct: bitstring, ra: bitstring, body: bitstring));
+  BobRecv(ikb, spk, pqopk, opk, withopk, kind, pka, ekw, ct, ra, body).
+
+(* Alice (ikA) initiates, Bob (ikB) responds. Both also talk to attacker identities: Alice
+   accepts any correctly signed bundle and Bob any initiator. (Honest identities acting in both
+   roles at once are not modelled: that version did not terminate.) *)
+process
+  new spk: exponent; new pqsk: kemsk;
+  out(c, (pub(ikA), pub(ikB), pub(spk), sign((tEC, pub(spk)), ikB), kempk(pqsk), sign((tKEM, kempk(pqsk)), ikB)));
+  (
+    (!Alice(ikA)) | BobNoOPK(ikB, spk, pqsk) | BobOPK(ikB, spk)
+#if defined(SC_FSALL)
+  | (phase 1; out(c, (ikA, ikB, spk, pqsk)))
+#elif defined(SC_FS)
+  | (phase 1; out(c, (ikA, ikB)))
+#elif defined(SC_HNDL)
+  | (phase 1; out(c, (ikA, ikB, spk)))
+#elif defined(SC_QACTIVE)
+  | out(c, (ikA, ikB))   (* a quantum attacker recovers the identity keys (X25519/Ed25519)
+                            from their public keys, from the start; it could get every other
+                            X25519 key too, which the attacks do not need *)
+#endif
+  )

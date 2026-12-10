@@ -1,0 +1,31 @@
+name: Formal proofs
+
+on:
+  push:
+    branches: [main]
+    paths: ["formal/**", ".github/workflows/proverif.yml"]
+  pull_request:
+    paths: ["formal/**", ".github/workflows/proverif.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  proverif:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ProVerif 2.05 from source
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q ocaml-nox ocaml-findlib cpp
+          curl -sSfL -o proverif.tar.gz https://bblanche.gitlabpages.inria.fr/proverif/proverif2.05.tar.gz
+          echo "4871f53c32ab4a04669a060c4886ba5d9080496963fb980a9a62d2c429ceabc4  proverif.tar.gz" | sha256sum -c -
+          tar xzf proverif.tar.gz
+          (cd proverif2.05 && sh ./build -nointeract)
+          echo "$PWD/proverif2.05" >> "$GITHUB_PATH"
+      - name: Run every scenario
+        run: sh formal/models/run.sh
+      - name: Results must match the committed summary
+        run: git diff --exit-code formal/results/summary.txt
