@@ -1,0 +1,22 @@
+[package]
+name = "pqratchet-cross-checks"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+description = "Differential tests of pqratchet's ML-KEM and X25519 wrappers against independent implementations (not published)."
+
+[dependencies]
+
+[dev-dependencies]
+pqratchet = { path = "..", features = ["experimental-spqr"] }
+# Independent, formally verified implementations (Cryspen libcrux).
+libcrux-ml-kem = "0.0.13"
+libcrux-curve25519 = "0.0.11"
+chacha20 = { version = "0.10.2", default-features = false, features = ["rng"] }
+rand_core = { version = "0.10.1", default-features = false }
+serde_json = "1"
+hex = "0.4"
+
+[workspace]
+members = ["."]
