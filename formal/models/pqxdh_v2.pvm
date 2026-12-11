@@ -1,0 +1,225 @@
+(* pqratchet v2: PQXDH with hybrid Ed25519 + ML-DSA-65 identities (SPEC §26),
+   first message + Bob's reply. Preprocess with cpp -P and one scenario macro
+   (see run_v2.sh). Kept separate from the v1 model (pqxdh.pvm), and built on
+   its terminating structure (10 Dec 2026): no DH equation (pub / dhs / dhA /
+   dhB / swap), no preciseActions, secrecy hints, Alice initiates and Bob
+   responds.
+
+   Source of truth: docs/SPEC.md §26, src/keys.rs, src/primitives/composite.rs
+   and src/handshake/mod.rs. The initiator signature is sent in the clear
+   here; the implementation seals it under a handshake-derived key (SPEC
+   §26.4), which only removes it from the attacker's knowledge, so the
+   authentication results below carry over.
+
+   Scope: v2 changes authentication, so the parts v1 already covers stay
+   small: no one-time prekeys (OPK and replay results are unchanged from
+   pqxdh.pvm), one signed X25519 prekey and one last-resort ML-KEM prekey.
+
+   Scenarios (exactly one):
+     SC_NONE        nothing broken
+     SC_EDBROKEN    X25519 and Ed25519 broken from the start (an active quantum
+                    attacker computes discrete logs). ML-DSA and ML-KEM hold.
+     SC_MLDSABROKEN ML-DSA broken from the start (universal forgery).
+                    Ed25519, X25519 and ML-KEM hold.
+     SC_KEMBROKEN   ML-KEM broken from the start; Ed25519, X25519, ML-DSA hold.
+*)
+
+free c: channel.
+
+(* ---------- X25519 / Ed25519 (one scalar per identity, SPEC D1) ---------- *)
+type exponent.
+fun pub(exponent): bitstring.
+fun dhs(exponent, exponent): bitstring.
+reduc forall a: exponent, b: exponent; dhA(a, pub(b)) = dhs(a, b).
+reduc forall a: exponent, b: exponent; dhB(b, pub(a)) = dhs(a, b).
+reduc forall a: exponent, b: exponent; swap(dhs(a, b)) = dhs(b, a).
+
+fun edsign(bitstring, exponent): bitstring.
+reduc forall m: bitstring, k: exponent; edcheck(edsign(m, k), m, pub(k)) = true.
+
+(* SC_EDBROKEN: instead of a dlog destructor on every term (which makes
+   saturation diverge), every X25519/Ed25519 private value is published as
+   soon as it is created: identity scalars, Bob's signed prekey, Alice's
+   ephemeral and ratchet keys, Bob's ratchet keys. Equivalent for honest
+   keys; attacker keys are the attacker's anyway. *)
+
+(* ---------- ML-DSA-65 ---------- *)
+type mlsk.
+fun mlpk(mlsk): bitstring.
+fun mlsign(bitstring, mlsk): bitstring.
+reduc forall m: bitstring, k: mlsk; mlcheck(mlsign(m, k), m, mlpk(k)) = true.
+#ifdef SC_MLDSABROKEN
+(* Universal forgery: a valid signature by any public key on any message. *)
+reduc forall m: bitstring, k: mlsk; mlforge(m, mlpk(k)) = mlsign(m, k).
+#endif
+
+(* ---------- ML-KEM-1024 ---------- *)
+type kemsk.
+fun kempk(kemsk): bitstring.
+fun kemct(bitstring, bitstring): bitstring.     (* ek, coins *)
+fun kemss(bitstring, bitstring): bitstring.     (* ek, coins *)
+reduc forall sk: kemsk, r: bitstring; kemdec(kemct(kempk(sk), r), sk) = kemss(kempk(sk), r).
+#ifdef SC_KEMBROKEN
+reduc forall pk: bitstring, r: bitstring; kembreak(kemct(pk, r)) = kemss(pk, r).
+#endif
+
+(* ---------- KDF, hash, AEAD ---------- *)
+fun kdf(bitstring): bitstring.                  (* HKDF-SHA-512, info = INFO_V2 || TH *)
+fun H(bitstring): bitstring.
+fun aenc(bitstring, bitstring, bitstring): bitstring.  (* key, ad, plaintext *)
+reduc forall k: bitstring, ad: bitstring, m: bitstring; adec(k, ad, aenc(k, ad, m)) = m.
+
+(* ---------- encodings and labels ---------- *)
+fun enc(bitstring, bitstring): bitstring [data]. (* Enc(IK) = (pk_ml, pk_ed) *)
+const ctxSPK, ctxKEM, ctxInit: bitstring [data]. (* RFC 10073 ctx per purpose *)
+const tEC, tKEM: bitstring [data].
+const signed, unsigned: bitstring [data].       (* prekey-message flag bit 2 *)
+const rep: bitstring [data].
+
+(* RFC 10073 composite signature over M = Enc(IK) || body under ctx (SPEC §26.1).
+   M' is the tuple (ctx, Enc(IK), body): the RFC prefix and label are
+   constants and add nothing symbolically. Both halves sign the same M'. *)
+letfun csign(ctx: bitstring, ik: bitstring, body: bitstring, ked: exponent, kml: mlsk) =
+  (mlsign((ctx, ik, body), kml), edsign((ctx, ik, body), ked)).
+
+(* ---------- secrets whose secrecy we query ---------- *)
+free sA_signed, sA_unsigned: bitstring [private].  (* Alice -> honest Bob *)
+free sB_signed, sB_unsigned: bitstring [private].  (* Bob -> honest Alice *)
+free edA, edB: exponent [private].
+free mlA, mlB: mlsk [private].
+
+(* ---------- events: flag, Enc(IK_A), Enc(IK_B), TH, SK ----------
+   TH covers every public value of the handshake (flags, both full identity
+   keys, EK_A, SPK_B, PQPK_B, CT), so agreeing on it is agreeing on the whole
+   transcript. *)
+event AliceInit(bitstring, bitstring, bitstring, bitstring, bitstring).
+event BobAccept(bitstring, bitstring, bitstring, bitstring, bitstring).
+event AliceConfirm(bitstring, bitstring, bitstring, bitstring, bitstring).
+
+(* ---------- queries ---------- *)
+#if !defined(ONLY_Q5) && !defined(ONLY_Q6) && !defined(ONLY_Q7)
+query attacker(sA_signed).
+query attacker(sA_unsigned).
+query attacker(sB_signed).
+query attacker(sB_unsigned).
+#else
+(* ProVerif needs at least one query besides the selected one: none here. *)
+#endif
+
+(* Q5: Bob authenticates Alice WITH the initiator signature. Expected to hold
+   in every scenario, including SC_EDBROKEN and SC_MLDSABROKEN. *)
+#if !defined(ONLY_Q6) && !defined(ONLY_Q7)
+query b: bitstring, t: bitstring, s: bitstring;
+  event(BobAccept(signed, enc(mlpk(mlA), pub(edA)), b, t, s))
+  ==> event(AliceInit(signed, enc(mlpk(mlA), pub(edA)), b, t, s)).
+#endif
+(* Q6: the same WITHOUT the signature. Expected to hold in SC_NONE,
+   SC_MLDSABROKEN and SC_KEMBROKEN, and to FAIL in SC_EDBROKEN: the
+   deniability trade-off of SPEC §26.4. *)
+#if !defined(ONLY_Q5) && !defined(ONLY_Q7)
+query b: bitstring, t: bitstring, s: bitstring;
+  event(BobAccept(unsigned, enc(mlpk(mlA), pub(edA)), b, t, s))
+  ==> event(AliceInit(unsigned, enc(mlpk(mlA), pub(edA)), b, t, s)).
+#endif
+(* Q7: Alice authenticates Bob (both identity halves) once his reply
+   decrypts, and they agree on the flag (no stripping of the signature).
+   Expected to hold in every scenario. *)
+#if !defined(ONLY_Q5) && !defined(ONLY_Q6)
+query f: bitstring, a: bitstring, t: bitstring, s: bitstring;
+  event(AliceConfirm(f, a, enc(mlpk(mlB), pub(edB)), t, s))
+  ==> event(BobAccept(f, a, enc(mlpk(mlB), pub(edB)), t, s)).
+#endif
+
+(* Secrecy hints (ProVerif proves them too). Only names the scenario never leaks. *)
+#if !defined(SC_EDBROKEN)
+not attacker(edA). not attacker(edB).
+not attacker(new spk). not attacker(new eka). not attacker(new ra).
+#endif
+not attacker(mlA). not attacker(mlB).
+#if !defined(SC_KEMBROKEN)
+not attacker(new pqsk).
+#endif
+
+(* ---------- Alice (initiator) ---------- *)
+let Alice(eda: exponent, mla: mlsk) =
+  let ika = enc(mlpk(mla), pub(eda)) in
+  in(c, (pkbml: bitstring, pkbed: bitstring, spkb: bitstring, sig1: bitstring,
+         kpk: bitstring, sig2: bitstring, flag: bitstring));
+  if flag = signed || flag = unsigned then
+  let ikb = enc(pkbml, pkbed) in
+  (* Both halves of both prekey signatures must verify (SPEC §26.1). *)
+  let (s1ml: bitstring, s1ed: bitstring) = sig1 in
+  let (s2ml: bitstring, s2ed: bitstring) = sig2 in
+  if mlcheck(s1ml, (ctxSPK, ikb, (tEC, spkb)), pkbml) = true then
+  if edcheck(s1ed, (ctxSPK, ikb, (tEC, spkb)), pkbed) = true then
+  if mlcheck(s2ml, (ctxKEM, ikb, (tKEM, kpk)), pkbml) = true then
+  if edcheck(s2ed, (ctxKEM, ikb, (tKEM, kpk)), pkbed) = true then
+  new eka: exponent; new r: bitstring; new ra: exponent;
+#ifdef SC_EDBROKEN
+  out(c, (eka, ra));
+#endif
+  let ek = pub(eka) in
+  let ct = kemct(kpk, r) in
+  let ss = kemss(kpk, r) in
+  let th = H((flag, ika, ikb, ek, spkb, (tKEM, kpk), ct)) in
+  let sk = kdf((dhA(eda, spkb), dhA(eka, pkbed), dhA(eka, spkb), ss, th)) in
+  let siga = (if flag = signed then csign(ctxInit, ika, th, eda, mla) else rep) in
+  let ad = (ika, ikb) in
+  let rpub = pub(ra) in
+  let mk = H((sk, dhA(ra, spkb))) in
+  event AliceInit(flag, ika, ikb, th, sk);
+  let payload = (if ikb = enc(mlpk(mlB), pub(edB)) then
+                   (if flag = signed then sA_signed else sA_unsigned)
+                 else rep) in
+  out(c, (flag, ika, ek, spkb, kpk, ct, siga, rpub, aenc(mk, (ad, rpub), payload)));
+  in(c, (rb: bitstring, reply: bitstring));
+  let mk2 = H((sk, dhA(ra, spkb), dhA(ra, rb))) in
+  let x = adec(mk2, (ad, rb), reply) in
+  event AliceConfirm(flag, ika, ikb, th, sk).
+
+(* ---------- Bob (responder), one signed prekey, one last-resort KEM prekey ---------- *)
+let Bob(edb: exponent, mlb: mlsk, spk: exponent, pqsk: kemsk) =
+  let ikb = enc(mlpk(mlb), pub(edb)) in
+  ! in(c, (flag: bitstring, ika: bitstring, ek: bitstring, =pub(spk), =kempk(pqsk),
+           ct: bitstring, siga: bitstring, ra: bitstring, body: bitstring));
+  if flag = signed || flag = unsigned then
+  let enc(pkaml: bitstring, pkaed: bitstring) = ika in
+  let th = H((flag, ika, ikb, ek, pub(spk), (tKEM, kempk(pqsk)), ct)) in
+  (* The initiator signature is checked whenever the flag says it is present
+     (handshake::accept_with), before any key is derived. *)
+  let ok = (if flag = unsigned then true else
+             let (sml: bitstring, sed: bitstring) = siga in
+             (if mlcheck(sml, (ctxInit, ika, th), pkaml) = true then
+                edcheck(sed, (ctxInit, ika, th), pkaed) else false)
+             else false) in
+  if ok = true then
+  let ss = kemdec(ct, pqsk) in
+  let sk = kdf((dhB(spk, pkaed), dhB(edb, ek), dhB(spk, ek), ss, th)) in
+  let ad = (ika, ikb) in
+  let mk = H((sk, dhB(spk, ra))) in
+  let m = adec(mk, (ad, ra), body) in
+  event BobAccept(flag, ika, ikb, th, sk);
+  new rb: exponent;
+#ifdef SC_EDBROKEN
+  out(c, rb);
+#endif
+  let rbp = pub(rb) in
+  let mk2 = H((sk, dhB(spk, ra), dhB(rb, ra))) in
+  let payload = (if ika = enc(mlpk(mlA), pub(edA)) then
+                   (if flag = signed then sB_signed else sB_unsigned)
+                 else rep) in
+  out(c, (rbp, aenc(mk2, (ad, rbp), payload))).
+
+(* Alice (edA, mlA) initiates, Bob (edB, mlB) responds. Alice accepts any
+   correctly signed bundle (attacker identities included) and Bob any
+   initiator. Bob's bundle signatures are composite over Enc(IK_B) || body. *)
+process
+  new spk: exponent; new pqsk: kemsk;
+  let ikb = enc(mlpk(mlB), pub(edB)) in
+  out(c, (mlpk(mlA), pub(edA), mlpk(mlB), pub(edB), pub(spk),
+          csign(ctxSPK, ikb, (tEC, pub(spk)), edB, mlB),
+          kempk(pqsk), csign(ctxKEM, ikb, (tKEM, kempk(pqsk)), edB, mlB)));
+#ifdef SC_EDBROKEN
+  out(c, (edA, edB, spk));
+#endif
+  ((!Alice(edA, mlA)) | Bob(edB, mlB, spk, pqsk))

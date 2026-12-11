@@ -35,8 +35,8 @@ use alloc::vec::Vec;
 use crate::codec::{self, Reader};
 use crate::error::{Error, Result};
 use crate::handshake::{
-    FLAG_INITIATOR_SIG, FLAG_ONE_TIME, FLAG_PQ_RATCHET, InitialMessage, OneTimePreKey, PreKeyBundle, SignedKemPreKey,
-    SignedPreKey,
+    FLAG_INITIATOR_SIG, FLAG_ONE_TIME, FLAG_PQ_RATCHET, InitialMessage, OneTimePreKey, PreKeyBundle,
+    SEALED_INITIATOR_SIGNATURE_LEN, SignedKemPreKey, SignedPreKey,
 };
 use crate::keys::{IdentityKey, IdentityUpgrade};
 #[cfg(feature = "experimental-spqr")]
@@ -295,8 +295,11 @@ fn put_initial(out: &mut Vec<u8>, i: &InitialMessage, version: u8, with_signatur
         codec::put_u32(out, id);
     }
     out.extend_from_slice(&i.kem_ciphertext);
-    if let (true, Some(sig)) = (with_signature, &i.initiator_signature) {
-        sig.write_to(out);
+    if let (true, Some(sealed)) = (with_signature, &i.initiator_signature) {
+        if sealed.len() != SEALED_INITIATOR_SIGNATURE_LEN {
+            return Err(Error::Malformed);
+        }
+        out.extend_from_slice(sealed);
     }
     Ok(())
 }
@@ -332,7 +335,7 @@ fn read_initial(r: &mut Reader<'_>, version: u8) -> Result<InitialMessage> {
         if !identity.is_hybrid() {
             return Err(Error::Malformed);
         }
-        Some(identity.signature_from_slice(r.take(composite::SIGNATURE_LEN)?)?)
+        Some(r.take(SEALED_INITIATOR_SIGNATURE_LEN)?.to_vec())
     } else {
         None
     };
@@ -383,7 +386,7 @@ pub(crate) fn decode_pending(bytes: &[u8], version: u8) -> Result<InitialMessage
 
 /// Longest [`encode_pending`] output.
 pub(crate) const MAX_PENDING_LEN: usize =
-    1 + crate::keys::HYBRID_ENCODED_LEN + 32 + 12 + mlkem1024::CIPHERTEXT_LEN + composite::SIGNATURE_LEN;
+    1 + crate::keys::HYBRID_ENCODED_LEN + 32 + 12 + mlkem1024::CIPHERTEXT_LEN + SEALED_INITIATOR_SIGNATURE_LEN;
 
 /// A 32-byte public identifier of a handshake: SHA-256 over
 /// `"pqratchet_HandshakeId" || encoded initial message` (SPEC §15). For a
@@ -435,7 +438,7 @@ fn prekey_message_capacity(i: &InitialMessage, body: usize) -> usize {
 /// id u32 | [OPK id u32] | KEM ct (1568) | header (40) | ct_len u32 | ct`.
 ///
 /// Version 2 (SPEC §26.5): `02 | 01 | flags | Enc(IK_A) | EK_A | ids |
-/// KEM ct | [initiator signature (3373)] | header | ct_len | ct`.
+/// KEM ct | [sealed initiator signature (3389)] | header | ct_len | ct`.
 ///
 /// # Errors
 ///

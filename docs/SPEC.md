@@ -811,20 +811,35 @@ What this gives, stated for the ProVerif model (§26.9):
 ### 26.4 Initiator signature (optional, flag bit 2)
 
 When the application asks for it (`SessionOptions::sign_initiator`, per
-session), Alice adds `sig_A = CompositeSign(IK_A,
-ctx = "pqratchet_v2_Initiator", M = Enc(IK_A) || TH)` to her prekey message. Bob checks
-it before deriving anything or consuming prekeys. It requires a hybrid
-`IK_A` (a classic initiator with the flag set is `Malformed`).
+session), Alice computes `sig_A = CompositeSign(IK_A,
+ctx = "pqratchet_v2_Initiator", M = Enc(IK_A) || TH)` and puts it in her
+prekey message **sealed**, so that only Bob can read it:
+
+```text
+K_sig  = HKDF(salt = 0^64, F || DH1 || DH2 || DH3 [|| DH4] || SS,
+              info = "pqratchet_v2_InitiatorSignatureKey" || TH, 32)
+sealed = ChaCha20-Poly1305(K_sig, nonce = 0^12, aad = TH, sig_A)   (3,389 bytes)
+```
+
+`K_sig` uses the same key material as `SK` with a different info string,
+and is used once, so the zero nonce is safe. Bob derives it, opens and
+verifies the signature before deriving `SK` or consuming any prekey; any
+failure is `InvalidSignature`. It requires a hybrid `IK_A` (a classic
+initiator with the flag set is `Malformed`). Without the sealing, the
+server or any observer of the prekey message would hold the transferable
+proof described below, not only Bob.
 
 * With it, Bob's authentication of Alice also needs both Ed25519 and
   ML-DSA broken. `TH` contains `IK_B`, `EK_A` and `CT`, so the signature
   says "Alice started this handshake with Bob" and cannot be replayed to
   anyone else.
-* **Cost: deniability.** Without it, Bob cannot prove to a third party
-  that Alice talked to him (as in Signal). With it, the signature is
-  transferable proof that Alice started a conversation with Bob at some
-  point. The message contents stay deniable. It also adds 3,373 bytes to
-  every prekey message.
+* **Cost: deniability toward Bob.** Without it, Bob cannot prove to a
+  third party that Alice talked to him (as in Signal). With it, Bob holds
+  transferable proof that Alice started a conversation with him at some
+  point (he can open the seal and publish `sig_A` with `TH`'s inputs).
+  The server and network observers cannot: they do not have `K_sig`. The
+  message contents stay deniable. It adds 3,389 bytes to every prekey
+  message.
 * The flag is inside `TH` and so inside `SK`: removing the signature and
   clearing the flag makes the first message fail to decrypt. An
   application that requires the signature from a given contact sets
@@ -855,7 +870,7 @@ two formats. Decoders accept both versions; v1 decoding is unchanged.
 | `EK_A` (canonical) | 32 |
 | signed prekey id, KEM prekey id, [OPK id] | 4 + 4 + [4] |
 | ML-KEM-1024 ciphertext | 1568 |
-| initiator signature (only if bit 2) | 3373 |
+| sealed initiator signature (only if bit 2; §26.4) | 3389 |
 | ratchet message body | as §13 / §22 |
 
 **Prekey bundle, v2, kind `0x03`:**
@@ -871,7 +886,11 @@ two formats. Decoders accept both versions; v1 decoding is unchanged.
 **Handshake id, v2.** For a hybrid Alice, `handshake_id` hashes the
 label `pqratchet_v2_HandshakeId` and the v2 initial-message fields *without*
 the initiator signature (its flag bit is included). For a classic Alice it
-is the v1 value (§15), whatever Bob's identity.
+is the v1 value (§15), whatever Bob's identity. Because the id leaves
+out the sealed signature, a later copy of the same prekey message in an
+already-accepted session is matched by id and its signature bytes are not
+checked again; this is harmless, as the ratchet message in it is still
+authenticated by the session.
 
 Sizes, measured by `tests/hybrid_identity.rs::sizes`:
 
@@ -879,7 +898,7 @@ Sizes, measured by `tests/hybrid_identity.rs::sizes`:
 |----------|----|----|--------|
 | bundle with OPK | 1,807 | 10,378 | +8,571 |
 | prekey message with OPK, empty plaintext | 1,707 | 3,660 | +1,953 |
-| the same with initiator signature | — | 7,033 | +5,326 |
+| the same with initiator signature | — | 7,049 | +5,342 |
 | ratchet message | unchanged | unchanged | 0 |
 
 The roadmap's "about 5 KB" assumed one signature per bundle; a bundle
@@ -912,18 +931,21 @@ Ed25519 key equals the new key's Ed25519 half, and the signature.
 * Keeping the Ed25519 key keeps DH1 / DH2 unchanged, so v1 sessions that
   already exist continue as they are.
 * **Grace period.** A contact who fetched Bob's old bundle before the
-  upgrade sends a version-1 prekey message, which the hybrid identity
-  refuses (the version does not match the identities). Bob accepts it with
-  `IdentityKeyPair::to_classic()` (same Ed25519 key) and his existing
-  prekeys, for as long as such messages may still arrive. The result is a
-  v1 session.
+  upgrade built the handshake for his classic key. A classic contact's
+  message is version 1, which the hybrid identity refuses as `Malformed`
+  (the version does not match the identities). A hybrid contact's message
+  is version 2 but its transcript has Bob's classic key, so it fails as
+  `Decrypt`. In both cases Bob retries with `IdentityKeyPair::to_classic()`
+  (same Ed25519 key) and his existing prekeys, for as long as such
+  messages may still arrive. An app should retry on either error, not
+  only on `Malformed`. The result is a v1 or v2 session respectively.
 * The app re-signs its prekeys with the hybrid identity
   (`PreKeySecrets::resign`) and uploads the new bundle and the upgrade.
 * A contact who had pinned the classic key and sees a valid upgrade
   updates its pin silently (`IdentityCheck::Upgraded`). The safety number
   changes (§26.7), but the app should show it as an upgrade of a verified
   contact, not as a "safety number changed" warning. A hybrid key with the
-  right Ed25519 half but **no** valid upgrade is `IdentityCheck::Changed`.
+  right Ed25519 half but **no** valid upgrade is `Error::IdentityChanged`.
 * Limit: the upgrade is only as strong as Ed25519 on the day it is
   verified. Once a quantum attacker can forge Ed25519, they can forge an
   upgrade to their own ML-DSA key for any contact still pinned as classic.
@@ -948,14 +970,23 @@ or a session):
 ```text
 check_identity(pinned, presented, upgrade?) ->
   pinned hybrid, presented classic        -> Err(Downgrade)
-  pinned == presented                     -> Same
+  pinned == presented, valid upgrade
+     from pinned is known                 -> Err(Downgrade)
+  pinned == presented                     -> Ok(Same)
   pinned classic, presented hybrid,
-     valid upgrade from pinned            -> Upgraded   (re-pin)
-  otherwise                               -> Changed    (warn the user)
+     valid upgrade from pinned            -> Ok(Upgraded)    (re-pin)
+  otherwise                               -> Err(IdentityChanged)  (warn the user)
 ```
 
-`Session::initiate_pinned` / `accept_pinned` run this check before any key
-agreement and refuse `Downgrade` and `Changed`. Once a contact is pinned
+The second row closes a gap: an app that has seen a contact's valid
+upgrade but not yet re-pinned must not accept the old classic key from a
+server that keeps serving the old bundle. Apps should re-pin as soon as
+they see an upgrade.
+
+`Session::initiate_with_options` / `accept_with_options` run this check
+when `SessionOptions::pinned_peer` is set (with `peer_upgrade` if one is
+known), before any key agreement, and refuse `Downgrade` and
+`IdentityChanged`. Once a contact is pinned
 as hybrid, a classic-only bundle or prekey message from them fails with
 `Error::Downgrade`. The wire format adds a second layer: v2 signatures
 never verify as v1 ones (§26.1), so an attacker who cannot forge Ed25519
@@ -963,8 +994,10 @@ cannot strip a v2 bundle into a v1 one either.
 
 ### 26.9 ProVerif
 
-`formal/models/pqxdh_v2.pvm` with `run_v2.sh` is kept separate from the v1
-model, so the running v1 proofs are untouched. It uses the v1 model's
+`formal/models/pqxdh_v2.pvm` with `formal/run_v2.sh` is kept separate
+from the v1 model, so the v1 proofs are untouched. It models the
+initiator signature in the clear; sealing it (§26.4) only hides it from
+the attacker, so the authentication results carry over. It uses the v1 model's
 terminating structure (no DH equation, secrecy hints, Alice initiates and
 Bob responds) and models the composite signature as two independent
 schemes, each over `(ctx, Enc(IK), body)`. It has no one-time prekeys,
@@ -984,7 +1017,9 @@ with every X25519/Ed25519 private value published; the second run hit the
 SC_KEMBROKEN ran out of memory (15 GB) after 7,800 rules. Getting these two
 to terminate (splitting by query, restricting the number of sessions, or
 moving to CryptoVerif or Tamarin for the quantum-attacker cases) is left to
-the formal-proofs work (Phase 2). Logs are in `formal/results-v2/`.
+the formal-proofs work (Phase 2). `sh formal/models/run_v2.sh` re-runs the
+two terminating scenarios (a few minutes); `formal/results-v2/summary.txt`
+holds their results.
 
 ### 26.10 Open questions for review
 
@@ -998,8 +1033,8 @@ the formal-proofs work (Phase 2). Logs are in `formal/results-v2/`.
 5. **Backend (decided).** RustCrypto `ml-dsa` is the default and
    `libcrux-ml-dsa` an opt-in feature (§26.1). Licence and supply-chain
    exceptions apply only to builds with that feature.
-6. `no_std`: the crate and both ML-DSA backends are `no_std`, but a build
-   for a bare-metal target was not tried in this phase.
+6. `no_std`: CI builds the crate (with the default RustCrypto backend) for
+   `thumbv7em-none-eabihf`; the libcrux backend is only built for wasm32.
 7. CI should run `cargo test --all-features` and
    `cargo deny --config deny-libcrux.toml check` as well as the defaults,
    so the libcrux backend and the cross-check stay exercised.
@@ -1008,3 +1043,9 @@ the formal-proofs work (Phase 2). Logs are in `formal/results-v2/`.
    during `KeyGen_internal`). The heap copy we keep is wiped
    (`leak-checks`); stack residue is out of scope as for the other crates
    (§24).
+9. **Timing.** `ct-checks` does not yet cover ML-DSA signing or the
+   composite verify; RustCrypto `ml-dsa` signing has data-dependent
+   rejection-sampling loops by design (FIPS 204), which leak nothing about
+   the key, but a dudect run over `sign_for` would confirm it.
+10. The fuzzers run with `-max_len=16384` so a whole v2 bundle (10,378
+    bytes) and a signed v2 prekey message fit.

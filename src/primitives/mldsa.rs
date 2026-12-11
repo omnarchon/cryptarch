@@ -219,6 +219,11 @@ mod backend {
     }
 }
 
+// With the libcrux backend selected, RustCrypto `ml-dsa` is still a
+// dependency (the tests cross-check the two) but unused by the library.
+#[cfg(feature = "libcrux-ml-dsa")]
+use ml_dsa as _;
+
 /// Cryspen `libcrux-ml-dsa` (feature `libcrux-ml-dsa`).
 #[cfg(feature = "libcrux-ml-dsa")]
 mod backend {

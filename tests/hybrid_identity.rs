@@ -491,7 +491,7 @@ fn tampered_or_stripped_initiator_signature_is_refused() {
     let mut stripped = p.clone();
     stripped.initial.initiator_signature = None;
     let stripped = wire::encode_prekey_message_version(&stripped, 2).expect("encode");
-    assert_eq!(stripped.len(), first.len() - composite::SIGNATURE_LEN);
+    assert_eq!(stripped.len(), first.len() - pqratchet::handshake::SEALED_INITIATOR_SIGNATURE_LEN);
     assert_eq!(Session::accept(&bob.id, &mut bob.prekeys, &stripped, &mut rng()).err(), Some(Error::Decrypt));
     // A signature by someone else (Mallory signs her own transcript and
     // pastes it in) does not verify for Alice.
@@ -529,6 +529,10 @@ fn v1_identity_migrates_by_cross_signing() {
     // Dave fetched the old (v1) bundle and his first message is in flight.
     let dave = classic();
     let (_, in_flight) = Session::initiate(&dave, &bob.upload.next_bundle(), b"in flight", &mut rng()).expect("init");
+    // Erin is hybrid and also used the old bundle: her message is v2, with
+    // Bob's classic key in the transcript.
+    let erin = hybrid();
+    let (_, erin_flight) = Session::initiate(&erin, &bob.upload.next_bundle(), b"erin", &mut rng()).expect("init");
 
     // Bob upgrades. Same Ed25519 key, new ML-DSA key, cross-signature.
     let old_public = bob.id.public().clone();
@@ -550,6 +554,11 @@ fn v1_identity_migrates_by_cross_signing() {
     assert_eq!(Session::accept(&new_id, &mut bob.prekeys, &in_flight, &mut rng()).err(), Some(Error::Malformed));
     let (d_sess, t) = Session::accept(&new_id.to_classic(), &mut bob.prekeys, &in_flight, &mut rng()).expect("grace");
     assert_eq!((t.as_slice(), d_sess.version()), (&b"in flight"[..], 1));
+    // Erin's v2 message parses, but the hybrid identity derives a different
+    // transcript, so it fails as `Decrypt`; the classic view accepts it.
+    assert_eq!(Session::accept(&new_id, &mut bob.prekeys, &erin_flight, &mut rng()).err(), Some(Error::Decrypt));
+    let (e_sess, t) = Session::accept(&new_id.to_classic(), &mut bob.prekeys, &erin_flight, &mut rng()).expect("grace");
+    assert_eq!((t.as_slice(), e_sess.version()), (&b"erin"[..], 2));
 
     // Bob re-signs his prekeys; the new bundles are v2 and verify.
     let upload = bob.prekeys.resign(&new_id, &mut rng()).expect("resign");
@@ -609,6 +618,17 @@ fn forged_upgrades_are_rejected() {
     }
     assert_eq!(check_identity(old.public(), new.public(), Some(&glued)), Err(Error::IdentityChanged));
     assert_eq!(check_identity(old.public(), new.public(), Some(&upgrade)), Ok(IdentityCheck::Upgraded));
+    // Holding a valid upgrade while the contact still presents the old
+    // classic key is a downgrade (e.g. a server serving the old bundle);
+    // a forged upgrade changes nothing.
+    assert_eq!(check_identity(old.public(), old.public(), Some(&upgrade)), Err(Error::Downgrade));
+    assert_eq!(check_identity(old.public(), old.public(), Some(&glued)), Ok(IdentityCheck::Same));
+    assert_eq!(check_identity(old.public(), old.public(), None), Ok(IdentityCheck::Same));
+    // A 32-byte pin stored by a 0.1 app (the old `to_bytes()`) still
+    // parses as the same classic key.
+    let legacy = IdentityKey::from_bytes(&old.public().ed25519_bytes()).expect("legacy pin");
+    assert_eq!(&legacy, old.public());
+    assert_eq!(check_identity(&legacy, new.public(), Some(&upgrade)), Ok(IdentityCheck::Upgraded));
     // An upgrade cannot be encoded for a classic identity.
     let bad = IdentityUpgrade { identity: other.public().clone(), signature: upgrade.signature.clone() };
     assert_eq!(wire::encode_identity_upgrade(&bad).err(), Some(Error::Malformed));
@@ -647,6 +667,23 @@ fn downgrade_to_classic_is_refused_once_pinned_hybrid() {
         Session::accept_with_options(&bob.id, &mut bob.prekeys, &first, &pin_alice, &mut rng()).err(),
         Some(Error::Downgrade)
     );
+    // Bob still pins Alice's classic key but holds her valid upgrade: a
+    // prekey message under the old classic key is refused, both ways.
+    let alice_old = classic();
+    let (alice_new, alice_up) = alice_old.upgrade(&mut rng()).expect("upgrade");
+    let held = SessionOptions {
+        pinned_peer: Some(alice_old.public().clone()),
+        peer_upgrade: Some(alice_up.clone()),
+        ..SessionOptions::default()
+    };
+    let (_, first) = Session::initiate(&alice_old, &bob.upload.next_bundle(), b"x", &mut rng()).expect("init");
+    assert_eq!(
+        Session::accept_with_options(&bob.id, &mut bob.prekeys, &first, &held, &mut rng()).err(),
+        Some(Error::Downgrade)
+    );
+    let (_, first) = Session::initiate(&alice_new, &bob.upload.next_bundle(), b"x", &mut rng()).expect("init");
+    let (s, _) = Session::accept_with_options(&bob.id, &mut bob.prekeys, &first, &held, &mut rng()).expect("accept");
+    assert_eq!(s.identity_check(), Some(IdentityCheck::Upgraded));
     // The genuine hybrid Alice is accepted.
     let (_, first) = Session::initiate(&alice_hybrid, &bob.upload.next_bundle(), b"x", &mut rng()).expect("init");
     let (s, _) =
@@ -750,7 +787,7 @@ fn v2_wire_layouts_and_strict_parsing() {
                 + 8
                 + if has_opk { 4 } else { 0 }
                 + 1568
-                + if sign_initiator { composite::SIGNATURE_LEN } else { 0 };
+                + if sign_initiator { pqratchet::handshake::SEALED_INITIATOR_SIGNATURE_LEN } else { 0 };
             assert_eq!(first.len(), fixed + 40 + 4 + 3 + 16);
             assert_eq!(first[2], u8::from(has_opk) | if sign_initiator { 4 } else { 0 });
             let p = wire::decode_prekey_message(&first).expect("decode");
@@ -799,7 +836,7 @@ fn sizes() {
     let v2 = len(&alice, &mut bob, false);
     let v2s = len(&alice, &mut bob, true);
     println!("prekey message with OPK, empty body: v1 {v1}, v2 {v2}, v2 signed {v2s}");
-    assert_eq!((v1, v2, v2s), (1707, 3660, 7033));
+    assert_eq!((v1, v2, v2s), (1707, 3660, 7049));
     assert_eq!(composite::SIGNATURE_LEN, 3373);
     assert_eq!(pqratchet::keys::HYBRID_ENCODED_LEN, 1985);
 }

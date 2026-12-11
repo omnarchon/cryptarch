@@ -21,9 +21,10 @@ use rand_core::CryptoRng;
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
-use crate::keys::{IdentityKey, IdentityKeyPair, IdentitySignature, Purpose};
+use crate::keys::{IdentityKey, IdentityKeyPair, Purpose};
+use crate::primitives::aead::{self, Aead, ChaCha20Poly1305};
 use crate::primitives::kem::mlkem1024;
-use crate::primitives::{SharedSecret, dh, hash, kdf};
+use crate::primitives::{SharedSecret, composite, dh, hash, kdf};
 
 /// HKDF info string: `<name>_CURVE25519_<hash>_<kem>` as the spec prescribes.
 pub const INFO: &[u8] = b"pqratchet_CURVE25519_SHA-512_ML-KEM-1024";
@@ -41,6 +42,12 @@ pub(crate) const FLAG_ONE_TIME: u8 = 0x01;
 pub(crate) const FLAG_PQ_RATCHET: u8 = 0x02;
 /// Prekey-message flag (v2 only): an initiator signature is present.
 pub(crate) const FLAG_INITIATOR_SIG: u8 = 0x04;
+/// HKDF info prefix for the key that seals the initiator signature
+/// (followed by `TH`; SPEC §26.4).
+const INITIATOR_SIG_KEY_LABEL: &[u8] = b"pqratchet_v2_InitiatorSignatureKey";
+/// Length of a sealed initiator signature on the wire: the composite
+/// signature plus the AEAD tag.
+pub const SEALED_INITIATOR_SIGNATURE_LEN: usize = composite::SIGNATURE_LEN + aead::TAG_LEN;
 
 /// Protocol version of a handshake between two identities: 2 if either is
 /// hybrid, else 1 (byte-for-byte the v1 protocol). SPEC §26.3.
@@ -101,8 +108,11 @@ pub struct InitialMessage {
     pub one_time_prekey_id: Option<PreKeyId>,
     /// Whether this handshake starts a Triple Ratchet session (flag bit 1).
     pub triple_ratchet: bool,
-    /// Alice's signature over the transcript hash (v2 only, SPEC §26.4).
-    pub initiator_signature: Option<IdentitySignature>,
+    /// Alice's signature over the transcript hash (v2 only, SPEC §26.4),
+    /// sealed with ChaCha20-Poly1305 under a key derived from the handshake
+    /// secrets, so only Bob (not the server or a network observer) can
+    /// read and verify it. [`SEALED_INITIATOR_SIGNATURE_LEN`] bytes.
+    pub initiator_signature: Option<Vec<u8>>,
 }
 
 impl InitialMessage {
@@ -154,6 +164,16 @@ fn kdf(dhs: &[&SharedSecret], ss: &SharedSecret, info: &[u8]) -> Result<SharedSe
     let mut out = Zeroizing::new([0u8; 32]);
     kdf::hkdf(HASH, Some(&[0u8; 64]), &ikm, info, out.as_mut())?;
     Ok(SharedSecret::from_bytes(*out))
+}
+
+/// The one-use key that seals the initiator signature: the same input as
+/// the session key, with info `INITIATOR_SIG_KEY_LABEL || TH`. Used once,
+/// so the AEAD nonce is all zeros; the AD is `TH` again.
+fn initiator_sig_key(dhs: &[&SharedSecret], ss: &SharedSecret, th: &[u8; 64]) -> Result<SharedSecret> {
+    let mut info = Vec::with_capacity(INITIATOR_SIG_KEY_LABEL.len() + 64);
+    info.extend_from_slice(INITIATOR_SIG_KEY_LABEL);
+    info.extend_from_slice(th);
+    kdf(dhs, ss, &info)
 }
 
 /// `INFO` (v1) or `INFO_V2 || TH` (v2).
@@ -255,15 +275,16 @@ pub fn initiate_with<R: CryptoRng + ?Sized>(
         kem_ciphertext: &message.kem_ciphertext,
     };
     let info = kdf_info(version, &transcript);
+    let dhs: Vec<&SharedSecret> = [Some(&dh1), Some(&dh2), Some(&dh3), dh4.as_ref()].into_iter().flatten().collect();
     if options.sign_initiator {
         let th = transcript.hash();
-        message.initiator_signature = Some(alice.sign_for(Purpose::Initiator, &th, rng)?);
+        let sig = alice.sign_for(Purpose::Initiator, &th, rng)?;
+        let key = initiator_sig_key(&dhs, &ss, &th)?;
+        let sealed = ChaCha20Poly1305::seal(key.as_bytes(), &[0u8; aead::NONCE_LEN], &th, &sig.to_bytes())?;
+        message.initiator_signature = Some(sealed);
     }
 
-    let shared_secret = match &dh4 {
-        Some(dh4) => kdf(&[&dh1, &dh2, &dh3, dh4], &ss, &info)?,
-        None => kdf(&[&dh1, &dh2, &dh3], &ss, &info)?,
-    };
+    let shared_secret = kdf(&dhs, &ss, &info)?;
 
     let output = HandshakeOutput {
         shared_secret,
@@ -327,6 +348,21 @@ pub fn accept_with<T>(
         None => None,
     };
 
+    if message.initiator_signature.as_ref().is_some_and(|s| s.len() != SEALED_INITIATOR_SIGNATURE_LEN) {
+        return Err(Error::Malformed);
+    }
+
+    let ik_b = bob.x25519_private();
+    let dh1 = spk_b.diffie_hellman(message.identity.x25519())?;
+    let dh2 = ik_b.diffie_hellman(&message.ephemeral)?;
+    let dh3 = spk_b.diffie_hellman(&message.ephemeral)?;
+    let dh4 = match opk_b {
+        Some(opk) => Some(opk.diffie_hellman(&message.ephemeral)?),
+        None => None,
+    };
+    let ss = pqpk_b.decapsulate(&message.kem_ciphertext)?;
+    let dhs: Vec<&SharedSecret> = [Some(&dh1), Some(&dh2), Some(&dh3), dh4.as_ref()].into_iter().flatten().collect();
+
     let info = if version == 1 {
         kdf_info_v1()
     } else {
@@ -343,26 +379,20 @@ pub fn accept_with<T>(
             kem_prekey: &kem_pub,
             kem_ciphertext: &message.kem_ciphertext,
         };
-        if let Some(sig) = &message.initiator_signature {
-            message.identity.verify(Purpose::Initiator, &transcript.hash(), sig)?;
+        if let Some(sealed) = &message.initiator_signature {
+            // Any failure to open or verify is the same error, before any
+            // prekey is consumed.
+            let th = transcript.hash();
+            let key = initiator_sig_key(&dhs, &ss, &th)?;
+            let opened = ChaCha20Poly1305::open(key.as_bytes(), &[0u8; aead::NONCE_LEN], &th, sealed)
+                .map_err(|_| Error::InvalidSignature)?;
+            let sig = message.identity.signature_from_slice(&opened)?;
+            message.identity.verify(Purpose::Initiator, &th, &sig)?;
         }
         kdf_info(version, &transcript)
     };
 
-    let ik_b = bob.x25519_private();
-    let dh1 = spk_b.diffie_hellman(message.identity.x25519())?;
-    let dh2 = ik_b.diffie_hellman(&message.ephemeral)?;
-    let dh3 = spk_b.diffie_hellman(&message.ephemeral)?;
-    let dh4 = match opk_b {
-        Some(opk) => Some(opk.diffie_hellman(&message.ephemeral)?),
-        None => None,
-    };
-    let ss = pqpk_b.decapsulate(&message.kem_ciphertext)?;
-
-    let shared_secret = match &dh4 {
-        Some(dh4) => kdf(&[&dh1, &dh2, &dh3, dh4], &ss, &info)?,
-        None => kdf(&[&dh1, &dh2, &dh3], &ss, &info)?,
-    };
+    let shared_secret = kdf(&dhs, &ss, &info)?;
     let output = HandshakeOutput {
         shared_secret,
         associated_data: associated_data(&message.identity, bob.public()),
@@ -407,5 +437,57 @@ mod tests {
                 0x4c, 0xa1, 0x3d, 0x03, 0xde, 0x45, 0x69, 0xf6, 0x46, 0x39, 0x93, 0x35, 0x27, 0x6e, 0xeb
             ]
         );
+    }
+
+    /// The initiator signature on the wire is sealed: the bytes there do
+    /// not verify as Alice's signature over `TH`, so the server or an
+    /// observer learns nothing transferable. Bob opens and verifies it.
+    #[test]
+    fn initiator_signature_is_sealed_on_the_wire() {
+        let mut rng = rand_core::UnwrapErr(getrandom::SysRng);
+        let alice = IdentityKeyPair::generate(&mut rng);
+        let bob = IdentityKeyPair::generate(&mut rng);
+        let (mut upload, mut prekeys) = PreKeySecrets::generate(&bob, PreKeyOptions::default(), &mut rng);
+        let bundle = upload.next_bundle();
+        let options = HandshakeOptions { sign_initiator: true, ..HandshakeOptions::default() };
+        let (out_a, message) = initiate_with(&alice, &bundle, options, &mut rng).expect("initiate");
+        let sealed = message.initiator_signature.clone().expect("signed");
+        assert_eq!(sealed.len(), SEALED_INITIATOR_SIGNATURE_LEN);
+
+        // What an observer can compute: TH is over public values only.
+        let th = Transcript {
+            flags: message.flags(),
+            alice: alice.public(),
+            bob: &bundle.identity,
+            ephemeral: &message.ephemeral,
+            signed_prekey: &bundle.signed_prekey.public,
+            one_time_prekey: bundle.one_time_prekey.as_ref().map(|k| &k.public),
+            kem_prekey: &bundle.kem_prekey.public,
+            kem_ciphertext: &message.kem_ciphertext,
+        }
+        .hash();
+        let as_sig = alice.public().signature_from_slice(&sealed[..composite::SIGNATURE_LEN]).expect("len");
+        assert!(alice.public().verify(Purpose::Initiator, &th, &as_sig).is_err());
+        // The Ed25519 half alone does not verify either.
+        let ed = crate::primitives::sign::Signature::from_slice(
+            &sealed[crate::primitives::mldsa::SIGNATURE_LEN..composite::SIGNATURE_LEN],
+        )
+        .expect("64");
+        let m = composite::message_representative(
+            Purpose::Initiator.context(),
+            &[&alice.public().to_bytes(), &th[..]].concat(),
+        )
+        .expect("ctx");
+        assert!(alice.public().ed25519().verify(&m, &ed).is_err());
+        // Control: the same check accepts the Ed25519 half of a real
+        // initiator signature over this TH.
+        let real = alice.sign_for(Purpose::Initiator, &th, &mut rng).expect("sign").to_bytes();
+        let real_ed = crate::primitives::sign::Signature::from_slice(&real[crate::primitives::mldsa::SIGNATURE_LEN..])
+            .expect("64");
+        assert!(alice.public().ed25519().verify(&m, &real_ed).is_ok());
+
+        let (out_b, ()) = accept_with(&bob, &mut prekeys, &message, |_| Ok(())).expect("accept");
+        assert!(out_b.initiator_signed);
+        assert_eq!(out_a.shared_secret.as_bytes(), out_b.shared_secret.as_bytes());
     }
 }

@@ -21,18 +21,22 @@ All notable changes are listed here. The format follows
   KEM ciphertext; the AD is `Enc(IK_A) || Enc(IK_B)`.
 - **Optional initiator signature** (`SessionOptions::sign_initiator`, off by
   default): post-quantum authentication of Alice to Bob, at the cost of
-  her deniability. `require_initiator_signature` on the responder side.
+  her deniability toward Bob. The signature is sealed under a key derived
+  from the handshake secrets, so the server and network observers cannot
+  read it. `require_initiator_signature` on the responder side.
 - **Wire format v2** (version byte 2): typed identities, composite
   signatures, kind `0x05` identity upgrade. Between two classic identities
   nothing changes byte for byte; every v1 regression vector still passes.
 - **Migration:** `IdentityKeyPair::upgrade` keeps the Ed25519 key, adds an
   ML-DSA key and returns a cross-signed `IdentityUpgrade`;
   `PreKeySecrets::resign` re-signs the prekeys; `to_classic` accepts
-  in-flight v1 messages during a grace period.
+  in-flight messages built for the old key during a grace period (retry on
+  `Malformed` or `Decrypt`).
 - **Downgrade protection:** `keys::check_identity` and
   `SessionOptions::pinned_peer` refuse a classic identity from a contact
-  pinned as hybrid (`Error::Downgrade`) and an unexplained key change
-  (`Error::IdentityChanged`).
+  pinned as hybrid (`Error::Downgrade`), the old classic key of a contact
+  whose valid upgrade is already known (`Error::Downgrade`), and an
+  unexplained key change (`Error::IdentityChanged`).
 - **Safety numbers** for hybrid keys cover both halves (version `0x0002`).
 - Vectors: RFC 10073 composite, NIST ACVP ML-DSA-65 keyGen / sigVer,
   Wycheproof `mldsa_65_verify` / `mldsa_65_sign_seed`. New
@@ -40,8 +44,11 @@ All notable changes are listed here. The format follows
 
 ### Changed (breaking)
 - `IdentityKey` is no longer `Copy`; `to_bytes()` returns `Enc(IK)` (33 or
-  1985 bytes) and `from_bytes` parses it. Use `from_classic_bytes` /
-  `ed25519_bytes` for the 32-byte v1 key.
+  1985 bytes) instead of the 32-byte Ed25519 key. **Apps that stored
+  `to_bytes()` as a contact pin** keep working: `from_bytes` still accepts
+  those 32 bytes as a classic key, but new pins and comparisons should use
+  the new encoding (compare `IdentityKey`s, or re-save the pin). Use
+  `from_classic_bytes` / `ed25519_bytes` for the bare v1 key.
 - `IdentityKeyPair::from_secret_bytes` takes a slice (32 or 64 bytes) and
   returns `Result`; `to_secret_bytes` returns a `Vec`.
 - Prekey signatures are `keys::IdentitySignature`; `IdentityKey::verify`

@@ -321,11 +321,20 @@ impl IdentityKey {
     /// Parse `Enc(IK)`: `0x01 || pk_ed` (33 bytes) or
     /// `0x02 || pk_ml || pk_ed` (1985 bytes).
     ///
+    /// A bare 32-byte Ed25519 key, which is what `to_bytes()` returned
+    /// before v2 and what apps may have stored as a pin, is also accepted as
+    /// a classic identity (the same as [`Self::from_classic_bytes`]). The
+    /// three lengths cannot be confused. `to_bytes()` of the result is the
+    /// 33-byte `Enc(IK)`.
+    ///
     /// # Errors
     ///
     /// [`Error::Malformed`] for an unknown type byte or a wrong length,
     /// [`Error::InvalidKey`] for an invalid or weak Ed25519 key.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        if let Ok(legacy) = <&[u8; 32]>::try_from(bytes) {
+            return Self::from_classic_bytes(legacy);
+        }
         match (bytes.first(), bytes.len()) {
             (Some(&CLASSIC_TYPE), CLASSIC_ENCODED_LEN) => {
                 let ed: &[u8; 32] = bytes[1..].try_into().map_err(|_| Error::Malformed)?;
@@ -487,9 +496,15 @@ pub enum IdentityCheck {
 ///
 /// # Errors
 ///
-/// [`Error::Downgrade`] if `pinned` is hybrid and `presented` is classic;
+/// [`Error::Downgrade`] if `pinned` is hybrid and `presented` is classic,
+/// or if `upgrade` is a valid upgrade of the classic `pinned` key and the
+/// contact still presents that classic key (someone, for example the
+/// server, keeps serving the old identity after the contact moved on);
 /// [`Error::IdentityChanged`] if the key differs and is not a valid
 /// upgrade (warn the user, as for any changed safety number).
+///
+/// Once an app has seen a valid upgrade it should pin the new key; passing
+/// the upgrade here keeps the result safe if it has not yet.
 pub fn check_identity(
     pinned: &IdentityKey,
     presented: &IdentityKey,
@@ -498,11 +513,16 @@ pub fn check_identity(
     if pinned.is_hybrid() && !presented.is_hybrid() {
         return Err(Error::Downgrade);
     }
+    let valid_upgrade = upgrade.filter(|u| u.verify_from(pinned).is_ok());
     if composite::ct_eq(&pinned.to_bytes(), &presented.to_bytes()) {
-        return Ok(IdentityCheck::Same);
+        // `pinned` is classic here whenever `valid_upgrade` is set.
+        return match valid_upgrade {
+            Some(_) => Err(Error::Downgrade),
+            None => Ok(IdentityCheck::Same),
+        };
     }
-    match upgrade {
-        Some(u) if u.identity == *presented && u.verify_from(pinned).is_ok() => Ok(IdentityCheck::Upgraded),
+    match valid_upgrade {
+        Some(u) if u.identity == *presented => Ok(IdentityCheck::Upgraded),
         _ => Err(Error::IdentityChanged),
     }
 }
