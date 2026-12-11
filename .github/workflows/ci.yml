@@ -59,6 +59,8 @@ jobs:
       # Compile only: timings on shared CI runners are too noisy to gate on.
       - run: cargo bench --all-features --no-run
       - run: cd ct-checks && cargo build --release
+        # an env RUSTFLAGS overrides ct-checks/.cargo/config.toml, so repeat its cfg here
+        env: { RUSTFLAGS: "-D warnings --cfg pqratchet_ct" }
 
   leak-checks:
     runs-on: ubuntu-latest

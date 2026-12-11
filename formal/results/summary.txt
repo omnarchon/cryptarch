@@ -1,0 +1,235 @@
+== pqxdh-fixed-SC_NONE (exit 0)
+RESULT not attacker(sA_opk[]) is true.
+RESULT not attacker(sA_hopk[]) is true.
+RESULT not attacker(sA_noopk[]) is true.
+RESULT not attacker(sB_opk[]) is true.
+RESULT not attacker(sB_noopk[]) is true.
+RESULT event(BobAccept(k,o,pub(ikA[]),b,e,s)) ==> event(AliceInit(k,o,pub(ikA[]),b,e,s)) is true.
+RESULT inj-event(BobAccept(k,withopk,pub(ikA[]),b,e,s)) ==> inj-event(AliceInit(k,withopk,pub(ikA[]),b,e,s)) is true.
+RESULT inj-event(BobAccept(k,noopk,pub(ikA[]),b,e,s)) ==> inj-event(AliceInit(k,noopk,pub(ikA[]),b,e,s)) is false.
+RESULT (but event(BobAccept(k,noopk,pub(ikA[]),b,e,s)) ==> event(AliceInit(k,noopk,pub(ikA[]),b,e,s)) is true.)
+RESULT event(AliceConfirm(k,o,a,pub(ikB[]),e,s)) ==> event(BobAccept(k,o,a,pub(ikB[]),e,s)) is true.
+RESULT event(BobHid(h1,pub(ikA[]),e,ct_3)) && event(BobHid(h2,pub(ikA[]),e,ct_3)) ==> h1 = h2 is true.
+== pqxdh-fixed-SC_FS (exit 0)
+RESULT not attacker_p1(sA_opk[]) is true.
+RESULT not attacker_p1(sA_hopk[]) is true.
+RESULT not attacker_p1(sA_noopk[]) is true.
+RESULT not attacker_p1(sB_opk[]) is true.
+RESULT not attacker_p1(sB_noopk[]) is true.
+RESULT event(BobAccept(k,o,pub(ikA[]),b,e,s)) ==> event(AliceInit(k,o,pub(ikA[]),b,e,s)) is true.
+RESULT inj-event(BobAccept(k,withopk,pub(ikA[]),b,e,s)) ==> inj-event(AliceInit(k,withopk,pub(ikA[]),b,e,s)) is true.
+RESULT inj-event(BobAccept(k,noopk,pub(ikA[]),b,e,s)) ==> inj-event(AliceInit(k,noopk,pub(ikA[]),b,e,s)) is false.
+RESULT (but event(BobAccept(k,noopk,pub(ikA[]),b,e,s)) ==> event(AliceInit(k,noopk,pub(ikA[]),b,e,s)) is true.)
+RESULT event(AliceConfirm(k,o,a,pub(ikB[]),e,s)) ==> event(BobAccept(k,o,a,pub(ikB[]),e,s)) is true.
+RESULT event(BobHid(h1,pub(ikA[]),e,ct_3)) && event(BobHid(h2,pub(ikA[]),e,ct_3)) ==> h1 = h2 is true.
+== pqxdh-fixed-SC_FSALL (exit 0)
+RESULT not attacker_p1(sA_opk[]) is false.
+RESULT not attacker_p1(sA_hopk[]) is true.
+RESULT not attacker_p1(sA_noopk[]) is false.
+RESULT not attacker_p1(sB_opk[]) is true.
+RESULT not attacker_p1(sB_noopk[]) is true.
+RESULT event(BobAccept(k,o,pub(ikA[]),b,e,s)) ==> event(AliceInit(k,o,pub(ikA[]),b,e,s)) is true.
+RESULT inj-event(BobAccept(k,withopk,pub(ikA[]),b,e,s)) ==> inj-event(AliceInit(k,withopk,pub(ikA[]),b,e,s)) is true.
+RESULT inj-event(BobAccept(k,noopk,pub(ikA[]),b,e,s)) ==> inj-event(AliceInit(k,noopk,pub(ikA[]),b,e,s)) is false.
+RESULT (but event(BobAccept(k,noopk,pub(ikA[]),b,e,s)) ==> event(AliceInit(k,noopk,pub(ikA[]),b,e,s)) is true.)
+RESULT event(AliceConfirm(k,o,a,pub(ikB[]),e,s)) ==> event(BobAccept(k,o,a,pub(ikB[]),e,s)) is true.
+RESULT event(BobHid(h1,pub(ikA[]),e,ct_3)) && event(BobHid(h2,pub(ikA[]),e,ct_3)) ==> h1 = h2 is true.
+== pqxdh-fixed-SC_HNDL (exit 0)
+RESULT not attacker_p1(sA_opk[]) is true.
+RESULT not attacker_p1(sA_hopk[]) is true.
+RESULT not attacker_p1(sA_noopk[]) is true.
+RESULT not attacker_p1(sB_opk[]) is true.
+RESULT not attacker_p1(sB_noopk[]) is true.
+RESULT event(BobAccept(k,o,pub(ikA[]),b,e,s)) ==> event(AliceInit(k,o,pub(ikA[]),b,e,s)) is true.
+RESULT inj-event(BobAccept(k,withopk,pub(ikA[]),b,e,s)) ==> inj-event(AliceInit(k,withopk,pub(ikA[]),b,e,s)) is true.
+RESULT inj-event(BobAccept(k,noopk,pub(ikA[]),b,e,s)) ==> inj-event(AliceInit(k,noopk,pub(ikA[]),b,e,s)) is false.
+RESULT (but event(BobAccept(k,noopk,pub(ikA[]),b,e,s)) ==> event(AliceInit(k,noopk,pub(ikA[]),b,e,s)) is true.)
+RESULT event(AliceConfirm(k,o,a,pub(ikB[]),e,s)) ==> event(BobAccept(k,o,a,pub(ikB[]),e,s)) is true.
+RESULT event(BobHid(h1,pub(ikA[]),e,ct_3)) && event(BobHid(h2,pub(ikA[]),e,ct_3)) ==> h1 = h2 is true.
+== pqxdh-fixed-SC_KEMBROKEN (exit 0)
+RESULT not attacker(sA_opk[]) is true.
+RESULT not attacker(sA_hopk[]) is true.
+RESULT not attacker(sA_noopk[]) is true.
+RESULT not attacker(sB_opk[]) is true.
+RESULT not attacker(sB_noopk[]) is true.
+RESULT event(BobAccept(k,o,pub(ikA[]),b,e,s)) ==> event(AliceInit(k,o,pub(ikA[]),b,e,s)) is true.
+RESULT inj-event(BobAccept(k,withopk,pub(ikA[]),b,e,s)) ==> inj-event(AliceInit(k,withopk,pub(ikA[]),b,e,s)) is true.
+RESULT inj-event(BobAccept(k,noopk,pub(ikA[]),b,e,s)) ==> inj-event(AliceInit(k,noopk,pub(ikA[]),b,e,s)) is false.
+RESULT (but event(BobAccept(k,noopk,pub(ikA[]),b,e,s)) ==> event(AliceInit(k,noopk,pub(ikA[]),b,e,s)) is true.)
+RESULT event(AliceConfirm(k,o,a,pub(ikB[]),e,s)) ==> event(BobAccept(k,o,a,pub(ikB[]),e,s)) is true.
+RESULT event(BobHid(h1,pub(ikA[]),e,ct_3)) && event(BobHid(h2,pub(ikA[]),e,ct_3)) ==> h1 = h2 is true.
+== pqxdh-fixed-SC_QACTIVE (exit 0)
+RESULT not attacker(sA_opk[]) is false.
+RESULT not attacker(sA_hopk[]) is true.
+RESULT not attacker(sA_noopk[]) is false.
+RESULT not attacker(sB_opk[]) is false.
+RESULT not attacker(sB_noopk[]) is false.
+RESULT event(BobAccept(k,o,pub(ikA[]),b,e,s)) ==> event(AliceInit(k,o,pub(ikA[]),b,e,s)) is false.
+RESULT inj-event(BobAccept(k,withopk,pub(ikA[]),b,e,s)) ==> inj-event(AliceInit(k,withopk,pub(ikA[]),b,e,s)) is false.
+RESULT (even event(BobAccept(k,withopk,pub(ikA[]),b,e,s)) ==> event(AliceInit(k,withopk,pub(ikA[]),b,e,s)) is false.)
+RESULT inj-event(BobAccept(k,noopk,pub(ikA[]),b,e,s)) ==> inj-event(AliceInit(k,noopk,pub(ikA[]),b,e,s)) is false.
+RESULT (even event(BobAccept(k,noopk,pub(ikA[]),b,e,s)) ==> event(AliceInit(k,noopk,pub(ikA[]),b,e,s)) is false.)
+RESULT event(AliceConfirm(k,o,a,pub(ikB[]),e,s)) ==> event(BobAccept(k,o,a,pub(ikB[]),e,s)) is false.
+RESULT event(BobHid(h1,pub(ikA[]),e,ct_3)) && event(BobHid(h2,pub(ikA[]),e,ct_3)) ==> h1 = h2 is false.
+== pqxdh-m5-SC_NONE (exit 0)
+RESULT not attacker(sA_opk[]) is true.
+RESULT not attacker(sA_hopk[]) is true.
+RESULT not attacker(sA_noopk[]) is true.
+RESULT not attacker(sB_opk[]) is true.
+RESULT not attacker(sB_noopk[]) is true.
+RESULT event(BobAccept(k,o,pub(ikA[]),b,e,s)) ==> event(AliceInit(k,o,pub(ikA[]),b,e,s)) is true.
+RESULT inj-event(BobAccept(k,withopk,pub(ikA[]),b,e,s)) ==> inj-event(AliceInit(k,withopk,pub(ikA[]),b,e,s)) is true.
+RESULT inj-event(BobAccept(k,noopk,pub(ikA[]),b,e,s)) ==> inj-event(AliceInit(k,noopk,pub(ikA[]),b,e,s)) is false.
+RESULT (but event(BobAccept(k,noopk,pub(ikA[]),b,e,s)) ==> event(AliceInit(k,noopk,pub(ikA[]),b,e,s)) is true.)
+RESULT event(AliceConfirm(k,o,a,pub(ikB[]),e,s)) ==> event(BobAccept(k,o,a,pub(ikB[]),e,s)) is true.
+RESULT event(BobHid(h1,pub(ikA[]),e,ct_3)) && event(BobHid(h2,pub(ikA[]),e,ct_3)) ==> h1 = h2 is false.
+== ratchet-dr-cut0 (exit 0)
+RESULT not attacker(m1a[]) is true.
+RESULT not attacker(m1b[]) is true.
+RESULT not attacker(m2[]) is true.
+RESULT not attacker(m3[]) is true.
+RESULT not attacker(m4[]) is true.
+RESULT not attacker(m5[]) is true.
+RESULT not attacker(m6[]) is true.
+RESULT not attacker(m7[]) is true.
+== ratchet-dr-cut0-hndl (exit 0)
+RESULT not attacker_p1(m1a[]) is true.
+RESULT not attacker_p1(m1b[]) is true.
+RESULT not attacker_p1(m2[]) is true.
+RESULT not attacker_p1(m3[]) is true.
+RESULT not attacker_p1(m4[]) is true.
+RESULT not attacker_p1(m5[]) is true.
+RESULT not attacker_p1(m6[]) is true.
+RESULT not attacker_p1(m7[]) is true.
+== ratchet-dr-cut1 (exit 0)
+RESULT not attacker_p1(m1a[]) is true.
+RESULT not attacker_p1(m1b[]) is true.
+RESULT not attacker_p1(m2[]) is false.
+RESULT not attacker_p1(m3[]) is true.
+RESULT not attacker_p1(m4[]) is true.
+RESULT not attacker_p1(m5[]) is true.
+RESULT not attacker_p1(m6[]) is true.
+RESULT not attacker_p1(m7[]) is true.
+== ratchet-dr-cut1-hndl (exit 0)
+RESULT not attacker_p2(m1a[]) is true.
+RESULT not attacker_p2(m1b[]) is true.
+RESULT not attacker_p2(m2[]) is false.
+RESULT not attacker_p2(m3[]) is false.
+RESULT not attacker_p2(m4[]) is false.
+RESULT not attacker_p2(m5[]) is false.
+RESULT not attacker_p2(m6[]) is false.
+RESULT not attacker_p2(m7[]) is false.
+== ratchet-dr-cut3 (exit 0)
+RESULT not attacker_p1(m1a[]) is true.
+RESULT not attacker_p1(m1b[]) is true.
+RESULT not attacker_p1(m2[]) is true.
+RESULT not attacker_p1(m3[]) is true.
+RESULT not attacker_p1(m4[]) is false.
+RESULT not attacker_p1(m5[]) is true.
+RESULT not attacker_p1(m6[]) is true.
+RESULT not attacker_p1(m7[]) is true.
+== ratchet-dr-cut3-hndl (exit 0)
+RESULT not attacker_p2(m1a[]) is true.
+RESULT not attacker_p2(m1b[]) is true.
+RESULT not attacker_p2(m2[]) is true.
+RESULT not attacker_p2(m3[]) is true.
+RESULT not attacker_p2(m4[]) is false.
+RESULT not attacker_p2(m5[]) is false.
+RESULT not attacker_p2(m6[]) is false.
+RESULT not attacker_p2(m7[]) is false.
+== ratchet-dr-cut5 (exit 0)
+RESULT not attacker_p1(m1a[]) is true.
+RESULT not attacker_p1(m1b[]) is true.
+RESULT not attacker_p1(m2[]) is true.
+RESULT not attacker_p1(m3[]) is true.
+RESULT not attacker_p1(m4[]) is true.
+RESULT not attacker_p1(m5[]) is true.
+RESULT not attacker_p1(m6[]) is false.
+RESULT not attacker_p1(m7[]) is true.
+== ratchet-dr-cut5-hndl (exit 0)
+RESULT not attacker_p2(m1a[]) is true.
+RESULT not attacker_p2(m1b[]) is true.
+RESULT not attacker_p2(m2[]) is true.
+RESULT not attacker_p2(m3[]) is true.
+RESULT not attacker_p2(m4[]) is true.
+RESULT not attacker_p2(m5[]) is true.
+RESULT not attacker_p2(m6[]) is false.
+RESULT not attacker_p2(m7[]) is false.
+== ratchet-tr-cut0 (exit 0)
+RESULT not attacker(m1a[]) is true.
+RESULT not attacker(m1b[]) is true.
+RESULT not attacker(m2[]) is true.
+RESULT not attacker(m3[]) is true.
+RESULT not attacker(m4[]) is true.
+RESULT not attacker(m5[]) is true.
+RESULT not attacker(m6[]) is true.
+RESULT not attacker(m7[]) is true.
+== ratchet-tr-cut0-hndl (exit 0)
+RESULT not attacker_p1(m1a[]) is true.
+RESULT not attacker_p1(m1b[]) is true.
+RESULT not attacker_p1(m2[]) is true.
+RESULT not attacker_p1(m3[]) is true.
+RESULT not attacker_p1(m4[]) is true.
+RESULT not attacker_p1(m5[]) is true.
+RESULT not attacker_p1(m6[]) is true.
+RESULT not attacker_p1(m7[]) is true.
+== ratchet-tr-cut1 (exit 0)
+RESULT not attacker_p1(m1a[]) is true.
+RESULT not attacker_p1(m1b[]) is true.
+RESULT not attacker_p1(m2[]) is false.
+RESULT not attacker_p1(m3[]) is true.
+RESULT not attacker_p1(m4[]) is true.
+RESULT not attacker_p1(m5[]) is true.
+RESULT not attacker_p1(m6[]) is true.
+RESULT not attacker_p1(m7[]) is true.
+== ratchet-tr-cut1-hndl (exit 0)
+RESULT not attacker_p2(m1a[]) is true.
+RESULT not attacker_p2(m1b[]) is true.
+RESULT not attacker_p2(m2[]) is false.
+RESULT not attacker_p2(m3[]) is false.
+RESULT not attacker_p2(m4[]) is false.
+RESULT not attacker_p2(m5[]) is false.
+RESULT not attacker_p2(m6[]) is true.
+RESULT not attacker_p2(m7[]) is true.
+== ratchet-tr-cut3 (exit 0)
+RESULT not attacker_p1(m1a[]) is true.
+RESULT not attacker_p1(m1b[]) is true.
+RESULT not attacker_p1(m2[]) is true.
+RESULT not attacker_p1(m3[]) is true.
+RESULT not attacker_p1(m4[]) is false.
+RESULT not attacker_p1(m5[]) is true.
+RESULT not attacker_p1(m6[]) is true.
+RESULT not attacker_p1(m7[]) is true.
+== ratchet-tr-cut3-hndl (exit 0)
+RESULT not attacker_p2(m1a[]) is true.
+RESULT not attacker_p2(m1b[]) is true.
+RESULT not attacker_p2(m2[]) is true.
+RESULT not attacker_p2(m3[]) is true.
+RESULT not attacker_p2(m4[]) is false.
+RESULT not attacker_p2(m5[]) is false.
+RESULT not attacker_p2(m6[]) is true.
+RESULT not attacker_p2(m7[]) is true.
+== ratchet-tr-cut5 (exit 0)
+RESULT not attacker_p1(m1a[]) is true.
+RESULT not attacker_p1(m1b[]) is true.
+RESULT not attacker_p1(m2[]) is true.
+RESULT not attacker_p1(m3[]) is true.
+RESULT not attacker_p1(m4[]) is true.
+RESULT not attacker_p1(m5[]) is true.
+RESULT not attacker_p1(m6[]) is false.
+RESULT not attacker_p1(m7[]) is true.
+== ratchet-tr-cut5-hndl (exit 0)
+RESULT not attacker_p2(m1a[]) is true.
+RESULT not attacker_p2(m1b[]) is true.
+RESULT not attacker_p2(m2[]) is true.
+RESULT not attacker_p2(m3[]) is true.
+RESULT not attacker_p2(m4[]) is true.
+RESULT not attacker_p2(m5[]) is true.
+RESULT not attacker_p2(m6[]) is false.
+RESULT not attacker_p2(m7[]) is false.
+== ratchet-auth (exit 0)
+RESULT inj-event(Recv(n,m)) ==> inj-event(Sent(n,m)) cannot be proved.
+RESULT (but event(Recv(n,m)) ==> event(Sent(n,m)) is true.)
+== ratchet-auth-pq (exit 0)
+RESULT inj-event(Recv(n,m)) ==> inj-event(Sent(n,m)) cannot be proved.
+RESULT (but event(Recv(n,m)) ==> event(Sent(n,m)) is true.)

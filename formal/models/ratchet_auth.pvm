@@ -1,0 +1,87 @@
+(* pqratchet ratchet messages under an ACTIVE network attacker (no compromise):
+   every accepted message was sent by the peer with that number and content (no forgery, no
+   reflection, no reordering into another slot), for the first three steps of a session (S1 Alice->Bob two messages, S2 Bob->Alice,
+   S3 Alice->Bob). The SCKA (ML-KEM) exchange is left out here, so S3 keeps using the
+   epoch-0 PQ chain; secrecy with the SCKA is in gen_ratchet.py. Preprocess with cpp -P; -DPQ for the Triple Ratchet message key.
+   SK is the handshake output (assumed secret, proven in pqxdh.pvm). Bob reads S1's two
+   messages in either order, which exercises the skipped-key path. *)
+free c: channel.
+type exponent.
+type G.
+fun pub(exponent): G.
+fun dhs(exponent, exponent): G.
+reduc forall a: exponent, b: exponent; dhA(a, pub(b)) = dhs(a, b).
+reduc forall a: exponent, b: exponent; dhB(b, pub(a)) = dhs(a, b).
+reduc forall a: exponent, b: exponent; swap(dhs(a, b)) = dhs(b, a).
+fun G2b(G): bitstring [typeConverter].
+
+fun rkInit(bitstring): bitstring.
+fun rkN(bitstring, G): bitstring.
+fun ckN(bitstring, G): bitstring.
+fun mkOf(bitstring): bitstring.
+fun nextCk(bitstring): bitstring.
+fun prkInit(bitstring): bitstring.
+fun pqA(bitstring): bitstring.
+fun pqB(bitstring): bitstring.
+fun pqmk(bitstring): bitstring.
+fun pqnext(bitstring): bitstring.
+fun hyb(bitstring, bitstring): bitstring.
+fun aenc(bitstring, bitstring, bitstring): bitstring.
+reduc forall kk: bitstring, ad: bitstring, m: bitstring; adec(kk, ad, aenc(kk, ad, m)) = m.
+#ifdef PQ
+letfun K(ec: bitstring, p: bitstring) = hyb(mkOf(ec), pqmk(p)).
+#else
+letfun K(ec: bitstring, p: bitstring) = mkOf(ec).
+#endif
+
+const one, two, three: bitstring [data].
+const AD: bitstring [data].          (* IK_A || IK_B || label *)
+free SK: bitstring [private].
+not attacker(SK).
+
+event Sent(bitstring, bitstring).    (* message number, payload *)
+event Recv(bitstring, bitstring).
+query n: bitstring, m: bitstring; inj-event(Recv(n, m)) ==> inj-event(Sent(n, m)).
+
+let Alice(b0pub: G) =
+  new a1: exponent; new a3: exponent; new p1: bitstring; new p2: bitstring; new p3: bitstring;
+  let rk0 = rkInit(SK) in let prk0 = prkInit(SK) in
+  let rk1 = rkN(rk0, dhA(a1, b0pub)) in let cks1 = ckN(rk0, dhA(a1, b0pub)) in
+  event Sent(one, p1);
+  out(c, (pub(a1), one, aenc(K(cks1, pqA(prk0)), (AD, pub(a1), one), p1)));
+  event Sent(two, p2);
+  out(c, (pub(a1), two, aenc(K(nextCk(cks1), pqnext(pqA(prk0))), (AD, pub(a1), two), p2)));
+  in(c, (b2pub: G, =one, x2: bitstring));
+  let rk2 = rkN(rk1, dhA(a1, b2pub)) in let ckr2 = ckN(rk1, dhA(a1, b2pub)) in
+  let y2 = adec(K(ckr2, pqB(prk0)), (AD, b2pub, one), x2) in
+  event Recv(three, y2);
+  let rk3 = rkN(rk2, dhA(a3, b2pub)) in let cks3 = ckN(rk2, dhA(a3, b2pub)) in
+  event Sent(three, p3);    (* numbering by direction: Bob's reply is checked as 'three' on Alice's side *)
+  out(c, (pub(a3), one, aenc(K(cks3, pqnext(pqnext(pqA(prk0)))), (AD, pub(a3), one), p3))).
+
+let Bob(b0: exponent) =
+  new b2: exponent; new q2: bitstring;
+  let rk0 = rkInit(SK) in let prk0 = prkInit(SK) in
+  in(c, (a1pub: G, n1: bitstring, x1: bitstring));
+  let rk1 = rkN(rk0, dhB(b0, a1pub)) in let ckr1 = ckN(rk0, dhB(b0, a1pub)) in
+  (* first message read may be #1 or #2 (then #1 comes from the skipped key) *)
+  let k1 = (if n1 = one then K(ckr1, pqA(prk0)) else K(nextCk(ckr1), pqnext(pqA(prk0)))) in
+  let y1 = adec(k1, (AD, a1pub, n1), x1) in
+  event Recv(n1, y1);
+  in(c, (=a1pub, n2: bitstring, x1b: bitstring));
+  if n2 <> n1 then
+  let k2 = (if n2 = one then K(ckr1, pqA(prk0)) else K(nextCk(ckr1), pqnext(pqA(prk0)))) in
+  let y2 = adec(k2, (AD, a1pub, n2), x1b) in
+  event Recv(n2, y2);
+  let rk2 = rkN(rk1, dhB(b2, a1pub)) in let cks2 = ckN(rk1, dhB(b2, a1pub)) in
+  event Sent(three, q2);
+  out(c, (pub(b2), one, aenc(K(cks2, pqB(prk0)), (AD, pub(b2), one), q2)));
+  in(c, (a3pub: G, =one, x3: bitstring));
+  let rk3 = rkN(rk2, dhB(b2, a3pub)) in let ckr3 = ckN(rk2, dhB(b2, a3pub)) in
+  let y3 = adec(K(ckr3, pqnext(pqnext(pqA(prk0)))), (AD, a3pub, one), x3) in
+  event Recv(three, y3).
+
+process
+  new b0: exponent;
+  out(c, pub(b0));
+  (Alice(pub(b0)) | Bob(b0))
