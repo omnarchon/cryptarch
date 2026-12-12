@@ -100,13 +100,18 @@ jobs:
           cd fuzz
           mkdir -p corpus/pq_session_decrypt
           for t in wire_decode session_decrypt session_accept storage_import pq_session_decrypt; do
-            cargo +nightly fuzz run "$t" "corpus/$t" -- -max_total_time=120 -max_len=8192
+            cargo +nightly fuzz run "$t" "corpus/$t" -- -max_total_time=120 -max_len=16384
           done
 
   supply-chain:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # Default dependency set: every optional feature except the libcrux
+      # ML-DSA backend, which needs its own exceptions (SPEC §26.1).
       - uses: EmbarkStudios/cargo-deny-action@v2
+        with: { arguments: "--features aes-gcm,experimental-spqr" }
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with: { arguments: "--all-features --config deny-libcrux.toml" }
       - uses: rustsec/audit-check@v2
         with: { token: "${{ secrets.GITHUB_TOKEN }}" }

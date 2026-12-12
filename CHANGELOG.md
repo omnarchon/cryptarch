@@ -6,6 +6,56 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added: hybrid post-quantum identities (v2 roadmap, Phase 1; SPEC §26)
+- **Hybrid identities.** `IdentityKeyPair::generate` now makes an Ed25519 +
+  ML-DSA-65 identity. Prekey signatures are RFC 10073 composite signatures
+  (`id-MLDSA65-Ed25519-SHA512`), valid only if both halves verify, with
+  pqratchet's own context strings and the signer's full key in the signed
+  message (so halves cannot be recombined across identities).
+  ML-DSA-65 comes from RustCrypto `ml-dsa`, behind `primitives::mldsa`.
+  The optional `libcrux-ml-dsa` feature swaps in Cryspen's partly formally
+  verified implementation instead (same keys and signatures; Apache-2.0
+  only; check it with `deny-libcrux.toml`); tests cross-check the two.
+- **Handshake v2.** When either identity is hybrid, the HKDF info carries a
+  transcript hash over both full identity keys, every public key and the
+  KEM ciphertext; the AD is `Enc(IK_A) || Enc(IK_B)`.
+- **Optional initiator signature** (`SessionOptions::sign_initiator`, off by
+  default): post-quantum authentication of Alice to Bob, at the cost of
+  her deniability toward Bob. The signature is sealed under a key derived
+  from the handshake secrets, so the server and network observers cannot
+  read it. `require_initiator_signature` on the responder side.
+- **Wire format v2** (version byte 2): typed identities, composite
+  signatures, kind `0x05` identity upgrade. Between two classic identities
+  nothing changes byte for byte; every v1 regression vector still passes.
+- **Migration:** `IdentityKeyPair::upgrade` keeps the Ed25519 key, adds an
+  ML-DSA key and returns a cross-signed `IdentityUpgrade`;
+  `PreKeySecrets::resign` re-signs the prekeys; `to_classic` accepts
+  in-flight messages built for the old key during a grace period (retry on
+  `Malformed` or `Decrypt`).
+- **Downgrade protection:** `keys::check_identity` and
+  `SessionOptions::pinned_peer` refuse a classic identity from a contact
+  pinned as hybrid (`Error::Downgrade`), the old classic key of a contact
+  whose valid upgrade is already known (`Error::Downgrade`), and an
+  unexplained key change (`Error::IdentityChanged`).
+- **Safety numbers** for hybrid keys cover both halves (version `0x0002`).
+- Vectors: RFC 10073 composite, NIST ACVP ML-DSA-65 keyGen / sigVer,
+  Wycheproof `mldsa_65_verify` / `mldsa_65_sign_seed`. New
+  `tests/hybrid_identity.rs`; `leak-checks` covers hybrid keys.
+
+### Changed (breaking)
+- `IdentityKey` is no longer `Copy`; `to_bytes()` returns `Enc(IK)` (33 or
+  1985 bytes) instead of the 32-byte Ed25519 key. **Apps that stored
+  `to_bytes()` as a contact pin** keep working: `from_bytes` still accepts
+  those 32 bytes as a classic key, but new pins and comparisons should use
+  the new encoding (compare `IdentityKey`s, or re-save the pin). Use
+  `from_classic_bytes` / `ed25519_bytes` for the bare v1 key.
+- `IdentityKeyPair::from_secret_bytes` takes a slice (32 or 64 bytes) and
+  returns `Result`; `to_secret_bytes` returns a `Vec`.
+- Prekey signatures are `keys::IdentitySignature`; `IdentityKey::verify`
+  takes a `keys::Purpose`. `InitialMessage` has two new fields
+  (`triple_ratchet`, `initiator_signature`). `wire::VERSION` is now 2
+  (`wire::VERSION_1` is the old value).
+
 ### Security (adversarial review, December 2026)
 - **F1 (medium):** prekey messages had one malleable bit. X25519 ignores
   bit 255 of Alice's ephemeral key, so flipping it gave a second valid

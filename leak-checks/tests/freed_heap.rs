@@ -93,3 +93,37 @@ fn pq_export_leaves_nothing_in_freed_heap() {
         assert!(!graveyard_contains(k), "skipped key {n} in freed heap after export");
     }
 }
+
+/// Hybrid identities: dropping one, or using it to sign prekeys, must not
+/// leave the ML-DSA seed, the expanded ML-DSA key or the Ed25519 seed in
+/// freed heap memory.
+#[test]
+fn hybrid_identity_secrets_never_left_in_freed_heap() {
+    let mut r = rng();
+    CAPTURE.store(true, Ordering::SeqCst);
+    let id = IdentityKeyPair::generate(&mut r);
+    let secret = id.to_secret_bytes().to_vec();
+    let (_up, prekeys) = PreKeySecrets::generate(&id, PreKeyOptions::default(), &mut r);
+    let (upgraded, _) = {
+        #[allow(deprecated)]
+        let c = IdentityKeyPair::generate_classic(&mut r);
+        c.upgrade(&mut r).unwrap()
+    };
+    let up_secret = upgraded.to_secret_bytes().to_vec();
+    drop(prekeys);
+    drop(upgraded);
+    drop(id);
+    CAPTURE.store(false, Ordering::SeqCst);
+    assert!(graveyard_blocks() > 0, "the check must actually capture frees");
+    // The expanded ML-DSA-65 signing key, recomputed independently.
+    for s in [&secret, &up_secret] {
+        let ml_seed: [u8; 32] = s[..32].try_into().unwrap();
+        #[allow(deprecated)] // skEncode, only to learn the secret K
+        let expanded = ml_dsa::SigningKey::<ml_dsa::MlDsa65>::from_seed(&ml_seed.into()).expanded_key().to_expanded();
+        assert!(!graveyard_contains(&s[..32]), "ML-DSA seed found in freed heap");
+        assert!(!graveyard_contains(&s[32..]), "Ed25519 seed found in freed heap");
+        // K (bytes 32..64 of skEncode) is the secret signing seed of the
+        // expanded key; both backends keep it as one 32-byte run.
+        assert!(!graveyard_contains(&expanded[32..64]), "expanded ML-DSA key found in freed heap");
+    }
+}

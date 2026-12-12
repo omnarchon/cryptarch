@@ -2,9 +2,16 @@
 
 use chacha20::ChaCha20Rng;
 use pqratchet::handshake::{self, InitialMessage, PreKeyBundle, PreKeyOptions, PreKeySecrets, PreKeyUpload};
-use pqratchet::primitives::{dh, sign};
+use pqratchet::primitives::dh;
 use pqratchet::{Error, IdentityKeyPair};
 use rand_core::SeedableRng;
+
+/// A classic (v1, Ed25519-only) identity: the v1 wire layout and
+/// regression vectors must stay byte-for-byte unchanged (SPEC §26.3).
+#[allow(deprecated)]
+fn classic<R: rand_core::CryptoRng + ?Sized>(r: &mut R) -> IdentityKeyPair {
+    IdentityKeyPair::generate_classic(r)
+}
 
 fn rng() -> rand_core::UnwrapErr<getrandom::SysRng> {
     rand_core::UnwrapErr(getrandom::SysRng)
@@ -89,7 +96,7 @@ fn each_handshake_gives_a_different_secret() {
 #[test]
 fn identity_keys_round_trip_through_bytes() {
     let id = IdentityKeyPair::generate(&mut rng());
-    let restored = IdentityKeyPair::from_secret_bytes(&id.to_secret_bytes());
+    let restored = IdentityKeyPair::from_secret_bytes(&id.to_secret_bytes()).expect("secret");
     assert_eq!(restored.public(), id.public());
     let mut b = bob(PreKeyOptions::default());
     let bundle = b.upload.next_bundle();
@@ -108,7 +115,7 @@ fn tampered_signed_prekey_signature_is_rejected() {
     let mut bundle = bob(PreKeyOptions::default()).upload.next_bundle();
     let mut sig = bundle.signed_prekey.signature.to_bytes();
     sig[10] ^= 0x01;
-    bundle.signed_prekey.signature = sign::Signature::from_bytes(&sig);
+    bundle.signed_prekey.signature = bundle.identity.signature_from_slice(&sig).expect("length");
     assert_rejected(&bundle);
 }
 
@@ -133,14 +140,14 @@ fn tampered_kem_prekey_signature_is_rejected() {
     let mut bundle = bob(PreKeyOptions::default()).upload.next_bundle();
     let mut sig = bundle.kem_prekey.signature.to_bytes();
     sig[40] ^= 0x80;
-    bundle.kem_prekey.signature = sign::Signature::from_bytes(&sig);
+    bundle.kem_prekey.signature = bundle.identity.signature_from_slice(&sig).expect("length");
     assert_rejected(&bundle);
 }
 
 #[test]
 fn bundle_with_someone_elses_identity_is_rejected() {
     let mut bundle = bob(PreKeyOptions::default()).upload.next_bundle();
-    bundle.identity = *IdentityKeyPair::generate(&mut rng()).public();
+    bundle.identity = IdentityKeyPair::generate(&mut rng()).public().clone();
     assert_rejected(&bundle);
 }
 
@@ -148,7 +155,7 @@ fn bundle_with_someone_elses_identity_is_rejected() {
 fn signature_for_x25519_prekey_does_not_verify_kem_prekey() {
     // Signatures over different key types cannot be swapped (type-byte prefix).
     let mut bundle = bob(PreKeyOptions::default()).upload.next_bundle();
-    bundle.kem_prekey.signature = bundle.signed_prekey.signature;
+    bundle.kem_prekey.signature = bundle.signed_prekey.signature.clone();
     assert_rejected(&bundle);
 }
 
@@ -223,7 +230,7 @@ fn tampered_initial_message_gives_different_secret() {
     assert_ne!(out.shared_secret, a_out.shared_secret);
 
     let mut bad_id = msg.clone();
-    bad_id.identity = *IdentityKeyPair::generate(&mut rng()).public();
+    bad_id.identity = IdentityKeyPair::generate(&mut rng()).public().clone();
     let out = handshake::accept(&b.id, &mut b.secrets, &bad_id).expect("accept");
     assert_ne!(out.shared_secret, a_out.shared_secret);
     assert_ne!(out.associated_data, a_out.associated_data);
@@ -277,7 +284,7 @@ fn weak_identity_key_bytes_are_rejected() {
     // The identity (neutral) point encodes as 1 followed by zeros: small order.
     let mut bytes = [0u8; 32];
     bytes[0] = 1;
-    assert_eq!(pqratchet::IdentityKey::from_bytes(&bytes).err(), Some(Error::InvalidKey));
+    assert_eq!(pqratchet::IdentityKey::from_classic_bytes(&bytes).err(), Some(Error::InvalidKey));
 }
 
 #[test]
@@ -299,8 +306,8 @@ fn secrets_are_redacted_in_debug_output() {
 #[test]
 fn deterministic_regression_vector() {
     let mut r = ChaCha20Rng::from_seed([42u8; 32]);
-    let alice = IdentityKeyPair::generate(&mut r);
-    let bob_id = IdentityKeyPair::generate(&mut r);
+    let alice = classic(&mut r);
+    let bob_id = classic(&mut r);
     let (mut upload, mut secrets) =
         PreKeySecrets::generate(&bob_id, PreKeyOptions { one_time_prekeys: 1, kem_one_time_prekeys: 1 }, &mut r);
     let bundle = upload.next_bundle();

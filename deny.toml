@@ -2,8 +2,11 @@
 # Checked with cargo-deny 0.22. Run: `cargo deny check`.
 
 [graph]
-# Check optional dependencies too (aes-gcm, reed-solomon-simd).
-all-features = true
+# Check optional dependencies too (aes-gcm, reed-solomon-simd). The
+# `libcrux-ml-dsa` backend is left out here: it needs licence, duplicate and
+# advisory exceptions of its own, kept in deny-libcrux.toml
+# (`cargo deny --config deny-libcrux.toml check`).
+features = ["aes-gcm", "experimental-spqr"]
 
 [licenses]
 # Only permissive licenses compatible with "Apache-2.0 OR MIT". Anything

@@ -1,0 +1,49 @@
+# cargo-deny configuration for builds with the optional `libcrux-ml-dsa`
+# backend (SPEC §26.1). Same as deny.toml plus the exceptions libcrux needs.
+# Run: `cargo deny --config deny-libcrux.toml check`.
+
+[graph]
+# Every optional dependency, libcrux-ml-dsa included.
+all-features = true
+
+[licenses]
+# Only permissive licenses compatible with "Apache-2.0 OR MIT". Anything
+# else (for example AGPL-3.0, as used by libsignal) fails the check.
+allow = ["Apache-2.0", "MIT", "BSD-3-Clause", "Unicode-3.0"]
+confidence-threshold = 0.9
+# libcrux-secrets (via libcrux-ml-dsa) has a build dependency on
+# crabgrind -> bindgen -> clang-sys -> libloading (ISC) that is only enabled
+# under `cfg(valgrind_ct_test)`, Cryspen's own Valgrind timing tests. It is
+# never compiled into pqratchet. ISC is permissive. Review if that changes.
+exceptions = [{ crate = "libloading", allow = ["ISC"] }]
+
+[bans]
+multiple-versions = "warn"
+# Every dependency must name a version.
+wildcards = "deny"
+# Accepted duplicate: reed-solomon-simd 3.1 still uses cpufeatures 0.2,
+# the RustCrypto crates use 0.3. Tiny, no unsafe API exposed to us.
+skip = [
+    { crate = "cpufeatures@0.2.17", reason = "reed-solomon-simd 3.1 has not moved to 0.3 yet" },
+    # Build-time only (proc macros used by libcrux for its hax annotations):
+    # two hax-lib versions, and syn 2 next to syn 3.
+    { crate = "hax-lib@0.3.7", reason = "libcrux-ml-dsa build-time proc macros" },
+    { crate = "hax-lib-macros@0.3.7", reason = "libcrux-ml-dsa build-time proc macros" },
+    { crate = "hax-lib-macros-types@0.3.7", reason = "libcrux-ml-dsa build-time proc macros" },
+    { crate = "syn@2.0.119", reason = "hax-lib-macros 0.3 still uses syn 2" },
+]
+
+[advisories]
+# Vulnerabilities always fail; also fail on yanked crates and on
+# unmaintained or unsound crates anywhere in the graph.
+yanked = "deny"
+unmaintained = "all"
+unsound = "all"
+# proc-macro-error2 is unmaintained (informational, no vulnerability). It is
+# a build-time proc-macro helper reached through libcrux-ml-dsa ->
+# core-models -> hax-lib -> hax-lib-macros, and runs only at compile time.
+ignore = [{ id = "RUSTSEC-2026-0173", reason = "build-time proc macro via libcrux hax-lib; informational only" }]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

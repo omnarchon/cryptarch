@@ -11,7 +11,7 @@ mod common;
 fuzz_target!(|data: &[u8]| {
     let f = common::fixture();
     let key = StorageKey::from_bytes(common::KEY);
-    let bob = IdentityKeyPair::from_secret_bytes(&f.bob_secret);
+    let bob = IdentityKeyPair::from_secret_bytes(&f.bob_secret).expect("secret");
     let mut pk = PreKeySecrets::import_encrypted(&key, &f.prekeys).expect("import");
     let before = (pk.one_time_prekey_count(), pk.kem_one_time_prekey_count());
     if Session::accept(&bob, &mut pk, data, &mut common::rng()).is_err() {
