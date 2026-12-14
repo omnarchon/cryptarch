@@ -143,6 +143,29 @@ jobs:
             cargo +nightly fuzz run "$t" "corpus/$t" -- -max_total_time=120 -max_len=16384
           done
 
+  # pqratchet-groups (SPEC §28): its own crate, MSRV 1.91 (OpenMLS 0.9).
+  groups:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        toolchain: [stable, "1.91"]
+    defaults:
+      run: { working-directory: groups }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with: { toolchain: "${{ matrix.toolchain }}", components: "clippy, rustfmt" }
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - run: cargo test --release --test large -- --ignored --nocapture
+      # Its own Cargo.lock; ignores and reasons are in groups/.cargo/audit.toml.
+      - uses: taiki-e/install-action@v2
+        if: matrix.toolchain == 'stable'
+        with: { tool: cargo-audit }
+      - run: cargo audit
+        if: matrix.toolchain == 'stable'
+
   supply-chain:
     runs-on: ubuntu-latest
     steps:
