@@ -98,7 +98,7 @@ test("decrypted plaintext is not left in Wasm memory", () => {
 
 test("post-quantum ratchet, signed handshake and pinning", () => {
   const { alice, bob, prekeys, upload } = setup();
-  const opts = { postQuantumRatchet: true, signInitiator: true, pinnedPeer: bob.publicKey() };
+  const opts = { postQuantumRatchet: true, signInitiator: true, pinnedPeer: bob.publicKey(), requirePadding: true };
   const s = Session.initiate(alice, upload.bundles[1], enc("pq"), opts);
   const r = Session.accept(bob, prekeys, s.message, { requireInitiatorSignature: true });
   assert.ok(r.session.hasPostQuantumRatchet() && r.session.initiatorSigned());
@@ -106,6 +106,10 @@ test("post-quantum ratchet, signed handshake and pinning", () => {
     const [from, to] = i % 2 ? [s.session, r.session] : [r.session, s.session];
     assert.equal(dec(to.decrypt(from.encrypt(enc(`m${i}`)))), `m${i}`);
   }
+  // Cover messages (Phase 6).
+  assert.ok(s.session.isPadded());
+  assert.equal(r.session.decryptReceived(s.session.encryptCover(10)), undefined);
+  assert.equal(dec(r.session.decryptReceived(s.session.encrypt(enc("real")))), "real");
   assert.throws(
     () => Session.initiate(alice, upload.lastResortBundle, enc("x"), { pinnedPeer: alice.publicKey() }),
     (e) => e.kind === "IdentityChanged",

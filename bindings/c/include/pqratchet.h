@@ -147,6 +147,16 @@ enum PqError
    */
   PQ_ERROR_STALE_STATE = 21,
   /**
+   * The session is not padded, so it cannot send cover messages, or an
+   * unpadded session was refused because padding is required.
+   */
+  PQ_ERROR_NOT_PADDED = 22,
+  /**
+   * A prekey message came from another identity than the sealed-sender
+   * envelope named.
+   */
+  PQ_ERROR_SENDER_MISMATCH = 23,
+  /**
    * A bug or an unexpected state inside the library. Please report it.
    */
   PQ_ERROR_INTERNAL = 99,
@@ -184,6 +194,14 @@ enum PqMessageKind
    * A published identity upgrade (classic to hybrid).
    */
   PQ_MESSAGE_KIND_IDENTITY_UPGRADE = 5,
+  /**
+   * A sealed-sender envelope (the server sees only the recipient).
+   */
+  PQ_MESSAGE_KIND_SEALED_ENVELOPE = 6,
+  /**
+   * A recipient's sealed-sender key.
+   */
+  PQ_MESSAGE_KIND_RECIPIENT_KEY = 7,
   /**
    * A kind this version of the facade does not know yet (newer core
    * formats). Pass it to whichever API the newer docs name.
@@ -268,6 +286,10 @@ typedef struct PqSessionOptions {
    * Length of `pinned_peer`.
    */
   size_t pinned_peer_len;
+  /**
+   * Refuse an unpadded session (`PQ_ERROR_NOT_PADDED`).
+   */
+  bool require_padding;
 } PqSessionOptions;
 
 #ifdef __cplusplus
@@ -468,6 +490,30 @@ uint32_t pq_session_decrypt(const struct PqSession *session,
                             const uint8_t *message,
                             size_t message_len,
                             struct PqBytes *out_plaintext);
+
+/**
+ * Encrypt a cover message that looks like a real `len`-byte message on the
+ * wire. Save the session afterwards.
+ */
+uint32_t pq_session_encrypt_cover(const struct PqSession *session,
+                                  uint32_t len,
+                                  struct PqBytes *out_message);
+
+/**
+ * Decrypt a message and say whether it was a cover message: then
+ * `*out_is_cover` is true and `out_plaintext` stays empty. Save the
+ * session afterwards.
+ */
+uint32_t pq_session_decrypt_received(const struct PqSession *session,
+                                     const uint8_t *message,
+                                     size_t message_len,
+                                     struct PqBytes *out_plaintext,
+                                     bool *out_is_cover);
+
+/**
+ * Whether the session pads its messages (and can send cover messages).
+ */
+uint32_t pq_session_is_padded(const struct PqSession *session, bool *out_flag);
 
 /**
  * Encrypt the session for storage (overwrite the previous blob).

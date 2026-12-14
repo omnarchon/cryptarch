@@ -138,6 +138,12 @@ pub enum PqError {
     /// is below the minimum given). Restoring it would reuse message keys;
     /// start a new session with this contact instead.
     StaleState = 21,
+    /// The session is not padded, so it cannot send cover messages, or an
+    /// unpadded session was refused because padding is required.
+    NotPadded = 22,
+    /// A prekey message came from another identity than the sealed-sender
+    /// envelope named.
+    SenderMismatch = 23,
     /// A bug or an unexpected state inside the library. Please report it.
     Internal = 99,
 }
@@ -172,6 +178,8 @@ impl PqError {
             PqError::InvalidStorageKey => "storage key must be 32 bytes",
             PqError::InvalidArgument => "invalid argument",
             PqError::StaleState => "saved state is older than the newest saved state",
+            PqError::NotPadded => "session is not padded",
+            PqError::SenderMismatch => "sender does not match the sealed-sender envelope",
             PqError::Internal => "internal error",
         }
     }
@@ -207,6 +215,8 @@ impl From<pqratchet::Error> for PqError {
             E::WrongSession => PqError::WrongSession,
             E::Downgrade => PqError::Downgrade,
             E::IdentityChanged => PqError::IdentityChanged,
+            E::NotPadded => PqError::NotPadded,
+            E::SenderMismatch => PqError::SenderMismatch,
             // KdfOutputLength, and anything a newer core adds before this
             // facade learns about it.
             _ => PqError::Internal,
@@ -257,6 +267,10 @@ pub enum MessageKind {
     PreKeyBundle = 3,
     /// A published identity upgrade (classic to hybrid).
     IdentityUpgrade = 5,
+    /// A sealed-sender envelope (the server sees only the recipient).
+    SealedEnvelope = 6,
+    /// A recipient's sealed-sender key.
+    RecipientKey = 7,
     /// A kind this version of the facade does not know yet (newer core
     /// formats). Pass it to whichever API the newer docs name.
     Other = 255,
@@ -274,6 +288,8 @@ pub fn message_kind(bytes: Vec<u8>) -> Result<MessageKind> {
         wire::Kind::Message | wire::Kind::PqMessage => MessageKind::Message,
         wire::Kind::PreKeyBundle => MessageKind::PreKeyBundle,
         wire::Kind::IdentityUpgrade => MessageKind::IdentityUpgrade,
+        wire::Kind::SealedEnvelope => MessageKind::SealedEnvelope,
+        wire::Kind::RecipientKey => MessageKind::RecipientKey,
         // New wire kinds in the core must not break the bindings' build.
         #[allow(unreachable_patterns)]
         _ => MessageKind::Other,
@@ -604,6 +620,10 @@ pub struct SessionOptions {
     /// [`Session::remote_identity`]). A downgrade or change is refused.
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     pub pinned_peer: Option<Vec<u8>>,
+    /// Refuse to run an unpadded session ([`PqError::NotPadded`]). Messages
+    /// are padded by default whenever either identity is hybrid (SPEC §29).
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+    pub require_padding: bool,
 }
 
 impl SessionOptions {
@@ -617,6 +637,7 @@ impl SessionOptions {
             sign_initiator: self.sign_initiator,
             require_initiator_signature: self.require_initiator_signature,
             pinned_peer,
+            require_padding: self.require_padding,
             ..CoreOptions::default()
         })
     }
@@ -801,6 +822,50 @@ impl Session {
         let out = Zeroizing::new(state.core.decrypt(&message, &mut rng())?);
         state.generation = state.generation.saturating_add(1);
         Ok(out)
+    }
+
+    /// Encrypt a **cover message**: on the wire it looks like a real message
+    /// with a `len`-byte plaintext, but the contact's
+    /// [`Self::decrypt_received`] reports it as cover. When and how long to
+    /// send them is the app's policy (`docs/METADATA.md`). Save afterwards,
+    /// as for [`Self::encrypt`].
+    ///
+    /// # Errors
+    ///
+    /// [`PqError::NotPadded`] for an unpadded session, and the errors of
+    /// [`Self::encrypt`].
+    pub fn encrypt_cover(&self, len: u32) -> Result<Vec<u8>> {
+        let len = usize::try_from(len).map_err(|_| PqError::InvalidArgument)?;
+        let mut state = lock(&self.inner)?;
+        let out = state.core.encrypt_cover(len)?;
+        state.generation = state.generation.saturating_add(1);
+        Ok(out)
+    }
+
+    /// Like [`Self::decrypt`], but tells cover messages apart: `None` for a
+    /// cover message (show nothing), otherwise the plaintext. Use this if
+    /// the contact may send cover traffic.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::decrypt`].
+    pub fn decrypt_received(&self, message: Vec<u8>) -> Result<Option<SecretBytes>> {
+        let mut state = lock(&self.inner)?;
+        let out = match state.core.decrypt_received(&message, &mut rng())? {
+            pqratchet::session::Received::Message(m) => Some(Zeroizing::new(m)),
+            pqratchet::session::Received::Cover => None,
+        };
+        state.generation = state.generation.saturating_add(1);
+        Ok(out)
+    }
+
+    /// Whether this session pads its messages (and can send cover messages).
+    ///
+    /// # Errors
+    ///
+    /// [`PqError::Internal`] only if the session's lock is poisoned.
+    pub fn is_padded(&self) -> Result<bool> {
+        Ok(lock(&self.inner)?.core.padding().is_some())
     }
 
     /// The 60-digit safety number, equal on both sides.

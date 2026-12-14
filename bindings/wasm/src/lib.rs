@@ -28,6 +28,8 @@ export interface SessionOptions {
   requireInitiatorSignature?: boolean;
   /** The contact's pinned public identity key. */
   pinnedPeer?: Uint8Array;
+  /** Refuse an unpadded session (padding is on by default for hybrid identities). */
+  requirePadding?: boolean;
 }
 /** What to give the server; see the README. */
 export interface PreKeyUpload {
@@ -56,7 +58,8 @@ fn set(obj: &Object, key: &str, value: &JsValue) -> JsResult<()> {
     Reflect::set(obj, &key.into(), value).map(drop)
 }
 
-const OPTION_KEYS: [&str; 4] = ["postQuantumRatchet", "signInitiator", "requireInitiatorSignature", "pinnedPeer"];
+const OPTION_KEYS: [&str; 5] =
+    ["postQuantumRatchet", "signInitiator", "requireInitiatorSignature", "pinnedPeer", "requirePadding"];
 
 /// A boolean option: absent (`undefined`) means `false`; anything other
 /// than `true` or `false` is refused, so a string `"true"` from a config
@@ -95,6 +98,7 @@ fn options(value: &JsValue) -> JsResult<SessionOptions> {
         sign_initiator: bool_prop(value, "signInitiator")?,
         require_initiator_signature: bool_prop(value, "requireInitiatorSignature")?,
         pinned_peer,
+        require_padding: bool_prop(value, "requirePadding")?,
     })
 }
 
@@ -147,6 +151,10 @@ pub enum MessageKind {
     PreKeyBundle = 3,
     /// A published identity upgrade.
     IdentityUpgrade = 5,
+    /// A sealed-sender envelope.
+    SealedEnvelope = 6,
+    /// A recipient's sealed-sender key.
+    RecipientKey = 7,
     /// A kind this version does not know yet.
     Other = 255,
 }
@@ -159,6 +167,8 @@ pub fn message_kind(bytes: Vec<u8>) -> JsResult<MessageKind> {
         embed::MessageKind::Message => MessageKind::Message,
         embed::MessageKind::PreKeyBundle => MessageKind::PreKeyBundle,
         embed::MessageKind::IdentityUpgrade => MessageKind::IdentityUpgrade,
+        embed::MessageKind::SealedEnvelope => MessageKind::SealedEnvelope,
+        embed::MessageKind::RecipientKey => MessageKind::RecipientKey,
         embed::MessageKind::Other => MessageKind::Other,
     })
 }
@@ -344,6 +354,25 @@ impl Session {
     /// Decrypt a message; on error the session is unchanged.
     pub fn decrypt(&self, message: Vec<u8>) -> JsResult<Uint8Array> {
         self.0.decrypt(message).map(|p| secret_out(&p)).map_err(js_err)
+    }
+
+    /// Encrypt a cover message that looks like a real `len`-byte message.
+    #[wasm_bindgen(js_name = encryptCover)]
+    pub fn encrypt_cover(&self, len: u32) -> JsResult<Vec<u8>> {
+        self.0.encrypt_cover(len).map_err(js_err)
+    }
+
+    /// Decrypt, telling cover messages apart: `undefined` for a cover
+    /// message, otherwise the plaintext.
+    #[wasm_bindgen(js_name = decryptReceived)]
+    pub fn decrypt_received(&self, message: Vec<u8>) -> JsResult<Option<Uint8Array>> {
+        self.0.decrypt_received(message).map(|p| p.as_ref().map(secret_out)).map_err(js_err)
+    }
+
+    /// Whether this session pads its messages (and can send cover messages).
+    #[wasm_bindgen(js_name = isPadded)]
+    pub fn is_padded(&self) -> JsResult<bool> {
+        self.0.is_padded().map_err(js_err)
     }
 
     /// The 60-digit safety number.

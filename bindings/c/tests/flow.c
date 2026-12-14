@@ -140,8 +140,8 @@ int main(void) {
     CHECK(remote.len == pk1.len && memcmp(remote.ptr, pk1.ptr, pk1.len) == 0);
 
     /* Post-quantum ratchet with a pinned, signed handshake. */
-    PqSessionOptions opts = { true, true, false, pk1.ptr, pk1.len };
-    PqSessionOptions strict = { false, false, true, NULL, 0 };
+    PqSessionOptions opts = { true, true, false, pk1.ptr, pk1.len, true };
+    PqSessionOptions strict = { false, false, true, NULL, 0, true };
     PqSession *pa = NULL, *pb = NULL;
     OK(pq_upload_bundle(upload, 1, &bundle, &bundle_len));
     OK(pq_session_initiate(alice, bundle, bundle_len, (const uint8_t *)"pq", 2, &opts, &pa, &msg));
@@ -159,10 +159,24 @@ int main(void) {
         pq_bytes_free(&pt);
     }
 
+    /* Cover messages look like real ones but are reported as cover. */
+    bool padded = false, cover = false;
+    OK(pq_session_is_padded(pa, &padded));
+    CHECK(padded);
+    OK(pq_session_encrypt_cover(pa, 4, &msg));
+    OK(pq_session_decrypt_received(pb, msg.ptr, msg.len, &pt, &cover));
+    CHECK(cover && pt.ptr == NULL);
+    pq_bytes_free(&msg);
+    OK(pq_session_encrypt(pa, (const uint8_t *)"real", 4, &msg));
+    OK(pq_session_decrypt_received(pb, msg.ptr, msg.len, &pt, &cover));
+    CHECK(!cover && bytes_eq(&pt, "real"));
+    pq_bytes_free(&msg);
+    pq_bytes_free(&pt);
+
     /* A pin on the wrong identity is refused. */
     PqBytes apk = {0};
     OK(pq_identity_public_key(alice, &apk));
-    PqSessionOptions wrong = { false, false, false, apk.ptr, apk.len };
+    PqSessionOptions wrong = { false, false, false, apk.ptr, apk.len, false };
     OK(pq_upload_last_resort(upload, &bundle, &bundle_len));
     CHECK(pq_session_initiate(alice, bundle, bundle_len, (const uint8_t *)"x", 1, &wrong, &dup, &msg) == PQ_ERROR_IDENTITY_CHANGED);
 

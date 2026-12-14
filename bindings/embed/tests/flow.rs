@@ -233,3 +233,19 @@ fn error_codes_are_stable() {
     assert_eq!(PqError::Internal.code(), 99);
     assert!(message_kind(vec![0xff]).is_err());
 }
+
+/// Phase 6: cover messages look like real ones but are reported as cover.
+#[test]
+fn cover_messages_and_padding() -> Result<()> {
+    let (alice, bob, store, upload) = setup();
+    let o = SessionOptions { require_padding: true, ..Default::default() };
+    let st = initiate_session(&alice, upload.bundles[0].clone(), s(b"hi"), o.clone())?;
+    let r = accept_session(&bob, &store, st.message, o)?;
+    assert!(st.session.is_padded()? && r.session.is_padded()?);
+    let cover = st.session.encrypt_cover(5)?;
+    let real = st.session.encrypt(s(b"hello"))?;
+    assert_eq!(cover.len(), real.len());
+    assert_eq!(r.session.decrypt_received(cover)?, None);
+    assert_eq!(r.session.decrypt_received(real)?.as_deref().map(Vec::as_slice), Some(&b"hello"[..]));
+    Ok(())
+}

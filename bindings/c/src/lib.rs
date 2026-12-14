@@ -73,6 +73,8 @@ pub struct PqSessionOptions {
     pub pinned_peer: *const u8,
     /// Length of `pinned_peer`.
     pub pinned_peer_len: usize,
+    /// Refuse an unpadded session (`PQ_ERROR_NOT_PADDED`).
+    pub require_padding: bool,
 }
 
 /// A prekey upload for the server: one-time bundles and a last-resort one.
@@ -153,6 +155,7 @@ unsafe fn options(ptr: *const PqSessionOptions) -> Result<SessionOptions, PqErro
         sign_initiator: o.sign_initiator,
         require_initiator_signature: o.require_initiator_signature,
         pinned_peer,
+        require_padding: o.require_padding,
     })
 }
 
@@ -190,6 +193,8 @@ pub extern "C" fn pq_error_message(code: u32) -> *const c_char {
         19 => b"storage key must be 32 bytes\0",
         20 => b"invalid argument\0",
         21 => b"saved state is older than the newest saved state\0",
+        22 => b"session is not padded\0",
+        23 => b"sender does not match the sealed-sender envelope\0",
         99 => b"internal error\0",
         _ => b"unknown error code\0",
     };
@@ -558,6 +563,49 @@ pub unsafe extern "C" fn pq_session_decrypt(
     })
 }
 
+/// Encrypt a cover message that looks like a real `len`-byte message on the
+/// wire. Save the session afterwards.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_session_encrypt_cover(session: *const Session, len: u32, out_message: *mut PqBytes) -> u32 {
+    guard(|| {
+        let o = unsafe { out_bytes(out_message) }?;
+        *o = PqBytes::from_vec(unsafe { obj(session) }?.encrypt_cover(len)?);
+        Ok(())
+    })
+}
+
+/// Decrypt a message and say whether it was a cover message: then
+/// `*out_is_cover` is true and `out_plaintext` stays empty. Save the
+/// session afterwards.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_session_decrypt_received(
+    session: *const Session,
+    message: *const u8,
+    message_len: usize,
+    out_plaintext: *mut PqBytes,
+    out_is_cover: *mut bool,
+) -> u32 {
+    guard(|| {
+        let (op, oc) = (unsafe { out_bytes(out_plaintext) }?, unsafe { out(out_is_cover) }?);
+        let received = unsafe { obj(session) }?.decrypt_received(unsafe { input(message, message_len) }?)?;
+        *oc = received.is_none();
+        if let Some(p) = received {
+            *op = PqBytes::from_secret(p);
+        }
+        Ok(())
+    })
+}
+
+/// Whether the session pads its messages (and can send cover messages).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_session_is_padded(session: *const Session, out_flag: *mut bool) -> u32 {
+    guard(|| {
+        let o = unsafe { out(out_flag) }?;
+        *o = unsafe { obj(session) }?.is_padded()?;
+        Ok(())
+    })
+}
+
 /// Encrypt the session for storage (overwrite the previous blob).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pq_session_export(
@@ -721,6 +769,8 @@ mod tests {
             PqError::InvalidStorageKey,
             PqError::InvalidArgument,
             PqError::StaleState,
+            PqError::NotPadded,
+            PqError::SenderMismatch,
             PqError::Internal,
         ];
         for e in all {

@@ -33,10 +33,10 @@ directly.
 | `PreKeyStore(identity, n)`, `.upload(identity)`, `.addOneTimePrekeys`, `.rotateSignedPrekeys`, `.oneTimePrekeysRemaining()`, `.generation()`, export / import | Private prekeys on the device; `upload` gives the server `bundles` (each handed out once) and a `lastResortBundle`. Rotation keeps the previous signed and last-resort prekeys for one rotation and deletes older ones |
 | `initiateSession(identity, bundle, firstMessage, options)` | Alice: returns `{session, message}` |
 | `acceptSession(identity, prekeys, message, options)` | Bob: returns `{session, plaintext}`; save `prekeys` afterwards |
-| `session.encrypt`, `.decrypt`, `.safetyNumber()`, `.remoteIdentity()`, `.generation()`, `exportEncrypted(key)`, `Session.importEncrypted(key, blob, minGeneration)` | The conversation |
+| `session.encrypt`, `.decrypt`, `.encryptCover(len)`, `.decryptReceived(m)` (none for cover), `.isPadded()`, `.safetyNumber()`, `.remoteIdentity()`, `.generation()`, `exportEncrypted(key)`, `Session.importEncrypted(key, blob, minGeneration)` | The conversation |
 | `messageKind(bytes)` | Prekey message (accept) or message (decrypt)? |
 | `generateStorageKey()`, `safetyNumber(a, b)`, `apiVersion()` | Helpers |
-| `SessionOptions { postQuantumRatchet, signInitiator, requireInitiatorSignature, pinnedPeer }` | All off / empty by default |
+| `SessionOptions { postQuantumRatchet, signInitiator, requireInitiatorSignature, pinnedPeer, requirePadding }` | All off / empty by default; messages are padded by default for hybrid identities (SPEC §29) |
 
 Rules every app must follow (same as the core crate):
 
@@ -140,17 +140,17 @@ open `/demo/`.
 |---|---|---|
 | Stack for a full hybrid handshake + PQ-ratchet chat | 192 KiB | 128 to 160 KiB |
 | Peak heap for the same, both parties | 384 KiB | about 270 KB |
-| `pqratchet_bg.wasm` | 480,000 bytes | 408 KB |
+| `pqratchet_bg.wasm` | 480,000 bytes | 428 KB |
 
 A hybrid prekey bundle is 10,378 bytes on the wire (ML-KEM-1024 and
 ML-DSA-65 keys and signatures); a short message is about 120 bytes.
 
 ## Not done yet
 
-* Exposing the newer core features as they merge: key transparency,
-  groups, and Phase 6's padding, sealed sender and cover traffic. Until
-  then their new error variants surface as `Internal` and new wire kinds
-  as `MessageKind.Other`, so the bindings keep building.
+* Exposing the newer core features as they merge: sealed sender (Phase 6;
+  padding and cover messages are exposed), key transparency and groups.
+  Until then new core error variants surface as `Internal` and new wire
+  kinds as `MessageKind.Other`, so the bindings keep building.
 * Identity upgrades (classic to hybrid) through the bindings.
 * Publishing: npm, Maven Central, a Swift package and a C release tarball.
 * Android CI, and stack measurement on a real bare-metal target.
