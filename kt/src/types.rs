@@ -23,6 +23,18 @@ pub(crate) fn read_version(r: &mut Reader<'_>) -> Result<()> {
     if r.u8()? == WIRE_VERSION { Ok(()) } else { Err(Error::Decode) }
 }
 
+/// Read a `bytes16` identity key in its typed encoding `Enc(IK)` (SPEC
+/// §26.2) only. `IdentityKey::from_bytes` also takes the bare 32-byte v1
+/// form; refusing it here keeps every encoding canonical.
+pub(crate) fn read_identity(r: &mut Reader<'_>) -> Result<IdentityKey> {
+    let bytes = r.bytes16()?;
+    let key = IdentityKey::from_bytes(bytes).map_err(|_| Error::Decode)?;
+    if key.to_bytes() != bytes {
+        return Err(Error::Decode);
+    }
+    Ok(key)
+}
+
 /// Longest label, in bytes.
 pub const MAX_LABEL_LEN: usize = 255;
 
@@ -226,7 +238,7 @@ impl Lookup {
         match r.u8()? {
             1 => {
                 let version = r.u32()?;
-                let identity = IdentityKey::from_bytes(r.bytes16()?).map_err(|_| Error::Decode)?;
+                let identity = read_identity(r)?;
                 let opening = r.hash()?;
                 Ok(Lookup::Present { version, identity, opening, proof: PrefixProof::read(r)? })
             }

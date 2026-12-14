@@ -10,7 +10,9 @@ use crate::error::{Error, Result};
 use crate::hash::Hash;
 use crate::log_tree::{root, verify_consistency, verify_inclusion};
 use crate::prefix_tree::empty_hashes;
-use crate::types::{AuditResponse, HeadUpdate, LogEntry, MonitorResponse, SearchResponse, TreeHead, check_label};
+use crate::types::{
+    AuditResponse, HeadUpdate, LogEntry, MonitorResponse, SearchResponse, TreeHead, check_label, read_identity,
+};
 
 /// Default for [`LogConfig::max_age_ms`]: one day.
 pub const DEFAULT_MAX_AGE_MS: u64 = 24 * 60 * 60 * 1000;
@@ -469,7 +471,7 @@ impl Monitor {
     /// [`Error::Decode`].
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         fn key(r: &mut Reader<'_>) -> Result<IdentityKey> {
-            IdentityKey::from_bytes(r.bytes16()?).map_err(|_| Error::Decode)
+            read_identity(r)
         }
         fn value(r: &mut Reader<'_>) -> Result<Option<(u32, IdentityKey)>> {
             match r.u8()? {
