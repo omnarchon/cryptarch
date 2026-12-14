@@ -33,7 +33,7 @@ tests, proves and reviews the result.
 | 10 Dec | In-house adversarial security review: 3 issues found and fixed (commit `2a87393`). ProVerif formal models written ([PR 1](https://github.com/kya-chahiye/pqratchet/pull/1)). v2 roadmap written. Phase 1 (hybrid identities) built ([PR 2](https://github.com/kya-chahiye/pqratchet/pull/2)). Full test battery built ([PR 3](https://github.com/kya-chahiye/pqratchet/pull/3)). |
 | 11 Dec | PR 1 (formal proofs) merged. |
 | 12 Dec | PR 2 (Phase 1) merged after review fixes. The test battery (PR 3) was merged into the Phase 1 branch by mistake, seconds after PR 2, so it was re-opened against main as PR 4. |
-| 14 Dec | Test battery merged to main ([PR 4](https://github.com/kya-chahiye/pqratchet/pull/4)). Phases 4, 5, 6 and 7 opened as PRs 5 to 8; Phase 2 as PR 9. Each got an independent review and fixes. **PR 7 (Phase 6) and PR 9 (Phase 2) merged.** GitHub Actions blocked by billing; [PR 10](https://github.com/kya-chahiye/pqratchet/pull/10) to pause CI is open but not merged yet ([issue 11](https://github.com/kya-chahiye/pqratchet/issues/11)). Follow-up work filed as issues 12 to 34. |
+| 14 Dec | Test battery merged to main ([PR 4](https://github.com/kya-chahiye/pqratchet/pull/4)). Phases 4, 5, 6 and 7 opened as PRs 5 to 8; Phase 2 as PR 9. Each got an independent review and fixes. **PR 7 (Phase 6) and PR 9 (Phase 2) merged.** GitHub Actions blocked by billing, so [PR 10](https://github.com/kya-chahiye/pqratchet/pull/10) was merged to pause automatic CI runs until January ([issue 11](https://github.com/kya-chahiye/pqratchet/issues/11)). Follow-up work filed as issues 12 to 34. |
 
 ## 3. The rules we followed
 
@@ -368,8 +368,6 @@ core issue behind the backup problem is tracked for the main library too
   unreviewed). PR 6 (groups) has no high findings left but two medium ones;
   the reviewer suggests merging once CI is green. PR 5 (key transparency)
   needs its third review round to finish.
-- **Merge PR 10** to actually pause CI; until then every push to main
-  triggers jobs that fail on billing.
 - **Phase 3 audit:** contact the India-based auditors ([#12](https://github.com/kya-chahiye/pqratchet/issues/12)).
 - **CI billing:** turn GitHub Actions back on in January and re-run the
   full suite on main, since PRs 7 and 9 were merged on local checks only
@@ -443,7 +441,7 @@ they don't replace the outside audit and time in the field.
 
 ## 9. Sources
 
-- Git history of [kya-chahiye/pqratchet](https://github.com/kya-chahiye/pqratchet) (main at `3a550d5`), `CHANGELOG.md`, `docs/SPEC.md`.
+- Git history of [kya-chahiye/pqratchet](https://github.com/kya-chahiye/pqratchet) (main at `57c38ab`), `CHANGELOG.md`, `docs/SPEC.md`.
 - Pull requests 1 to 10 and issues 11 to 34 on GitHub.
 - Project files: `plan/` (v1 plan, v2 roadmap), `pqratchet/` (milestone zips),
   `security-review/`, `formal/` (REPORT.md, phase2/REPORT-phase2.md),
