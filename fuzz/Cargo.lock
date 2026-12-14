@@ -434,7 +434,17 @@ dependencies = [
  "chacha20",
  "libfuzzer-sys",
  "pqratchet",
+ "pqratchet-kt",
  "rand_core",
+]
+
+[[package]]
+name = "pqratchet-kt"
+version = "0.1.0-alpha"
+dependencies = [
+ "pqratchet",
+ "rand_core",
+ "sha2",
 ]
 
 [[package]]

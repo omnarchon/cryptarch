@@ -18,7 +18,7 @@ fn round_trips_and_mutations() {
 
     let s = log.search(b"alice", 1).expect("search");
     let m = log.monitor(b"alice", 0, 0, 10).expect("monitor");
-    let a = log.audit(0).expect("audit");
+    let a = log.audit(0, 100).expect("audit");
     let h = log.head().expect("head").clone();
     let sb = s.to_bytes();
     let mb = m.to_bytes();
@@ -28,15 +28,29 @@ fn round_trips_and_mutations() {
     assert_eq!(AuditResponse::from_bytes(&ab, &key), Ok(a));
     assert_eq!(TreeHead::from_bytes(&h.to_bytes(), &key), Ok(h));
 
-    // Every truncation fails cleanly; trailing bytes are refused.
-    for bytes in [&sb, &mb, &ab] {
-        for cut in [0, 1, 8, 40, bytes.len() / 2, bytes.len() - 1] {
-            assert_eq!(SearchResponse::from_bytes(&bytes[..cut], &key).err(), Some(Error::Decode));
+    // Every truncation fails cleanly; trailing bytes and unknown versions
+    // are refused.
+    let hb = log.head().expect("head").to_bytes();
+    type Decoder<'a> = dyn Fn(&[u8]) -> Option<Error> + 'a;
+    let decoders: [(&Vec<u8>, Box<Decoder<'_>>); 4] = [
+        (&sb, Box::new(|b| SearchResponse::from_bytes(b, &key).err())),
+        (&mb, Box::new(|b| MonitorResponse::from_bytes(b, &key).err())),
+        (&ab, Box::new(|b| AuditResponse::from_bytes(b, &key).err())),
+        (&hb, Box::new(|b| TreeHead::from_bytes(b, &key).err())),
+    ];
+    for (bytes, decode) in &decoders {
+        assert_eq!(bytes[0], pqratchet_kt::WIRE_VERSION);
+        assert_eq!(decode(bytes), None);
+        for cut in 0..bytes.len() {
+            assert_eq!(decode(&bytes[..cut]), Some(Error::Decode), "cut at {cut}");
         }
+        let mut extra = bytes.to_vec();
+        extra.push(0);
+        assert_eq!(decode(&extra), Some(Error::Decode));
+        let mut v2 = bytes.to_vec();
+        v2[0] = 2;
+        assert_eq!(decode(&v2), Some(Error::Decode));
     }
-    let mut extra = sb.clone();
-    extra.push(0);
-    assert_eq!(SearchResponse::from_bytes(&extra, &key).err(), Some(Error::Decode));
 
     // Random corruption never panics.
     for _ in 0..2000 {

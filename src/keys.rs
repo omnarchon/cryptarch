@@ -34,6 +34,7 @@ pub const HYBRID_ENCODED_LEN: usize = 1 + composite::PUBLIC_KEY_LEN;
 /// RFC 10073 context string (SPEC §26.1), so a signature made for one
 /// purpose never verifies for another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Purpose {
     /// A signed X25519 prekey. Body: `EncodeEC(SPK)`.
     SignedPreKey,

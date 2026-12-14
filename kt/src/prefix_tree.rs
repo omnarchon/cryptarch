@@ -178,4 +178,55 @@ mod tests {
         p.siblings.pop();
         assert_eq!(p.root(&k, Some(&c), &e), Err(Error::BadPrefixProof));
     }
+
+    /// Random key sets, including keys that share long prefixes: every
+    /// member verifies only with its own value, every non-member only as
+    /// absent, and random bitmap flips never verify.
+    #[test]
+    fn random_sets_and_adversarial_bitmaps() {
+        use chacha20::ChaCha20Rng;
+        use rand_core::{Rng, SeedableRng};
+        let e = empty_hashes();
+        let mut rng = ChaCha20Rng::from_seed([11; 32]);
+        for round in 0..30 {
+            let n = (rng.next_u32() % 12) as usize;
+            let mut l: Vec<(Hash, Hash)> = Vec::new();
+            let base = sha256(&[&[round as u8]]);
+            for i in 0..n {
+                let mut k = base;
+                // Half the keys differ from `base` only in a late bit.
+                if i % 2 == 0 {
+                    let d = 200 + (rng.next_u32() % 56) as usize;
+                    k[d / 8] ^= 1 << (7 - d % 8);
+                } else {
+                    rng.fill_bytes(&mut k);
+                }
+                let mut c = [0u8; 32];
+                rng.fill_bytes(&mut c);
+                if !l.iter().any(|(x, _)| *x == k) {
+                    l.push((k, c));
+                }
+            }
+            l.sort();
+            let r = root(&l, &e);
+            for (k, c) in &l {
+                let p = proof(k, &l, &e);
+                assert_eq!(p.root(k, Some(c), &e), Ok(r));
+                assert_ne!(p.root(k, None, &e), Ok(r));
+                let mut bad = p.clone();
+                let d = (rng.next_u32() % 256) as usize;
+                bad.present[d / 8] ^= 1 << (7 - d % 8);
+                assert_ne!(bad.root(k, Some(c), &e), Ok(r));
+            }
+            let mut missing = base;
+            missing[31] ^= 0x01;
+            if !l.iter().any(|(x, _)| *x == missing) {
+                let p = proof(&missing, &l, &e);
+                assert_eq!(p.root(&missing, None, &e), Ok(r));
+                for (_, c) in &l {
+                    assert_ne!(p.root(&missing, Some(c), &e), Ok(r));
+                }
+            }
+        }
+    }
 }

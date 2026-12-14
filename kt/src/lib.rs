@@ -1,6 +1,10 @@
 //! Key transparency for pqratchet (roadmap Phase 4, SPEC §27).
 //!
-//! **Experimental and unaudited.** The format may change.
+//! **Experimental and unaudited. The wire format is a prototype** and will
+//! change before any log server is built against it: owner monitoring
+//! currently costs one lookup per log entry, and SPEC §27.10 lists the
+//! choice still to be made (KEYTRANS distinguished entries, or
+//! checkpoints).
 //!
 //! A key-transparency log publishes every user's identity key in an
 //! append-only structure, so that a server cannot quietly hand Bob a fake
@@ -9,7 +13,9 @@
 //! * Bob's app checks that the key it was given is the one the log shows
 //!   ([`Verifier::search`]).
 //! * Alice's app checks every log entry for her own label and raises an
-//!   alarm if a key she never published appears ([`Monitor`]).
+//!   alarm if a key she never published appears ([`Monitor`]). The app
+//!   must also warn if monitoring falls behind
+//!   ([`Monitor::checked_through_ms`]), since a log can stop answering.
 //! * Clients and auditors check that everyone sees the same log
 //!   ([`Verifier::check_peer_head`], [`Auditor`]), so the server cannot
 //!   show Bob one log and Alice another.
@@ -41,15 +47,15 @@ mod verifier;
 #[cfg(feature = "reference-log")]
 pub mod reference;
 
-pub use error::{Error, Result};
+pub use error::{Error, ErrorKind, Result};
 pub use hash::Hash;
 pub use prefix_tree::PrefixProof;
 pub use status::{ContactVerification, LogCheck};
 pub use types::{
-    AuditResponse, CIPHERSUITE, HeadUpdate, LogEntry, Lookup, MAX_LABEL_LEN, MonitorResponse, MonitoredEntry,
-    SearchResponse, TreeHead,
+    AuditResponse, CIPHERSUITE, HeadUpdate, LogEntry, Lookup, MAX_ENTRIES, MAX_LABEL_LEN, MonitorResponse,
+    MonitoredEntry, SearchResponse, TreeHead, WIRE_VERSION,
 };
 pub use verifier::{
-    Auditor, DEFAULT_MAX_AGE_MS, DEFAULT_MAX_AHEAD_MS, LogConfig, Monitor, MonitorProgress, SearchResult, Verifier,
-    compare_heads,
+    Auditor, DEFAULT_MAX_AGE_MS, DEFAULT_MAX_AHEAD_MS, Incident, LogConfig, Monitor, MonitorProgress, SearchResult,
+    Verifier, compare_heads,
 };

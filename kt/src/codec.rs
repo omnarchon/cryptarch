@@ -18,15 +18,21 @@ pub(crate) fn put_u32(out: &mut Vec<u8>, v: u32) {
 pub(crate) fn put_u64(out: &mut Vec<u8>, v: u64) {
     out.extend_from_slice(&v.to_be_bytes());
 }
-/// `u16` length, then the bytes. Panics are impossible for our inputs:
-/// labels are capped at 255 bytes and keys and signatures are fixed-size.
+/// `u16` length, then the bytes. Every caller passes something far
+/// shorter (labels <= 255 bytes, fixed-size keys and signatures); longer
+/// input would be a bug, and is cut to a self-consistent prefix.
 pub(crate) fn put_bytes16(out: &mut Vec<u8>, b: &[u8]) {
-    put_u16(out, u16::try_from(b.len()).unwrap_or(u16::MAX));
-    out.extend_from_slice(&b[..b.len().min(usize::from(u16::MAX))]);
+    debug_assert!(b.len() <= usize::from(u16::MAX));
+    let n = b.len().min(usize::from(u16::MAX));
+    put_u16(out, n as u16);
+    out.extend_from_slice(&b[..n]);
 }
+/// `u16` count, then the hashes. Callers pass at most a few hundred.
 pub(crate) fn put_hashes(out: &mut Vec<u8>, hs: &[Hash]) {
-    put_u16(out, u16::try_from(hs.len()).unwrap_or(u16::MAX));
-    for h in hs {
+    debug_assert!(hs.len() <= MAX_HASHES);
+    let n = hs.len().min(MAX_HASHES);
+    put_u16(out, n as u16);
+    for h in &hs[..n] {
         out.extend_from_slice(h);
     }
 }

@@ -15,6 +15,14 @@ use crate::prefix_tree::PrefixProof;
 /// Ed25519 + ML-DSA-65 signatures, no VRF (SPEC §27.1).
 pub const CIPHERSUITE: u16 = 0xF001;
 
+/// Version byte at the start of every encoded message (SPEC §27.6).
+pub const WIRE_VERSION: u8 = 1;
+
+/// Read and check the version byte.
+pub(crate) fn read_version(r: &mut Reader<'_>) -> Result<()> {
+    if r.u8()? == WIRE_VERSION { Ok(()) } else { Err(Error::Decode) }
+}
+
 /// Longest label, in bytes.
 pub const MAX_LABEL_LEN: usize = 255;
 
@@ -24,7 +32,7 @@ const COMMIT_LABEL: &[u8] = b"pqratchet_kt_v1_Commitment";
 
 /// Check a label (a user or account id chosen by the app).
 pub(crate) fn check_label(label: &[u8]) -> Result<()> {
-    if label.is_empty() || label.len() > MAX_LABEL_LEN { Err(Error::Decode) } else { Ok(()) }
+    if label.is_empty() || label.len() > MAX_LABEL_LEN { Err(Error::InvalidLabel) } else { Ok(()) }
 }
 
 /// Where a label lives in the prefix tree.
@@ -135,7 +143,7 @@ impl TreeHead {
 
     /// Encode for gossip with other clients or auditors.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::new();
+        let mut out = alloc::vec![WIRE_VERSION];
         self.write(&mut out);
         out
     }
@@ -147,6 +155,7 @@ impl TreeHead {
     /// [`Error::Decode`].
     pub fn from_bytes(bytes: &[u8], log_key: &IdentityKey) -> Result<Self> {
         let mut r = Reader::new(bytes);
+        read_version(&mut r)?;
         let h = Self::read(&mut r, log_key)?;
         r.finish()?;
         Ok(h)
@@ -282,14 +291,16 @@ pub struct MonitorResponse {
     pub entries: Vec<MonitoredEntry>,
 }
 
-/// The log's answer to an auditor: every entry from `start`.
+/// The log's answer to an auditor: consecutive entries from `start`, and
+/// the head the log signed when its last one was added (SPEC §27.7.4).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuditResponse {
     /// Tree head.
     pub head: TreeHead,
     /// Index of the first entry in `entries`.
     pub start: u64,
-    /// Consecutive entries from `start` up to the head's size.
+    /// Consecutive entries from `start` up to the head's size (at most
+    /// [`MAX_ENTRIES`]).
     pub entries: Vec<LogEntry>,
 }
 
@@ -301,7 +312,7 @@ fn finish<T>(r: Reader<'_>, v: T) -> Result<T> {
 impl SearchResponse {
     /// Encode (SPEC §27.6).
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::new();
+        let mut out = alloc::vec![WIRE_VERSION];
         self.update.write(&mut out);
         self.entry.write(&mut out);
         put_hashes(&mut out, &self.entry_proof);
@@ -316,6 +327,7 @@ impl SearchResponse {
     /// [`Error::Decode`].
     pub fn from_bytes(bytes: &[u8], log_key: &IdentityKey) -> Result<Self> {
         let mut r = Reader::new(bytes);
+        read_version(&mut r)?;
         let v = Self {
             update: HeadUpdate::read(&mut r, log_key)?,
             entry: LogEntry::read(&mut r)?,
@@ -326,13 +338,14 @@ impl SearchResponse {
     }
 }
 
-/// Most entries in one monitoring or audit answer.
-const MAX_ENTRIES: u32 = 1 << 16;
+/// Most entries in one monitoring or audit answer. Longer histories are
+/// fetched in batches (each audit batch ends at a historical head).
+pub const MAX_ENTRIES: u32 = 1 << 16;
 
 impl MonitorResponse {
     /// Encode (SPEC §27.6).
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::new();
+        let mut out = alloc::vec![WIRE_VERSION];
         self.update.write(&mut out);
         put_u64(&mut out, self.start);
         put_u32(&mut out, self.entries.len() as u32);
@@ -351,6 +364,7 @@ impl MonitorResponse {
     /// [`Error::Decode`].
     pub fn from_bytes(bytes: &[u8], log_key: &IdentityKey) -> Result<Self> {
         let mut r = Reader::new(bytes);
+        read_version(&mut r)?;
         let update = HeadUpdate::read(&mut r, log_key)?;
         let start = r.u64()?;
         let n = r.u32()?;
@@ -372,7 +386,7 @@ impl MonitorResponse {
 impl AuditResponse {
     /// Encode (SPEC §27.6).
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::new();
+        let mut out = alloc::vec![WIRE_VERSION];
         self.head.write(&mut out);
         put_u64(&mut out, self.start);
         put_u32(&mut out, self.entries.len() as u32);
@@ -389,6 +403,7 @@ impl AuditResponse {
     /// [`Error::Decode`].
     pub fn from_bytes(bytes: &[u8], log_key: &IdentityKey) -> Result<Self> {
         let mut r = Reader::new(bytes);
+        read_version(&mut r)?;
         let head = TreeHead::read(&mut r, log_key)?;
         let start = r.u64()?;
         let n = r.u32()?;
@@ -397,5 +412,60 @@ impl AuditResponse {
         }
         let entries = (0..n).map(|_| LogEntry::read(&mut r)).collect::<Result<Vec<_>>>()?;
         finish(r, Self { head, start, entries })
+    }
+}
+
+/// Known-answer vectors (SPEC §27.11). Frozen, so any change to a domain
+/// label, field order or hash layout fails here. The hash values were
+/// reproduced independently from the SPEC text by
+/// `kt/vectors/check_vectors.py` (Python `hashlib` only).
+#[cfg(test)]
+mod vectors {
+    use super::*;
+    use crate::log_tree;
+    use crate::prefix_tree::{build, empty_hashes};
+
+    fn hex(h: &[u8]) -> alloc::string::String {
+        use core::fmt::Write;
+        let mut s = alloc::string::String::new();
+        for b in h {
+            let _ = write!(s, "{b:02x}");
+        }
+        s
+    }
+
+    fn identity() -> IdentityKey {
+        // A classic encoding keeps the vector short; the format is the same
+        // for hybrid keys (`Enc(IK)` is length-prefixed).
+        IdentityKey::from_classic_bytes(&[
+            0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7, 0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64, 0x07, 0x3a, 0x0e, 0xe1,
+            0x72, 0xf3, 0xda, 0xa6, 0x23, 0x25, 0xaf, 0x02, 0x1a, 0x68, 0xf7, 0x07, 0x51, 0x1a,
+        ])
+        .expect("RFC 8032 test 1 public key")
+    }
+
+    #[test]
+    fn known_answers() {
+        let got = [
+            hex(&search_key(b"alice")),
+            hex(&commitment(&[7; 32], b"alice", 3, &identity())),
+            hex(&empty_hashes()[256]),
+            hex(&log_tree::root(&[
+                LogEntry { timestamp_ms: 1, prefix_root: [1; 32] }.leaf_hash(),
+                LogEntry { timestamp_ms: 2, prefix_root: [2; 32] }.leaf_hash(),
+                LogEntry { timestamp_ms: 3, prefix_root: [3; 32] }.leaf_hash(),
+            ])),
+            hex(&build::root(&[([0x00; 32], [1; 32]), ([0x80; 32], [2; 32])], &empty_hashes())),
+            hex(&TreeHead::tbs(3, &[9; 32])),
+        ];
+        let want = [
+            "cff12af99be0e4d9c156f551324c77f98a3180c11e82f8cbabe7d6a7577dbe86",
+            "3018dbf7b2b24e1ba71ac82655a986b5a064c532cf7e7dbe301b3eb287c0b0d8",
+            "cd79c8a48e07b8bb22867112887b9119fae6c630fde88aef82c0ab4a4a73ed68",
+            "e3178708ea9f9135c540d0dd5581d6494c8ba6ab1ec8887580bae1ce347f0abe",
+            "899fa99e16fbe3ab499599fd8ae2e2e82f3baadac92c588ebfde81de194b1f1a",
+            "7071726174636865745f6b745f76315f5472656548656164f00100000000000000030909090909090909090909090909090909090909090909090909090909090909",
+        ];
+        assert_eq!(got.iter().map(|s| s.as_str()).collect::<Vec<_>>(), want);
     }
 }

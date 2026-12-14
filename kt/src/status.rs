@@ -29,9 +29,14 @@ pub enum LogCheck {
     Different,
     /// The contact has no key in the log (they may not use it).
     NotListed,
-    /// The log's answer failed verification. Warn, and keep the error for
-    /// a report: unless it is a clock problem, the log misbehaved.
+    /// The log's answer failed verification in a way that shows the log
+    /// misbehaved ([`Error::is_warning`]). Warn, and keep the answer for a
+    /// report.
     Failed(Error),
+    /// The check could not be completed for a reason that is probably not
+    /// an attack: a lagging replica, a clock problem, or an app bug. Retry;
+    /// warn only if it persists.
+    Unavailable(Error),
     /// No check was made (offline, or the app does not use a log).
     NotChecked,
 }
@@ -41,7 +46,8 @@ impl LogCheck {
     /// session) with the outcome of [`crate::Verifier::search`].
     pub fn of(presented: &IdentityKey, outcome: Result<Option<SearchResult>, Error>) -> Self {
         match outcome {
-            Err(e) => LogCheck::Failed(e),
+            Err(e) if e.is_warning() => LogCheck::Failed(e),
+            Err(e) => LogCheck::Unavailable(e),
             Ok(None) => LogCheck::NotListed,
             Ok(Some(r)) if r.identity == *presented => LogCheck::Matches { version: r.version },
             Ok(Some(_)) => LogCheck::Different,

@@ -79,6 +79,7 @@ jobs:
       - run: cd kt && cargo fmt --check
       - run: cd kt && cargo clippy --all-targets --all-features -- -D warnings
       - run: cd kt && cargo test --all-features
+      - run: python3 kt/vectors/check_vectors.py
       - run: cd kt && cargo doc --no-deps --all-features
         env: { RUSTDOCFLAGS: -D warnings }
       - run: cd kt && cargo build --target thumbv7em-none-eabihf
@@ -111,8 +112,8 @@ jobs:
       # Two minutes per target on every PR; longer runs belong in a nightly job.
       - run: |
           cd fuzz
-          mkdir -p corpus/pq_session_decrypt
-          for t in wire_decode session_decrypt session_accept storage_import pq_session_decrypt; do
+          mkdir -p corpus/pq_session_decrypt corpus/kt_decode
+          for t in wire_decode session_decrypt session_accept storage_import pq_session_decrypt kt_decode; do
             cargo +nightly fuzz run "$t" "corpus/$t" -- -max_total_time=120 -max_len=16384
           done
 
@@ -126,5 +127,8 @@ jobs:
         with: { arguments: "--features aes-gcm,experimental-spqr" }
       - uses: EmbarkStudios/cargo-deny-action@v2
         with: { arguments: "--all-features --config deny-libcrux.toml" }
+      # pqratchet-kt is its own workspace with its own Cargo.lock.
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with: { manifest-path: kt/Cargo.toml, arguments: "--all-features --config deny.toml" }
       - uses: rustsec/audit-check@v2
         with: { token: "${{ secrets.GITHUB_TOKEN }}" }

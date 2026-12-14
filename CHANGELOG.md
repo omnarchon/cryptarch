@@ -18,9 +18,16 @@ All notable changes are listed here. The format follows
 - `LogCheck` and `ContactVerification` show "verified by log" separately
   from "verified in person" (safety numbers).
 - Feature `reference-log`: an in-memory reference log for tests and demos.
-- `tests/lying_server.rs`: a log that lies in eleven ways, each caught.
+- `tests/lying_server.rs`: a log that lies in many ways, each caught.
+- Owner monitoring: freshness check against frozen or stalled answers,
+  several announced keys (retries), `start_at` for new devices, sticky
+  incidents with `acknowledge`. `Error::kind()` separates evidence and
+  misbehaviour from transient, clock and caller errors.
+- Version byte on every message and on stored monitors; known-answer
+  vectors with an independent Python check; `kt_decode` fuzz target.
 - Core crate: `Purpose::TransparencyTreeHead` and
-  `IdentityKeyPair::sign_tree_head` (hybrid keys only).
+  `IdentityKeyPair::sign_tree_head` (hybrid keys only). `Purpose` is now
+  `#[non_exhaustive]`.
 
 ### Added: hybrid post-quantum identities (v2 roadmap, Phase 1; SPEC §26)
 - **Hybrid identities.** `IdentityKeyPair::generate` now makes an Ed25519 +

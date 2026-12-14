@@ -75,6 +75,7 @@ impl ReferenceLog {
 
     /// An exact copy of this log, including its signing key. Tests use it
     /// to play a log that shows different clients different histories.
+    #[cfg(feature = "test-util")]
     pub fn fork(&self) -> Self {
         let key = IdentityKeyPair::from_secret_bytes(&self.key.to_secret_bytes())
             .unwrap_or_else(|_| unreachable!("a key's own encoding always parses"));
@@ -95,21 +96,29 @@ impl ReferenceLog {
     ///
     /// # Errors
     ///
-    /// [`Error::Decode`] for an empty or over-long label.
+    /// [`Error::InvalidLabel`] for an empty or over-long label.
     pub fn publish<R: CryptoRng + ?Sized>(&mut self, label: &[u8], identity: &IdentityKey, rng: &mut R) -> Result<u32> {
         check_label(label)?;
         let key = search_key(label);
         let version = self.current.get(&key).map_or(0, |v| v.version.saturating_add(1));
-        self.set(label, version, identity, rng)?;
+        self.insert(label, version, identity, rng);
         Ok(version)
     }
 
+    fn insert<R: CryptoRng + ?Sized>(&mut self, label: &[u8], version: u32, identity: &IdentityKey, rng: &mut R) {
+        let mut opening = [0u8; 32];
+        rng.fill_bytes(&mut opening);
+        let c = commitment(&opening, label, version, identity);
+        self.current.insert(search_key(label), Value { version, identity: identity.clone(), opening, commitment: c });
+    }
+
     /// Set `label` to exactly `(version, identity)`. Only for building
-    /// misbehaving logs in tests.
+    /// misbehaving logs in tests (feature `test-util`).
     ///
     /// # Errors
     ///
-    /// [`Error::Decode`] for an empty or over-long label.
+    /// [`Error::InvalidLabel`] for an empty or over-long label.
+    #[cfg(feature = "test-util")]
     pub fn set<R: CryptoRng + ?Sized>(
         &mut self,
         label: &[u8],
@@ -118,20 +127,21 @@ impl ReferenceLog {
         rng: &mut R,
     ) -> Result<()> {
         check_label(label)?;
-        let mut opening = [0u8; 32];
-        rng.fill_bytes(&mut opening);
-        let c = commitment(&opening, label, version, identity);
-        self.current.insert(search_key(label), Value { version, identity: identity.clone(), opening, commitment: c });
+        self.insert(label, version, identity, rng);
         Ok(())
     }
 
-    /// Remove `label`. Only for building misbehaving logs in tests.
+    /// Remove `label`. Only for building misbehaving logs in tests
+    /// (feature `test-util`).
+    #[cfg(feature = "test-util")]
     pub fn remove(&mut self, label: &[u8]) {
         self.current.remove(&search_key(label));
     }
 
     /// Close an epoch: append one log entry with the current prefix root
-    /// and sign the new head.
+    /// and sign the new head. A log must seal at least once per client
+    /// `max_age_ms` (default 24 hours) even with no changes, or searches
+    /// fail with `Stale` and owners' monitors report `Stale`.
     ///
     /// # Errors
     ///
@@ -227,15 +237,21 @@ impl ReferenceLog {
         Ok(MonitorResponse { update, start, entries })
     }
 
-    /// Answer an auditor: every entry from `start` up to the newest head.
+    /// Answer an auditor: up to `max` entries from `start` (and at most
+    /// [`crate::MAX_ENTRIES`]), with the head signed when the last of them
+    /// was added.
     ///
     /// # Errors
     ///
-    /// [`Error::BadRange`] before the first seal or if `start` is past the end.
-    pub fn audit(&self, start: u64) -> Result<AuditResponse> {
-        let head = self.head().ok_or(Error::BadRange)?.clone();
+    /// [`Error::BadRange`] if `start` is not before the end, or `max` is 0.
+    pub fn audit(&self, start: u64, max: usize) -> Result<AuditResponse> {
         let s = usize::try_from(start).map_err(|_| Error::BadRange)?;
-        let entries = self.entries.get(s..).ok_or(Error::BadRange)?.to_vec();
-        Ok(AuditResponse { head, start, entries })
+        let max = max.min(crate::MAX_ENTRIES as usize);
+        if s >= self.entries.len() || max == 0 {
+            return Err(Error::BadRange);
+        }
+        let end = self.entries.len().min(s + max);
+        let head = self.heads[end - 1].clone();
+        Ok(AuditResponse { head, start, entries: self.entries[s..end].to_vec() })
     }
 }

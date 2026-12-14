@@ -1,6 +1,6 @@
 //! A walk through key transparency with a lying server.
 //!
-//! `cargo run --example kt_demo --features reference-log`
+//! `cargo run --example kt_demo --features test-util`
 
 use chacha20::ChaCha20Rng;
 use pqratchet::{IdentityKeyPair, SafetyNumber};
@@ -48,7 +48,7 @@ fn main() -> Result<(), pqratchet_kt::Error> {
     let (Some(a), Some(b)) = (alice_view.head(), bob_view.head()) else { return Ok(()) };
     println!("Gossip between Alice and Bob: {:?}", compare_heads(log.public_key(), a, b, &[]));
     let mut auditor = Auditor::new(config)?;
-    auditor.update(&log.audit(0)?, now + 1000)?;
+    auditor.update(&log.audit(0, usize::MAX)?, now + 1000)?;
     println!("Auditor on Bob's head: {:?}", auditor.vouch(b));
 
     // If instead the server logs Mallory's key for everyone, Alice's monitor fires.

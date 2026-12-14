@@ -11,6 +11,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 pqratchet = { path = "..", features = ["experimental-spqr"] }
+pqratchet-kt = { path = "../kt" }
 chacha20 = { version = "0.10.2", default-features = false, features = ["rng"] }
 rand_core = { version = "0.10.1", default-features = false }
 
@@ -48,6 +49,13 @@ bench = false
 [[bin]]
 name = "pq_session_decrypt"
 path = "fuzz_targets/pq_session_decrypt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kt_decode"
+path = "fuzz_targets/kt_decode.rs"
 test = false
 doc = false
 bench = false

@@ -1,6 +1,7 @@
 # pqratchet-kt
 
-**Experimental, unaudited.** Key transparency for
+**Experimental, unaudited, and the wire format is a prototype** (see
+SPEC §27.10). Key transparency for
 [pqratchet](../README.md) hybrid identities (v2 roadmap, Phase 4).
 
 A key-transparency log publishes every user's identity key in an
@@ -10,26 +11,32 @@ for Alice:
 - **Bob** checks that the key he was given is the one the log shows
   everyone: `Verifier::search`.
 - **Alice** checks her own label in every log entry and gets an alarm if a
-  key she never published appears: `Monitor`.
+  key she never published appears: `Monitor`. Her app must also warn if
+  monitoring falls behind (`Monitor::checked_through_ms`).
 - **Clients and auditors** check that everyone sees the same log:
   `Verifier::check_peer_head`, `compare_heads`, `Auditor`.
 
 Log signatures are hybrid Ed25519 + ML-DSA-65. The design follows the
 shape of IETF KEYTRANS, with the differences listed in
 [SPEC §27](../docs/SPEC.md#27-key-transparency-v2-roadmap-phase-4); the
-largest is that labels are not hidden behind a VRF.
+largest is that labels are not hidden behind a VRF. Clients must derive
+labels themselves (from the username or phone number the user sees),
+never take them from the server.
 
 The `reference-log` feature adds `reference::ReferenceLog`, an in-memory
-log for tests and demos. Running a production log is the app's job.
+log for tests and demos; `test-util` adds the methods that fake a lying
+log. Running a production log is the app's job.
 
 ```sh
 cargo test --all-features
-cargo run --example kt_demo --features reference-log
+cargo run --example kt_demo --features test-util
+python3 vectors/check_vectors.py   # recompute the known-answer vectors
 ```
 
-`tests/lying_server.rs` plays a log that lies in each way we know of
-(unlogged fake key, logged fake key then reverted, same-version swap,
-removal, squatting, split view, rollback, stale answers, forged heads and
-proofs) and checks that a client catches it.
+`tests/lying_server.rs` plays a log that lies in each of the ways listed
+there (unlogged fake key, logged fake key then reverted, same-version
+swap, removal, squatting, split view, rollback, stale answers, forged
+heads and proofs, frozen or stalled monitoring) and checks that a client
+catches it, plus regression tests for the PR 5 review.
 
 Licensed under Apache-2.0 or MIT, at your option.

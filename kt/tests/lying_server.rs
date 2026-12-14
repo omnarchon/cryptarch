@@ -7,7 +7,8 @@ use chacha20::ChaCha20Rng;
 use pqratchet::{IdentityKey, IdentityKeyPair};
 use pqratchet_kt::reference::ReferenceLog;
 use pqratchet_kt::{
-    Auditor, ContactVerification, Error, LogCheck, LogConfig, Lookup, Monitor, SearchResponse, Verifier, compare_heads,
+    AuditResponse, Auditor, ContactVerification, Error, ErrorKind, HeadUpdate, LogCheck, LogConfig, LogEntry, Lookup,
+    Monitor, MonitorResponse, SearchResponse, Verifier, compare_heads,
 };
 use rand_core::SeedableRng;
 
@@ -93,7 +94,7 @@ fn honest_log_works_end_to_end() {
 
     // An auditor following the log vouches for both clients' heads.
     let mut auditor = Auditor::new(config(&w.log)).expect("auditor");
-    auditor.update(&w.log.audit(0).expect("audit"), T0 + 2 * HOUR).expect("audit ok");
+    auditor.update(&w.log.audit(0, usize::MAX).expect("audit"), T0 + 2 * HOUR).expect("audit ok");
     assert_eq!(auditor.vouch(bv.head().expect("head")), Ok(true));
     assert_eq!(auditor.vouch(av.head().expect("head")), Ok(true));
 }
@@ -137,7 +138,9 @@ fn logged_fake_key_is_caught_by_the_owner() {
     w.log.seal(T0 + 2 * HOUR, &mut w.rng).expect("seal");
 
     assert_eq!(monitor_once(&w, &mut am, &mut av, T0 + 2 * HOUR), Err(Error::UnexpectedValue));
-    // The monitor did not move past the bad entry, so it keeps failing.
+    let incident = am.incident().expect("incident").clone();
+    assert_eq!((incident.entry, incident.found), (1, Some((1, w.mallory.clone()))));
+    // The alarm stays until the app acknowledges it.
     assert_eq!(am.next_entry(), 1);
     assert_eq!(monitor_once(&w, &mut am, &mut av, T0 + 3 * HOUR), Err(Error::UnexpectedValue));
 }
@@ -202,19 +205,25 @@ fn split_view_is_caught_by_gossip_auditors_and_consistency() {
     // 1. Gossip: two signed heads, same size, different roots.
     assert_eq!(compare_heads(w.log.public_key(), &bob_head, &alice_head, &[]), Err(Error::Fork));
     assert_eq!(bv.check_peer_head(&alice_head, &[]), Err(Error::Fork));
+    assert_eq!(Error::Fork.kind(), ErrorKind::Evidence);
 
     // 2. An auditor following the honest log refutes Bob's head.
     let mut auditor = Auditor::new(config(&w.log)).expect("auditor");
-    auditor.update(&w.log.audit(0).expect("audit"), T0 + HOUR).expect("audit ok");
+    auditor.update(&w.log.audit(0, usize::MAX).expect("audit"), T0 + HOUR).expect("audit ok");
     assert_eq!(auditor.vouch(&bob_head), Err(Error::Fork));
 
     // 3. The server cannot later move Bob back to the honest log.
     w.log.seal(T0 + 2 * HOUR, &mut w.rng).expect("seal");
     let r = w.log.search(b"alice", bv.known_size()).expect("search");
     assert_eq!(bv.search(b"alice", &r, T0 + 2 * HOUR), Err(Error::Inconsistent));
-    // Nor with a head of a different size from the fork's history.
+    // Nor can anyone produce a consistency proof from Bob's head to the
+    // honest one; a wrong proof is "unproven", not yet evidence.
     let honest_head = w.log.head().expect("head").clone();
-    assert_eq!(bv.check_peer_head(&honest_head, &w.log.consistency(2, 3)), Err(Error::Fork));
+    assert_eq!(bv.check_peer_head(&honest_head, &w.log.consistency(2, 3)), Err(Error::Unproven));
+    // Directly offering Bob the honest head of his own size is equivocation.
+    let honest2 = w.log.head_at(2).expect("head").clone();
+    let upd = HeadUpdate { head: honest2, consistency: Vec::new() };
+    assert_eq!(bv.update_head(&upd), Err(Error::Fork));
 }
 
 /// Showing an old key: rolling back the head, or serving an old answer.
@@ -313,7 +322,7 @@ fn timestamps_must_not_go_backwards() {
     w.log.seal(T0 - HOUR, &mut w.rng).expect("seal");
     assert_eq!(monitor_once(&w, &mut am, &mut av, T0), Err(Error::BadTimestamp));
     let mut auditor = Auditor::new(config(&w.log)).expect("auditor");
-    assert_eq!(auditor.update(&w.log.audit(0).expect("audit"), T0), Err(Error::BadTimestamp));
+    assert_eq!(auditor.update(&w.log.audit(0, usize::MAX).expect("audit"), T0), Err(Error::BadTimestamp));
 }
 
 #[test]
@@ -322,18 +331,223 @@ fn auditor_rejects_entries_that_do_not_match_the_root() {
     alice_setup(&mut w);
     w.log.seal(T0 + 1, &mut w.rng).expect("seal");
     let mut a = Auditor::new(config(&w.log)).expect("auditor");
-    let mut r = w.log.audit(0).expect("audit");
+    let mut r = w.log.audit(0, usize::MAX).expect("audit");
     r.entries[0].prefix_root[3] ^= 1;
     assert_eq!(a.update(&r, T0 + 1), Err(Error::Inconsistent));
-    let mut r = w.log.audit(0).expect("audit");
+    let mut r = w.log.audit(0, usize::MAX).expect("audit");
     r.entries.pop();
     assert_eq!(a.update(&r, T0 + 1), Err(Error::BadRange));
-    a.update(&w.log.audit(0).expect("audit"), T0 + 1).expect("ok");
+    a.update(&w.log.audit(0, usize::MAX).expect("audit"), T0 + 1).expect("ok");
     // Incremental update.
     w.log.seal(T0 + 2, &mut w.rng).expect("seal");
-    a.update(&w.log.audit(a.size()).expect("audit"), T0 + 2).expect("incremental");
+    a.update(&w.log.audit(a.size(), usize::MAX).expect("audit"), T0 + 2).expect("incremental");
     assert_eq!(a.size(), 3);
     // A head from the auditor's future is not judged yet.
     w.log.seal(T0 + 3, &mut w.rng).expect("seal");
     assert_eq!(a.vouch(w.log.head().expect("head")), Ok(false));
+}
+
+// ---------------------------------------------------------------------------
+// Regression tests for the PR 5 review (probes p1 to p9).
+
+const DAY: u64 = 24 * HOUR;
+
+fn key(seed: u8) -> IdentityKey {
+    let mut rng = ChaCha20Rng::from_seed([seed; 32]);
+    IdentityKeyPair::generate(&mut rng).public().clone()
+}
+
+/// p1: a log that freezes the owner's monitor on an old head is caught by
+/// the freshness check once `max_age` passes.
+#[test]
+fn review_p1_frozen_monitor_reports_stale() {
+    let mut w = world();
+    let (mut am, mut av) = alice_setup(&mut w);
+    w.log.publish(b"alice", &w.mallory, &mut w.rng).expect("swap");
+    w.log.seal(T0 + HOUR, &mut w.rng).expect("seal");
+    let frozen = MonitorResponse {
+        update: HeadUpdate { head: w.log.head_at(1).expect("h1").clone(), consistency: Vec::new() },
+        start: am.next_entry(),
+        entries: Vec::new(),
+    };
+    // Within max_age this is indistinguishable from a quiet log...
+    assert!(am.verify(&mut av, &frozen, T0 + HOUR).expect("fresh enough").caught_up);
+    // ...but not a month later.
+    assert_eq!(am.verify(&mut av, &frozen, T0 + 30 * DAY), Err(Error::Stale));
+    assert_eq!(am.checked_through_ms(), T0);
+}
+
+/// p2: an answer with no entries although the head has more is refused.
+#[test]
+fn review_p2_stalled_monitor_is_refused() {
+    let mut w = world();
+    let (mut am, mut av) = alice_setup(&mut w);
+    w.log.publish(b"alice", &w.mallory, &mut w.rng).expect("swap");
+    w.log.seal(T0 + HOUR, &mut w.rng).expect("seal");
+    av.search(b"bob", &w.log.search(b"bob", av.known_size()).expect("s"), T0 + HOUR).expect("search ok");
+    let stalled = MonitorResponse {
+        update: HeadUpdate { head: w.log.head().expect("h").clone(), consistency: Vec::new() },
+        start: am.next_entry(),
+        entries: Vec::new(),
+    };
+    assert_eq!(am.verify(&mut av, &stalled, T0 + DAY), Err(Error::BadRange));
+    assert_eq!(monitor_once(&w, &mut am, &mut av, T0 + DAY), Err(Error::UnexpectedValue));
+}
+
+/// p3: a registration retry with a second key does not raise an alarm,
+/// whichever of the two lands last.
+#[test]
+fn review_p3_retry_with_another_key_is_accepted() {
+    let mut w = world();
+    let retry = key(3);
+    let mut am = Monitor::new(b"alice").expect("m");
+    am.expect(w.alice.clone());
+    w.log.publish(b"alice", &w.alice, &mut w.rng).expect("p");
+    am.expect(retry.clone());
+    w.log.publish(b"alice", &retry, &mut w.rng).expect("p");
+    w.log.seal(T0, &mut w.rng).expect("seal");
+    w.log.seal(T0 + 1, &mut w.rng).expect("seal");
+    let mut av = verifier(&w.log);
+    let r = w.log.monitor(b"alice", 0, 0, 100).expect("m");
+    am.verify(&mut av, &r, T0 + 1).expect("no false alarm");
+    assert_eq!(am.current(), Some((1, &retry)));
+    // The superseded first key may not come back later.
+    w.log.set(b"alice", 2, &w.alice.clone(), &mut w.rng).expect("set");
+    w.log.seal(T0 + 2, &mut w.rng).expect("seal");
+    assert_eq!(monitor_once(&w, &mut am, &mut av, T0 + 2), Err(Error::UnexpectedValue));
+}
+
+/// p4: a new device starts where the owner confirmed their history.
+#[test]
+fn review_p4_new_device_starts_at_a_confirmed_entry() {
+    let mut w = world();
+    let alice2 = key(4);
+    w.log.publish(b"alice", &w.alice, &mut w.rng).expect("p");
+    w.log.seal(T0, &mut w.rng).expect("seal");
+    w.log.publish(b"alice", &alice2, &mut w.rng).expect("rotate");
+    w.log.seal(T0 + HOUR, &mut w.rng).expect("seal");
+    let mut av = verifier(&w.log);
+    let mut am = Monitor::start_at(b"alice", 2, Some((1, alice2.clone()))).expect("m");
+    w.log.seal(T0 + 2 * HOUR, &mut w.rng).expect("seal");
+    let r = w.log.monitor(b"alice", 2, 0, 100).expect("m");
+    assert!(am.verify(&mut av, &r, T0 + 2 * HOUR).expect("ok").caught_up);
+}
+
+/// p5: a missing or corrupted gossip proof is `Unproven`, not `Fork`.
+#[test]
+fn review_p5_bad_gossip_proof_is_unproven() {
+    let mut w = world();
+    alice_setup(&mut w);
+    w.log.seal(T0 + 1, &mut w.rng).expect("seal");
+    w.log.seal(T0 + 2, &mut w.rng).expect("seal");
+    let key = w.log.public_key().clone();
+    let h1 = w.log.head_at(1).expect("h1").clone();
+    let h3 = w.log.head_at(3).expect("h3").clone();
+    assert_eq!(compare_heads(&key, &h1, &h3, &w.log.consistency(1, 3)), Ok(()));
+    assert_eq!(compare_heads(&key, &h1, &h3, &[]), Err(Error::Unproven));
+    let mut bad = w.log.consistency(1, 3);
+    bad[0][0] ^= 1;
+    assert_eq!(compare_heads(&key, &h1, &h3, &bad), Err(Error::Unproven));
+    assert!(!Error::Unproven.is_warning());
+    // A client with no head compares nothing.
+    assert_eq!(verifier(&w.log).check_peer_head(&h3, &[]), Ok(false));
+}
+
+/// p6: a caller's bad label is a caller error, not a log warning.
+#[test]
+fn review_p6_bad_label_is_a_caller_error() {
+    let mut w = world();
+    alice_setup(&mut w);
+    let mut bv = verifier(&w.log);
+    let r = w.log.search(b"alice", 0).expect("s");
+    let out = bv.search(&[b'a'; 256], &r, T0);
+    assert_eq!(out, Err(Error::InvalidLabel));
+    assert_eq!(Error::InvalidLabel.kind(), ErrorKind::Caller);
+    assert_eq!(LogCheck::of(&w.alice, out), LogCheck::Unavailable(Error::InvalidLabel));
+    assert_eq!(Monitor::new(&[]).err(), Some(Error::InvalidLabel));
+}
+
+/// p7: an auditor far behind catches up in batches against historical heads.
+#[test]
+fn review_p7_auditor_catches_up_in_batches() {
+    let mut w = world();
+    alice_setup(&mut w);
+    for i in 1..10 {
+        w.log.seal(T0 + i, &mut w.rng).expect("seal");
+    }
+    let mut a = Auditor::new(config(&w.log)).expect("auditor");
+    while a.size() < w.log.size() {
+        a.update(&w.log.audit(a.size(), 3).expect("audit"), T0 + 10).expect("batch");
+    }
+    assert_eq!(a.size(), 10);
+    assert_eq!(a.vouch(w.log.head().expect("h")), Ok(true));
+    // Oversized batches still do not decode.
+    let entry = LogEntry { timestamp_ms: T0, prefix_root: [0; 32] };
+    let big = AuditResponse { head: w.log.head().expect("h").clone(), start: 0, entries: vec![entry; 65_537] };
+    assert_eq!(AuditResponse::from_bytes(&big.to_bytes(), w.log.public_key()), Err(Error::Decode));
+}
+
+/// p8: a lagging replica is transient, not a warning.
+#[test]
+fn review_p8_lagging_replica_is_not_a_warning() {
+    let mut w = world();
+    alice_setup(&mut w);
+    let replica = w.log.fork();
+    w.log.seal(T0 + HOUR, &mut w.rng).expect("seal");
+    let mut bv = verifier(&w.log);
+    bv.search(b"alice", &w.log.search(b"alice", 0).expect("s"), T0 + HOUR).expect("primary");
+    let out = bv.search(b"alice", &replica.search(b"alice", bv.known_size()).expect("s"), T0 + HOUR);
+    assert_eq!(out, Err(Error::Rollback));
+    assert!(!LogCheck::of(&w.alice, out).is_warning());
+}
+
+/// p9: after acknowledging an incident, monitoring continues and catches
+/// the next change; the owner's re-announced key is accepted.
+#[test]
+fn review_p9_monitoring_continues_after_acknowledge() {
+    let mut w = world();
+    let (mut am, mut av) = alice_setup(&mut w);
+    w.log.set(b"alice", 0, &w.mallory.clone(), &mut w.rng).expect("swap");
+    w.log.seal(T0 + HOUR, &mut w.rng).expect("seal");
+    for i in 2..5 {
+        w.log.seal(T0 + i * HOUR, &mut w.rng).expect("seal");
+    }
+    assert_eq!(monitor_once(&w, &mut am, &mut av, T0 + 5 * HOUR), Err(Error::UnexpectedValue));
+    assert_eq!(monitor_once(&w, &mut am, &mut av, T0 + 5 * HOUR), Err(Error::UnexpectedValue));
+    let incident = am.acknowledge().expect("incident");
+    assert_eq!(incident.entry, 1);
+    monitor_once(&w, &mut am, &mut av, T0 + 5 * HOUR).expect("entries 2..5 checked");
+    assert_eq!(am.next_entry(), 5);
+    // The owner republishes; that is accepted. A second swap is flagged.
+    am.expect(w.alice.clone());
+    w.log.publish(b"alice", &w.alice.clone(), &mut w.rng).expect("republish");
+    w.log.seal(T0 + 6 * HOUR, &mut w.rng).expect("seal");
+    monitor_once(&w, &mut am, &mut av, T0 + 6 * HOUR).expect("republish accepted");
+    assert_eq!(am.current(), Some((1, &w.alice)));
+    w.log.publish(b"alice", &w.mallory.clone(), &mut w.rng).expect("swap again");
+    w.log.seal(T0 + 7 * HOUR, &mut w.rng).expect("seal");
+    assert_eq!(monitor_once(&w, &mut am, &mut av, T0 + 7 * HOUR), Err(Error::UnexpectedValue));
+    // The incident survives a restart.
+    let restored = Monitor::from_bytes(&am.to_bytes()).expect("decode");
+    assert_eq!(restored, am);
+}
+
+#[test]
+fn verifier_resumes_from_a_saved_head() {
+    let mut w = world();
+    alice_setup(&mut w);
+    let mut bv = verifier(&w.log);
+    bv.search(b"alice", &w.log.search(b"alice", 0).expect("s"), T0).expect("ok");
+    let saved = bv.head().expect("head").to_bytes();
+    w.log.seal(T0 + HOUR, &mut w.rng).expect("seal");
+    let head = pqratchet_kt::TreeHead::from_bytes(&saved, w.log.public_key()).expect("decode");
+    let mut resumed = Verifier::resume(config(&w.log), head).expect("resume");
+    let upd = HeadUpdate { head: w.log.head().expect("h").clone(), consistency: w.log.consistency(1, 2) };
+    resumed.update_head(&upd).expect("extends");
+    assert_eq!(resumed.known_size(), 2);
+    // Resuming from a head signed by someone else fails.
+    let mut rng = ChaCha20Rng::from_seed([8; 32]);
+    let mut other = ReferenceLog::new(IdentityKeyPair::generate(&mut rng)).expect("log");
+    let h = other.seal(T0, &mut rng).expect("seal");
+    assert_eq!(Verifier::resume(config(&w.log), h).err(), Some(Error::BadSignature));
 }

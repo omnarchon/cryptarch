@@ -16,6 +16,9 @@ default = []
 # A small in-memory log server, for tests and for apps to build against.
 # Not a production log: it keeps every epoch's state in memory.
 reference-log = []
+# Adds ReferenceLog::{set, remove, fork}, which exist only to fake a
+# misbehaving log in tests.
+test-util = ["reference-log"]
 
 [dependencies]
 pqratchet = { path = ".." }
@@ -27,7 +30,7 @@ chacha20 = { version = "0.10.2", default-features = false, features = ["rng"] }
 
 [[test]]
 name = "lying_server"
-required-features = ["reference-log"]
+required-features = ["test-util"]
 
 [[test]]
 name = "codec"
@@ -35,7 +38,7 @@ required-features = ["reference-log"]
 
 [[example]]
 name = "kt_demo"
-required-features = ["reference-log"]
+required-features = ["test-util"]
 
 [[example]]
 name = "kt_sizes"
