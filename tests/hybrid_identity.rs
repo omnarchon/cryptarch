@@ -896,3 +896,16 @@ fn handshake_layer_reports_version_and_signature() {
     ad.extend_from_slice(&bob.id.public().to_bytes());
     assert_eq!(b_out.associated_data, ad);
 }
+
+// ---------------------------------------------------------------------------
+// Key-transparency tree-head signatures (SPEC §27.5)
+
+#[test]
+fn tree_head_signatures_are_hybrid_only_and_purpose_bound() {
+    let log = hybrid();
+    let sig = log.sign_tree_head(b"tbs", &mut rng()).expect("sign");
+    assert_eq!(log.public().verify(Purpose::TransparencyTreeHead, b"tbs", &sig), Ok(()));
+    assert_eq!(log.public().verify(Purpose::TransparencyTreeHead, b"tbx", &sig), Err(Error::InvalidSignature));
+    assert_eq!(log.public().verify(Purpose::SignedPreKey, b"tbs", &sig), Err(Error::InvalidSignature));
+    assert_eq!(classic().sign_tree_head(b"tbs", &mut rng()).err(), Some(Error::InvalidKey));
+}

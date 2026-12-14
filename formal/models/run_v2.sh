@@ -1,24 +1,36 @@
 #!/bin/sh
 # Run the v2 (hybrid identity) handshake model, SPEC §26.9. Needs proverif
 # 2.05 and cpp. Results: ../results-v2/<scenario>.txt and summary.txt.
-# Default: the two scenarios that terminate (a few minutes). SC_EDBROKEN
-# and SC_KEMBROKEN do not terminate yet; pass them by name to try:
-#   PV_TIMEOUT=2400 sh formal/models/run_v2.sh SC_EDBROKEN
+# A scenario is one or more macros joined by '+', e.g. SC_EDBROKEN+REQSIG.
+# Default: every scenario below plus identity_upgrade.pvm, 4 at a time
+# (about a minute on 4 cores).
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 out="$here/../results-v2"; gen="$out/generated"
 mkdir -p "$gen"
-scenarios=${*:-SC_NONE SC_MLDSABROKEN}
+scenarios=${*:-"SC_NONE SC_MLDSABROKEN SC_EDBROKEN SC_KEMBROKEN SC_MLDSABROKEN+SC_KEMBROKEN SC_EDBROKEN+REQSIG SC_EDBROKEN+SC_MLDSABROKEN SC_EDBROKEN+SC_KEMBROKEN"}
+jobs="$gen/jobs.txt"; : > "$jobs"
 for sc in $scenarios; do
   n="pqxdh-v2-$sc"
-  cpp -P -undef -traditional-cpp "-D$sc" "$here/pqxdh_v2.pvm" > "$gen/$n.pv"
-  ( timeout "${PV_TIMEOUT:-3600}" proverif "$gen/$n.pv" > "$out/$n.txt" 2>&1; echo "exit $?" >> "$out/$n.txt" ) &
+  defs=$(echo "$sc" | tr '+' '\n' | sed 's/^/-D/' | tr '\n' ' ')
+  # shellcheck disable=SC2086
+  cpp -P -undef -traditional-cpp $defs "$here/pqxdh_v2.pvm" > "$gen/$n.pv"
+  echo "$n" >> "$jobs"
 done
-wait
+# Identity upgrade (SPEC §26.6) and pin check, only with the default set.
+if [ $# -eq 0 ]; then
+  for sc in SC_NONE SC_MLDSABROKEN SC_EDBROKEN; do
+    n="upgrade-$sc"
+    cpp -P -undef -traditional-cpp "-D$sc" "$here/identity_upgrade.pvm" > "$gen/$n.pv"
+    echo "$n" >> "$jobs"
+  done
+fi
+export gen out
+xargs -P 4 -I{} sh -c 'timeout "${PV_TIMEOUT:-1800}" proverif "$gen/{}.pv" > "$out/{}.txt" 2>&1; echo "exit $?" >> "$out/{}.txt"' < "$jobs"
 : > "$out/summary.txt"
-for sc in $scenarios; do
-  f="$out/pqxdh-v2-$sc.txt"
-  echo "== pqxdh-v2-$sc ($(tail -1 "$f"))" >> "$out/summary.txt"
+while read -r n; do
+  f="$out/$n.txt"
+  echo "== $n ($(tail -1 "$f"))" >> "$out/summary.txt"
   grep -E '^(RESULT|Error)' "$f" >> "$out/summary.txt"
-done
+done < "$jobs"
 cat "$out/summary.txt"

@@ -19,13 +19,38 @@ All notable changes are listed here. The format follows
   counter); `import_encrypted(key, blob, last_save_marker)` refuses an
   older blob, or a blob of an earlier session with the same contact
   (`StaleState`), which would otherwise reuse message keys and nonces.
-  `decrypt` and `accept_session` return no plaintext for cover messages. Rotation deletes signed and last-resort prekeys older
-  than one rotation. Secret buffers are wiped across the UniFFI and Wasm
+  `decrypt` and `accept_session` return no plaintext for cover messages.
+  Rotation deletes signed and last-resort prekeys older than one
+  rotation. Secret buffers are wiped across the UniFFI and Wasm
   boundaries.
 - **Budgets in CI:** a full hybrid handshake plus post-quantum-ratchet
   chat must fit a 192 KiB stack and 384 KiB peak heap; the Wasm module
   must stay under 480,000 bytes (431 KB today).
 
+### Added: key transparency (v2 roadmap, Phase 4; SPEC §27)
+- **New crate `pqratchet-kt`** (`kt/`, not published yet): a client-side
+  verifier for a key-transparency log of hybrid identity keys. Search
+  (inclusion and absence proofs for a contact's current key), owner
+  monitoring of every log entry, RFC 9162 consistency checks between tree
+  heads, gossip (`compare_heads`) and an `Auditor`. Log tree heads are
+  signed with hybrid Ed25519 + ML-DSA-65 keys. Structure follows IETF
+  KEYTRANS; the differences (no VRF, so labels are not hidden; owners
+  check every entry) are listed in SPEC §27.1.
+- `LogCheck` and `ContactVerification` show "verified by log" separately
+  from "verified in person" (safety numbers).
+- Feature `reference-log`: an in-memory reference log for tests and demos.
+- `tests/lying_server.rs`: a log that lies in many ways, each caught.
+- Owner monitoring: freshness check against frozen or stalled answers,
+  several announced keys (retries), `start_at` for new devices, sticky
+  incidents with `acknowledge` (the owner's key stays the baseline and
+  the label is reported `disputed` until it returns), `withdraw` for
+  cancelled registrations. `Error::kind()` separates evidence and
+  misbehaviour from transient, clock and caller errors.
+- Version byte on every message and on stored monitors; known-answer
+  vectors with an independent Python check; `kt_decode` fuzz target.
+- Core crate: `Purpose::TransparencyTreeHead` and
+  `IdentityKeyPair::sign_tree_head` (hybrid keys only). `Purpose` is now
+  `#[non_exhaustive]`.
 ### Added: less metadata (v2 roadmap, Phase 6; SPEC §29, docs/METADATA.md)
 - **Padding, on by default for hybrid identities.** Sessions frame every message (`type ||
   content || 0x80 00…`) and pad it to a size bucket before encryption:
