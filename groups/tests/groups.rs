@@ -1,0 +1,408 @@
+#![allow(missing_docs, clippy::unwrap_used)]
+
+mod common;
+
+use common::*;
+use pqratchet::IdentityKeyPair;
+use pqratchet_groups::*;
+
+const SUITES: [GroupSuite; 2] = [GroupSuite::XWingMlDsa44, GroupSuite::MlKem768MlDsa65];
+
+#[test]
+fn classic_identity_is_refused() {
+    #[allow(deprecated)]
+    let classic = IdentityKeyPair::generate_classic(&mut rng());
+    assert_eq!(GroupClient::new(classic, GroupSuite::default()).unwrap_err(), GroupError::ClassicIdentity);
+}
+
+#[test]
+fn three_members_chat_in_both_suites() {
+    for suite in SUITES {
+        let mut ds = MemoryDeliveryService::new();
+        let mut ms = group_of(3, suite, &mut ds);
+        assert_converged(&[&ms[0], &ms[1], &ms[2]]);
+        assert_eq!(ms[0].g().epoch(), 1);
+
+        ms[1].send(&mut ds, b"from bob");
+        ms[2].send(&mut ds, b"from carol");
+        let a = ms[0].sync(&ds);
+        assert_eq!(texts(a), vec![b"from bob".to_vec(), b"from carol".to_vec()]);
+        let mut ids = ms[0].g().members().unwrap();
+        ids.sort_by_key(|k| k.to_bytes());
+        let mut want: Vec<_> = ms.iter().map(|m| m.client.identity().clone()).collect();
+        want.sort_by_key(|k| k.to_bytes());
+        assert_eq!(ids, want);
+    }
+}
+
+#[test]
+fn sender_identity_is_the_hybrid_identity() {
+    let mut ds = MemoryDeliveryService::new();
+    let mut ms = group_of(2, GroupSuite::default(), &mut ds);
+    ms[0].send(&mut ds, b"hi");
+    match ms[1].sync(&ds).pop().unwrap().unwrap() {
+        GroupEvent::Message { sender, .. } => {
+            assert_eq!(&sender, ms[0].client.identity());
+            assert!(sender.is_hybrid());
+        }
+        e => panic!("{e:?}"),
+    }
+}
+
+#[test]
+fn removed_member_cannot_read_new_messages() {
+    let mut ds = MemoryDeliveryService::new();
+    let mut ms = group_of(3, GroupSuite::default(), &mut ds);
+    let carol = ms[2].client.identity().clone();
+    let out = ms[0].op(|g, c| g.remove(c, std::slice::from_ref(&carol))).unwrap();
+    {
+        let (a, _) = ms.split_at_mut(1);
+        a[0].commit(&mut ds, &out);
+    }
+    match ms[1].sync(&ds).pop().unwrap().unwrap() {
+        GroupEvent::Commit(s) => {
+            assert_eq!(s.removed, vec![carol.clone()]);
+            assert!(!s.self_removed);
+        }
+        e => panic!("{e:?}"),
+    }
+    match ms[2].sync(&ds).pop().unwrap().unwrap() {
+        GroupEvent::Commit(s) => assert!(s.self_removed),
+        e => panic!("{e:?}"),
+    }
+    assert!(!ms[2].g().is_active());
+    assert_eq!(ms[2].op(|g, c| g.encrypt(c, b"x")).unwrap_err(), GroupError::NotAMember);
+
+    ms[0].send(&mut ds, b"after carol left");
+    assert_eq!(texts(ms[1].sync(&ds)), vec![b"after carol left".to_vec()]);
+    let r = ms[2].sync(&ds);
+    assert!(r[0].is_err(), "removed member decrypted a new message");
+    assert_eq!(ms[0].g().members().unwrap().len(), 2);
+}
+
+#[test]
+fn update_changes_epoch_secrets() {
+    let mut ds = MemoryDeliveryService::new();
+    let mut ms = group_of(3, GroupSuite::default(), &mut ds);
+    let before = ms[0].g().epoch_authenticator();
+    let out = ms[1].op(|g, c| g.update(c)).unwrap();
+    ms[1].commit(&mut ds, &out);
+    for i in [0, 2] {
+        match ms[i].sync(&ds).pop().unwrap().unwrap() {
+            GroupEvent::Commit(s) => assert_eq!(&s.committer, ms[1].client.identity()),
+            e => panic!("{e:?}"),
+        }
+    }
+    assert_converged(&[&ms[0], &ms[1], &ms[2]]);
+    assert_ne!(ms[0].g().epoch_authenticator(), before);
+}
+
+#[test]
+fn concurrent_commits_one_wins_and_all_converge() {
+    let mut ds = MemoryDeliveryService::new();
+    let mut ms = group_of(4, GroupSuite::default(), &mut ds);
+    // Bob and Carol both commit in epoch 1.
+    let ob = ms[1].op(|g, c| g.update(c)).unwrap();
+    let oc = ms[2].op(|g, c| g.update(c)).unwrap();
+    assert_eq!(ms[1].commit(&mut ds, &ob), CommitDecision::Accepted);
+    assert_eq!(ms[2].commit(&mut ds, &oc), CommitDecision::Rejected);
+    for i in [0, 2, 3] {
+        for e in ms[i].sync(&ds) {
+            assert!(matches!(e.unwrap(), GroupEvent::Commit(_)));
+        }
+    }
+    assert_converged(&[&ms[0], &ms[1], &ms[2], &ms[3]]);
+    // Carol retries in the new epoch.
+    let oc = ms[2].op(|g, c| g.update(c)).unwrap();
+    assert_eq!(ms[2].commit(&mut ds, &oc), CommitDecision::Accepted);
+    for i in [0, 1, 3] {
+        ms[i].sync(&ds).into_iter().for_each(|e| {
+            e.unwrap();
+        });
+    }
+    assert_converged(&[&ms[0], &ms[1], &ms[2], &ms[3]]);
+    assert_eq!(ms[0].g().epoch(), 3);
+}
+
+#[test]
+fn pending_commit_blocks_new_operations() {
+    let mut ds = MemoryDeliveryService::new();
+    let mut ms = group_of(2, GroupSuite::default(), &mut ds);
+    let _ = ms[0].op(|g, c| g.update(c)).unwrap();
+    assert_eq!(ms[0].op(|g, c| g.encrypt(c, b"x")).unwrap_err(), GroupError::PendingCommit);
+    assert_eq!(ms[0].op(|g, c| g.update(c)).unwrap_err(), GroupError::PendingCommit);
+    ms[0].op(|g, c| g.discard_pending_commit(c)).unwrap();
+    ms[0].op(|g, c| g.encrypt(c, b"x")).unwrap();
+}
+
+#[test]
+fn out_of_order_messages_within_and_across_epochs() {
+    let mut ds = MemoryDeliveryService::new();
+    let mut ms = group_of(2, GroupSuite::default(), &mut ds);
+    let (a, b) = ms.split_at_mut(1);
+    let (a, b) = (&mut a[0], &mut b[0]);
+    let m: Vec<Vec<u8>> = (0..4).map(|i| a.op(|g, c| g.encrypt(c, &[i])).unwrap()).collect();
+    // Within an epoch: 3, 0, 2, 1.
+    for i in [3usize, 0, 2] {
+        match b.op(|g, c| g.process(c, &m[i])).unwrap() {
+            GroupEvent::Message { plaintext, .. } => assert_eq!(plaintext, vec![i as u8]),
+            e => panic!("{e:?}"),
+        }
+    }
+    // Across an epoch: Bob commits before reading message 1.
+    let out = b.op(|g, c| g.update(c)).unwrap();
+    b.commit(&mut ds, &out);
+    a.sync(&ds).into_iter().for_each(|e| {
+        e.unwrap();
+    });
+    match b.op(|g, c| g.process(c, &m[1])).unwrap() {
+        GroupEvent::Message { plaintext, .. } => assert_eq!(plaintext, vec![1]),
+        e => panic!("{e:?}"),
+    }
+    // Replays are refused.
+    assert!(b.op(|g, c| g.process(c, &m[1])).is_err());
+}
+
+#[test]
+fn tampered_message_is_refused() {
+    let mut ds = MemoryDeliveryService::new();
+    let mut ms = group_of(2, GroupSuite::default(), &mut ds);
+    let mut ct = ms[0].op(|g, c| g.encrypt(c, b"hello")).unwrap();
+    let n = ct.len();
+    ct[n - 5] ^= 1;
+    assert!(ms[1].op(|g, c| g.process(c, &ct)).is_err());
+}
+
+#[test]
+fn message_for_another_group_is_refused() {
+    let mut ds = MemoryDeliveryService::new();
+    let mut g1 = group_of(2, GroupSuite::default(), &mut ds);
+    let mut ds2 = MemoryDeliveryService::new();
+    let mut g2 = group_of(2, GroupSuite::default(), &mut ds2);
+    let ct = g1[0].op(|g, c| g.encrypt(c, b"x")).unwrap();
+    assert_eq!(g2[1].op(|g, c| g.process(c, &ct)).unwrap_err(), GroupError::WrongGroup);
+    assert_eq!(g2[1].op(|g, c| g.process(c, b"garbage")).unwrap_err(), GroupError::Malformed);
+}
+
+#[test]
+fn key_package_of_other_suite_is_refused() {
+    let mut ds = MemoryDeliveryService::new();
+    let mut ms = group_of(1, GroupSuite::XWingMlDsa44, &mut ds);
+    let other = Member::new(GroupSuite::MlKem768MlDsa65);
+    let kp = other.client.key_package().unwrap();
+    assert_eq!(ms[0].op(|g, c| g.add(c, &[kp])).unwrap_err(), GroupError::WrongCipherSuite);
+}
+
+#[test]
+fn moderate_group_of_fifty() {
+    let mut ds = MemoryDeliveryService::new();
+    let mut ms = group_of(50, GroupSuite::default(), &mut ds);
+    ms[17].send(&mut ds, b"hello all");
+    for (i, m) in ms.iter_mut().enumerate() {
+        if i != 17 {
+            assert_eq!(texts(m.sync(&ds)), vec![b"hello all".to_vec()]);
+        }
+    }
+    // Remove ten members, then a member far down the tree updates.
+    let gone: Vec<_> = ms[40..].iter().map(|m| m.client.identity().clone()).collect();
+    let out = ms[0].op(|g, c| g.remove(c, &gone)).unwrap();
+    ms[0].commit(&mut ds, &out);
+    for m in ms.iter_mut().skip(1) {
+        m.sync(&ds).into_iter().for_each(|e| {
+            e.unwrap();
+        });
+    }
+    let out = ms[33].op(|g, c| g.update(c)).unwrap();
+    ms[33].commit(&mut ds, &out);
+    for (i, m) in ms[..40].iter_mut().enumerate() {
+        if i != 33 {
+            m.sync(&ds).into_iter().for_each(|e| {
+                e.unwrap();
+            });
+        }
+    }
+    let refs: Vec<&Member> = ms[..40].iter().collect();
+    assert_converged(&refs);
+    assert_eq!(ms[0].g().members().unwrap().len(), 40);
+}
+
+#[test]
+fn late_message_is_attributed_to_its_real_sender_after_leaf_reuse() {
+    // Carol sends in epoch 1, is removed, and Dave takes her leaf. Bob reads
+    // Carol's message only after both commits: it must say Carol, not Dave.
+    let mut ds = MemoryDeliveryService::new();
+    let mut ms = group_of(3, GroupSuite::default(), &mut ds);
+    let carol = ms[2].client.identity().clone();
+    let late = ms[2].op(|g, c| g.encrypt(c, b"from carol")).unwrap();
+    let out = ms[0].op(|g, c| g.remove(c, std::slice::from_ref(&carol))).unwrap();
+    ms[0].commit(&mut ds, &out);
+    let dave = Member::new(GroupSuite::default());
+    let out = ms[0].op(|g, c| g.add(c, &[dave.client.key_package().unwrap()])).unwrap();
+    ms[0].commit(&mut ds, &out);
+    ms[1].sync(&ds).into_iter().for_each(|e| {
+        e.unwrap();
+    });
+    assert_eq!(ms[1].g().epoch(), 3);
+    match ms[1].op(|g, c| g.process(c, &late)) {
+        Ok(GroupEvent::Message { sender, plaintext, sender_removed, .. }) => {
+            assert!(sender_removed);
+            assert_eq!(plaintext, b"from carol");
+            assert_eq!(sender, carol);
+            assert_ne!(&sender, dave.client.identity());
+        }
+        // Also acceptable: the old epoch's keys are gone.
+        Err(e) => assert_eq!(e, GroupError::CannotDecrypt),
+        Ok(e) => panic!("{e:?}"),
+    }
+}
+
+#[test]
+fn group_ids_are_random() {
+    let mut ds = MemoryDeliveryService::new();
+    let mut a = group_of(1, GroupSuite::default(), &mut ds);
+    let mut b = group_of(1, GroupSuite::default(), &mut ds);
+    assert_eq!(a[0].g().group_id().len(), 32);
+    assert_ne!(a[0].g().group_id(), b[0].g().group_id());
+}
+
+#[test]
+fn removed_member_who_keeps_sending_is_flagged() {
+    let mut ds = MemoryDeliveryService::new();
+    let mut ms = group_of(3, GroupSuite::default(), &mut ds);
+    let carol = ms[2].client.identity().clone();
+    let out = ms[0].op(|g, c| g.remove(c, std::slice::from_ref(&carol))).unwrap();
+    assert_eq!(out.removed, vec![carol.clone()]);
+    ms[0].commit(&mut ds, &out);
+    ms[1].sync(&ds).into_iter().for_each(|e| {
+        e.unwrap();
+    });
+    // Carol ignores the removal commit and keeps posting in epoch 1.
+    let ct = ms[2].op(|g, c| g.encrypt(c, b"still here")).unwrap();
+    match ms[1].op(|g, c| g.process(c, &ct)).unwrap() {
+        GroupEvent::Message { sender, epoch, sender_removed, .. } => {
+            assert_eq!(sender, carol);
+            assert_eq!(epoch, 1);
+            assert!(sender_removed);
+        }
+        e => panic!("{e:?}"),
+    }
+    // A current member's message is not flagged.
+    ms[0].send(&mut ds, b"hi");
+    match ms[1].sync(&ds).pop().unwrap().unwrap() {
+        GroupEvent::Message { epoch, sender_removed, .. } => {
+            assert_eq!(epoch, 2);
+            assert!(!sender_removed);
+        }
+        e => panic!("{e:?}"),
+    }
+}
+
+#[test]
+fn signer_rotation_moves_the_leaf_and_keeps_the_identity() {
+    let mut ds = MemoryDeliveryService::new();
+    let mut ms = group_of(2, GroupSuite::default(), &mut ds);
+    let before = ms[1].client.credential_not_after();
+    ms[1].client.rotate_signer().unwrap();
+    assert!(ms[1].client.credential_not_after() >= before);
+    // Still able to send under the old leaf key until the update.
+    ms[1].send(&mut ds, b"old key");
+    assert_eq!(texts(ms[0].sync(&ds)), vec![b"old key".to_vec()]);
+    let out = ms[1].op(|g, c| g.update(c)).unwrap();
+    ms[1].commit(&mut ds, &out);
+    match ms[0].sync(&ds).pop().unwrap().unwrap() {
+        GroupEvent::Commit(s) => assert_eq!(&s.committer, ms[1].client.identity()),
+        e => panic!("{e:?}"),
+    }
+    ms[1].send(&mut ds, b"new key");
+    match ms[0].sync(&ds).pop().unwrap().unwrap() {
+        GroupEvent::Message { sender, sender_removed, .. } => {
+            assert_eq!(&sender, ms[1].client.identity());
+            assert!(!sender_removed);
+        }
+        e => panic!("{e:?}"),
+    }
+    assert_converged(&[&ms[0], &ms[1]]);
+    // New key packages use the new key.
+    ms[1].client.key_package().unwrap();
+}
+
+fn short_lived(secs: u64) -> Member {
+    let client =
+        GroupClient::with_validity(IdentityKeyPair::generate(&mut rng()), GroupSuite::default(), secs).unwrap();
+    Member { client, group: None, cursor: 0 }
+}
+
+fn wait_past_expiry() {
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+}
+
+#[test]
+fn expired_member_must_rotate_before_committing() {
+    let mut ds = MemoryDeliveryService::new();
+    let mut alice = short_lived(1);
+    let mut bob = Member::new(GroupSuite::default());
+    bob.publish(&mut ds);
+    alice.create(&ds);
+    let kp = ds.fetch_key_package(bob.client.identity()).unwrap();
+    let out = alice.op(|g, c| g.add(c, &[kp])).unwrap();
+    alice.commit(&mut ds, &out);
+    bob.join(&mut ds);
+
+    wait_past_expiry();
+    // Refused locally, so the group is never split and nobody is blamed.
+    assert_eq!(alice.op(|g, c| g.update(c)).unwrap_err(), GroupError::CredentialExpired);
+    assert_eq!(
+        alice.op(|g, c| g.remove(c, &[bob.client.identity().clone()])).unwrap_err(),
+        GroupError::CredentialExpired
+    );
+    // Sending still works, and receivers accept it (no clock check on them).
+    alice.send(&mut ds, b"still talking");
+    assert_eq!(texts(bob.sync(&ds)), vec![b"still talking".to_vec()]);
+    // After rotating, the update goes through and Bob accepts it.
+    alice.client.rotate_signer().unwrap();
+    let out = alice.op(|g, c| g.update(c)).unwrap();
+    assert_eq!(alice.commit(&mut ds, &out), CommitDecision::Accepted);
+    match bob.sync(&ds).pop().unwrap().unwrap() {
+        GroupEvent::Commit(s) => assert_eq!(&s.committer, alice.client.identity()),
+        e => panic!("{e:?}"),
+    }
+    assert_converged(&[&alice, &bob]);
+}
+
+#[test]
+fn late_member_accepts_an_add_made_while_the_credential_was_valid() {
+    let mut ds = MemoryDeliveryService::new();
+    let mut ms = group_of(2, GroupSuite::default(), &mut ds);
+    let carol = short_lived(1);
+    let out = ms[0].op(|g, c| g.add(c, &[carol.client.key_package().unwrap()])).unwrap();
+    assert_eq!(ms[0].commit(&mut ds, &out), CommitDecision::Accepted);
+    wait_past_expiry(); // Bob was offline (or his clock runs ahead).
+    match ms[1].sync(&ds).pop().unwrap().unwrap() {
+        GroupEvent::Commit(s) => assert_eq!(s.added, vec![carol.client.identity().clone()]),
+        e => panic!("{e:?}"),
+    }
+    assert_converged(&[&ms[0], &ms[1]]);
+}
+
+#[test]
+fn replayed_commit_with_rewritten_epoch() {
+    let mut ds = MemoryDeliveryService::new();
+    let mut ms = group_of(2, GroupSuite::default(), &mut ds);
+    let gid = ms[0].g().group_id().to_vec();
+    let out = ms[0].op(|g, c| g.update(c)).unwrap();
+    assert_eq!(ms[0].commit(&mut ds, &out), CommitDecision::Accepted);
+    ms[1].sync(&ds).into_iter().for_each(|e| {
+        e.unwrap();
+    });
+    let epoch = ms[0].g().epoch();
+    // version(2) wire_format(2) group_id(1 + 32) epoch(8)
+    let mut forged = out.commit.clone();
+    forged[37..45].copy_from_slice(&epoch.to_be_bytes());
+    assert!(delivery::is_commit_for(&forged, &gid, epoch));
+    // An outsider is refused by the server's membership check.
+    assert!(matches!(ds.submit_commit(&gid, epoch, b"outsider", &forged, None), Err(GroupError::Delivery(_))));
+    // If it does get in (say, via a member's device), members say so plainly.
+    let d = ms[0].client.device_id().to_vec();
+    assert_eq!(ds.submit_commit(&gid, epoch, &d, &forged, None).unwrap(), CommitDecision::Accepted);
+    assert_eq!(ms[1].sync(&ds).pop().unwrap().unwrap_err(), GroupError::UnreadableCommit);
+}

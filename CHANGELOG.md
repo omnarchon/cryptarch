@@ -6,6 +6,41 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added: post-quantum group chats on MLS (v2 roadmap, Phase 5; SPEC §28)
+- **New crate `pqratchet-groups`** (`groups/`, experimental, not published
+  yet): MLS (RFC 9420) via OpenMLS 0.9.2 with the draft hybrid suite
+  `MLS_128_MLKEM768X25519_CHACHA20POLY1305_SHA384_MLDSA44` by default
+  (or ML-KEM-768 + ML-DSA-65). `GroupClient`, `Group::create / join / add /
+  remove / update / encrypt / process`, and a `DeliveryService` trait with
+  an in-memory implementation.
+- **Hybrid identities as MLS credentials** (credential type `0xF0A5`): a
+  composite Ed25519 + ML-DSA-65 signature binds each leaf signature key to
+  the member's pqratchet identity, checked on every key package, commit,
+  proposal and Welcome; identity changes, external senders and
+  group-context changes are refused. Credentials expire (30 days by
+  default); `GroupClient::rotate_signer` replaces the leaf signing key and
+  the next `Group::update` moves each group to it.
+- Hardening from review: a refused commit returns `CommitRefused` naming
+  the committer; the delivery service refuses bytes that are not a commit
+  for the group and epoch; `add` / `remove` / `update` no longer sweep in
+  other members' pending proposals (`commit_pending_proposals` does that,
+  reporting who is added and removed); messages carry their `epoch` and a
+  `sender_removed` flag; application messages are padded to 256 bytes;
+  group ids are random; CI runs `cargo audit` on the groups crate.
+- Hardening from the second review: credential expiry is judged only when
+  making a commit (an expired member must rotate first; members processing
+  late never refuse an add that was valid when made); a commit that cannot
+  be read returns `UnreadableCommit`; the in-memory delivery service accepts
+  commits only from group members; a failed commit leaves nothing pending.
+  SPEC §28 documents that the delivery service must authenticate senders
+  itself and name who submitted an unreadable commit (so the group is
+  re-created without them), and that expiry binds only honest committers.
+- `IdentityKeyPair::sign_group_credential` and `keys::Purpose::GroupCredential`
+  (context `pqratchet_v2_GroupCredential`) in the main crate.
+- Tests for interop with plain OpenMLS, impostor attacks by malicious
+  members, concurrent commits and a 1,000-member group; measured sizes
+  (a key package is about 14 KB, an application message about 2.6 KB).
+
 ### Added: key transparency (v2 roadmap, Phase 4; SPEC §27)
 - **New crate `pqratchet-kt`** (`kt/`, not published yet): a client-side
   verifier for a key-transparency log of hybrid identity keys. Search
