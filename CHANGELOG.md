@@ -6,6 +6,18 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added: language bindings (v2 roadmap, Phase 7; `bindings/`)
+- **One facade, four languages.** `pqratchet-embed` wraps the core in a
+  small byte-oriented API (identities, prekey stores with ready-to-serve
+  bundles, sessions, encrypted export/import) with stable error codes.
+  Swift and Kotlin bindings via UniFFI 0.33, a C API with a cbindgen
+  header, and an npm package via wasm-bindgen with an IndexedDB storage
+  adapter and a browser demo. A separate Cargo workspace: the core crate
+  is unchanged.
+- **Budgets in CI:** a full hybrid handshake plus post-quantum-ratchet
+  chat must fit a 192 KiB stack and 384 KiB peak heap; the Wasm module
+  must stay under 480,000 bytes (402 KB today).
+
 ### Added: hybrid post-quantum identities (v2 roadmap, Phase 1; SPEC §26)
 - **Hybrid identities.** `IdentityKeyPair::generate` now makes an Ed25519 +
   ML-DSA-65 identity. Prekey signatures are RFC 10073 composite signatures

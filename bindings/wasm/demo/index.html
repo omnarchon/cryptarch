@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pqratchet browser demo</title>
+<style>
+  body { font: 15px/1.45 system-ui, sans-serif; margin: 2rem auto; max-width: 60rem; padding: 0 1rem; color: #1d2433; }
+  .warn { background: #fff4e5; border: 1px solid #f0b46a; padding: .6rem .9rem; border-radius: 6px; }
+  .panes { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-top: 1rem; }
+  .pane { border: 1px solid #d5dae3; border-radius: 8px; padding: .8rem; }
+  .log { height: 14rem; overflow-y: auto; background: #f6f8fb; border-radius: 6px; padding: .5rem; font-size: 14px; }
+  .log p { margin: .2rem 0; }
+  .me { color: #1f5fbf; } .sys { color: #6b7280; font-style: italic; }
+  form { display: flex; gap: .5rem; margin-top: .5rem; } input { flex: 1; padding: .4rem; }
+  code { font-size: 13px; word-break: break-all; }
+</style>
+</head>
+<body>
+<h1>pqratchet in the browser</h1>
+<p class="warn"><strong>Experimental and unaudited.</strong> This page runs both people in one tab to show the API; a real app would send the bytes through a server.</p>
+<p>Safety number: <code id="safety">…</code></p>
+<div class="panes">
+  <div class="pane"><h2>Alice</h2><div class="log" id="log-alice"></div>
+    <form id="form-alice"><input aria-label="Alice's message" autocomplete="off"><button>Send</button></form></div>
+  <div class="pane"><h2>Bob</h2><div class="log" id="log-bob"></div>
+    <form id="form-bob"><input aria-label="Bob's message" autocomplete="off"><button>Send</button></form></div>
+</div>
+<p class="sys" id="status">Loading…</p>
+<script type="module">
+import init, { Identity, PreKeyStore, Session, generateStorageKey } from "../pkg/pqratchet.js";
+import { PqIndexedDbStore } from "../pkg/indexeddb-store.js";
+
+await init();
+const enc = (s) => new TextEncoder().encode(s), dec = (b) => new TextDecoder().decode(b);
+const db = await PqIndexedDbStore.open("pqratchet-demo");
+const key = await db.storageKey(generateStorageKey);
+const say = (who, text, cls = "") => {
+  const p = document.createElement("p"); p.className = cls; p.textContent = text;
+  const log = document.getElementById(`log-${who}`); log.append(p); log.scrollTop = log.scrollHeight;
+};
+
+// Restore both sessions from IndexedDB, or set everything up from scratch.
+let alice = await db.load("alice", Session, key), bob = await db.load("bob", Session, key);
+if (alice && bob) {
+  say("alice", "Session restored from IndexedDB.", "sys"); say("bob", "Session restored from IndexedDB.", "sys");
+} else {
+  const aliceId = Identity.generate(), bobId = Identity.generate();
+  const prekeys = new PreKeyStore(bobId, 1);
+  const upload = prekeys.upload(bobId);
+  say("bob", `Uploaded a ${upload.bundles[0].length}-byte prekey bundle.`, "sys");
+  const started = Session.initiate(aliceId, upload.bundles[0], enc("Hi Bob!"), { postQuantumRatchet: true });
+  alice = started.session;
+  say("alice", "Hi Bob!", "me");
+  const accepted = Session.accept(bobId, prekeys, started.message);
+  bob = accepted.session;
+  say("bob", `Alice: ${dec(accepted.plaintext)}`);
+}
+const save = () => Promise.all([db.save("alice", alice, key), db.save("bob", bob, key)]);
+await save();
+document.getElementById("safety").textContent = alice.safetyNumber().match(/.{5}/g).join(" ");
+
+const people = [["alice", "bob", () => alice, () => bob, "Alice"], ["bob", "alice", () => bob, () => alice, "Bob"]];
+for (const [me, other, mine, theirs, name] of people) {
+  document.getElementById(`form-${me}`).addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const input = e.target.querySelector("input");
+    if (!input.value) return;
+    try {
+      const wire = mine().encrypt(enc(input.value));
+      say(me, input.value, "me");
+      say(other, `${name}: ${dec(theirs().decrypt(wire))}`);
+      document.getElementById("status").textContent = `Last message: ${wire.length} bytes on the wire.`;
+      input.value = "";
+      await save();
+    } catch (err) {
+      say(me, `Error ${err.code ?? ""}: ${err.message}`, "sys");
+    }
+  });
+}
+document.getElementById("status").textContent = "Ready. Messages are end-to-end encrypted in Wasm and saved encrypted in IndexedDB.";
+</script>
+</body>
+</html>

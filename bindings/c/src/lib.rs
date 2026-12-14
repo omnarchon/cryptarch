@@ -1,0 +1,621 @@
+//! C bindings for pqratchet.
+//!
+//! **Experimental. Not audited. Do not use to protect real people yet.**
+//!
+//! A thin layer over `pqratchet-embed`: opaque handles, `PqError` return
+//! codes and caller-owned [`PqBytes`]. The header `include/pqratchet.h` is
+//! generated from this file by cbindgen (`generate-header.sh`), and CI
+//! checks that it is up to date. See the header's preamble for the rules.
+//!
+//! Every entry point catches panics (they become `PQ_ERROR_INTERNAL`), so
+//! no Rust panic ever unwinds into C.
+
+// The whole point of this crate is the C ABI. Every unsafe block below
+// either dereferences a pointer the caller promised is valid (documented on
+// each function) or rebuilds a box this crate created.
+#![allow(unsafe_code)]
+#![allow(clippy::missing_safety_doc)]
+
+use std::ffi::c_char;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+
+use pqratchet_embed::{self as embed, Identity, PqError, PreKeyStore, PreKeyUpload, Session, SessionOptions};
+use zeroize::Zeroize;
+
+/// Success.
+pub const PQ_OK: u32 = 0;
+
+/// Length of a storage key.
+pub const PQ_STORAGE_KEY_LEN: usize = 32;
+
+/// Length of a safety number in digits, without the terminating NUL.
+pub const PQ_SAFETY_NUMBER_LEN: usize = 60;
+
+/// Bytes returned by the library. Release with [`pq_bytes_free`].
+#[repr(C)]
+#[derive(Debug)]
+pub struct PqBytes {
+    /// Start of the data (NULL when `len` is 0).
+    pub ptr: *mut u8,
+    /// Number of bytes.
+    pub len: usize,
+}
+
+impl PqBytes {
+    fn from_vec(v: Vec<u8>) -> Self {
+        if v.is_empty() {
+            return PqBytes { ptr: std::ptr::null_mut(), len: 0 };
+        }
+        let b = v.into_boxed_slice();
+        let len = b.len();
+        PqBytes { ptr: Box::into_raw(b).cast::<u8>(), len }
+    }
+}
+
+/// Options for [`pq_session_initiate`] and [`pq_session_accept`]. Pass NULL
+/// for the defaults (everything off, no pinned identity).
+#[repr(C)]
+#[derive(Debug)]
+pub struct PqSessionOptions {
+    /// Initiator only, EXPERIMENTAL: run the post-quantum (SPQR) ratchet.
+    pub post_quantum_ratchet: bool,
+    /// Initiator only: sign the handshake with the hybrid identity.
+    pub sign_initiator: bool,
+    /// Responder only: refuse unsigned prekey messages.
+    pub require_initiator_signature: bool,
+    /// The contact's pinned public identity key, or NULL.
+    pub pinned_peer: *const u8,
+    /// Length of `pinned_peer`.
+    pub pinned_peer_len: usize,
+}
+
+/// A prekey upload for the server: one-time bundles and a last-resort one.
+#[derive(Debug)]
+pub struct PqUpload(PreKeyUpload);
+
+// ---------------------------------------------------------------- helpers
+
+type FfiResult = Result<(), PqError>;
+
+fn guard(f: impl FnOnce() -> FfiResult) -> u32 {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(Ok(())) => PQ_OK,
+        Ok(Err(e)) => e.code(),
+        Err(_) => PqError::Internal.code(),
+    }
+}
+
+/// Copy an input buffer. NULL is allowed only with length 0.
+unsafe fn input(ptr: *const u8, len: usize) -> Result<Vec<u8>, PqError> {
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+    if ptr.is_null() {
+        return Err(PqError::InvalidArgument);
+    }
+    // SAFETY: the caller promises `ptr` points to `len` readable bytes.
+    Ok(unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec())
+}
+
+unsafe fn obj<'a, T>(ptr: *const T) -> Result<&'a T, PqError> {
+    // SAFETY: the caller promises a live handle from this library, or NULL.
+    unsafe { ptr.as_ref() }.ok_or(PqError::InvalidArgument)
+}
+
+unsafe fn out<'a, T>(ptr: *mut T) -> Result<&'a mut T, PqError> {
+    // SAFETY: the caller promises a writable location, or NULL.
+    unsafe { ptr.as_mut() }.ok_or(PqError::InvalidArgument)
+}
+
+fn handle<T>(a: Arc<T>) -> *mut T {
+    Arc::into_raw(a).cast_mut()
+}
+
+unsafe fn release<T>(ptr: *mut T) {
+    if !ptr.is_null() {
+        // SAFETY: `ptr` came from `handle` and is released once.
+        drop(unsafe { Arc::from_raw(ptr.cast_const()) });
+    }
+}
+
+unsafe fn options(ptr: *const PqSessionOptions) -> Result<SessionOptions, PqError> {
+    // SAFETY: the caller promises a valid options struct, or NULL.
+    let Some(o) = (unsafe { ptr.as_ref() }) else { return Ok(SessionOptions::default()) };
+    let pinned_peer = if o.pinned_peer.is_null() && o.pinned_peer_len == 0 {
+        None
+    } else {
+        // SAFETY: as documented on the struct.
+        Some(unsafe { input(o.pinned_peer, o.pinned_peer_len) }?)
+    };
+    Ok(SessionOptions {
+        post_quantum_ratchet: o.post_quantum_ratchet,
+        sign_initiator: o.sign_initiator,
+        require_initiator_signature: o.require_initiator_signature,
+        pinned_peer,
+    })
+}
+
+// ------------------------------------------------------------ general
+
+/// The API version (bumped on breaking changes).
+#[unsafe(no_mangle)]
+pub extern "C" fn pq_api_version() -> u32 {
+    embed::api_version()
+}
+
+/// A static, NUL-terminated English description of a `PqError` code.
+#[unsafe(no_mangle)]
+pub extern "C" fn pq_error_message(code: u32) -> *const c_char {
+    let s: &'static [u8] = match code {
+        0 => b"ok\0",
+        1 => b"invalid or weak public key\0",
+        2 => b"invalid length\0",
+        3 => b"signature verification failed\0",
+        4 => b"invalid KEM ciphertext\0",
+        5 => b"non-contributory Diffie-Hellman result\0",
+        6 => b"decryption failed\0",
+        7 => b"encryption failed\0",
+        8 => b"unknown or already used prekey\0",
+        9 => b"too many skipped messages\0",
+        10 => b"duplicate or expired message\0",
+        11 => b"cannot send before receiving the first message\0",
+        12 => b"message counter exhausted\0",
+        13 => b"malformed encoding\0",
+        14 => b"unsupported format version\0",
+        15 => b"message too large\0",
+        16 => b"message belongs to a different session\0",
+        17 => b"contact downgraded from a post-quantum identity\0",
+        18 => b"contact identity changed\0",
+        19 => b"storage key must be 32 bytes\0",
+        20 => b"argument out of range\0",
+        99 => b"internal error\0",
+        _ => b"unknown error code\0",
+    };
+    s.as_ptr().cast()
+}
+
+/// Wipe and free bytes returned by the library, and reset `bytes` to empty.
+/// Safe to call on an empty or already-freed `PqBytes`, or with NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_bytes_free(bytes: *mut PqBytes) {
+    // SAFETY: the caller passes a PqBytes this library filled, or NULL.
+    let Some(b) = (unsafe { bytes.as_mut() }) else { return };
+    if !b.ptr.is_null() && b.len != 0 {
+        // SAFETY: `ptr`/`len` came from `PqBytes::from_vec`.
+        let mut boxed = unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(b.ptr, b.len)) };
+        boxed.zeroize();
+    }
+    b.ptr = std::ptr::null_mut();
+    b.len = 0;
+}
+
+/// Write a fresh random storage key to `out` (`PQ_STORAGE_KEY_LEN` bytes).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_generate_storage_key(out_key: *mut u8) -> u32 {
+    guard(|| {
+        if out_key.is_null() {
+            return Err(PqError::InvalidArgument);
+        }
+        let mut key = embed::generate_storage_key();
+        // SAFETY: the caller provides PQ_STORAGE_KEY_LEN writable bytes.
+        unsafe { std::ptr::copy_nonoverlapping(key.as_ptr(), out_key, PQ_STORAGE_KEY_LEN) };
+        key.zeroize();
+        Ok(())
+    })
+}
+
+/// Classify wire bytes (`PqMessageKind`) from their two-byte prefix.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_message_kind(bytes: *const u8, len: usize, out_kind: *mut u32) -> u32 {
+    guard(|| {
+        // SAFETY: documented in the header preamble.
+        let k = embed::message_kind(unsafe { input(bytes, len) }?)?;
+        *unsafe { out(out_kind) }? = k as u32;
+        Ok(())
+    })
+}
+
+// ------------------------------------------------------------ identity
+
+/// Create a new hybrid (post-quantum) identity.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_identity_generate(out_identity: *mut *mut Identity) -> u32 {
+    guard(|| {
+        let o = unsafe { out(out_identity) }?;
+        *o = handle(Identity::generate());
+        Ok(())
+    })
+}
+
+/// Restore an identity saved with [`pq_identity_export`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_identity_import(
+    key: *const u8,
+    key_len: usize,
+    blob: *const u8,
+    blob_len: usize,
+    out_identity: *mut *mut Identity,
+) -> u32 {
+    guard(|| {
+        let o = unsafe { out(out_identity) }?;
+        let id = Identity::import_encrypted(unsafe { input(key, key_len) }?, unsafe { input(blob, blob_len) }?)?;
+        *o = handle(id);
+        Ok(())
+    })
+}
+
+/// Encrypt the private identity for storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_identity_export(
+    identity: *const Identity,
+    key: *const u8,
+    key_len: usize,
+    out_blob: *mut PqBytes,
+) -> u32 {
+    guard(|| {
+        let o = unsafe { out(out_blob) }?;
+        *o = PqBytes::from_vec(unsafe { obj(identity) }?.export_encrypted(unsafe { input(key, key_len) }?)?);
+        Ok(())
+    })
+}
+
+/// The public identity key.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_identity_public_key(identity: *const Identity, out_key: *mut PqBytes) -> u32 {
+    guard(|| {
+        let o = unsafe { out(out_key) }?;
+        *o = PqBytes::from_vec(unsafe { obj(identity) }?.public_key());
+        Ok(())
+    })
+}
+
+/// Free an identity handle (NULL is ignored).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_identity_free(identity: *mut Identity) {
+    unsafe { release(identity) }
+}
+
+// ------------------------------------------------------------ prekeys
+
+/// Create prekeys for `identity` with `one_time_prekeys` one-time prekeys of
+/// each kind. Then call [`pq_prekeys_upload`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_prekeys_new(
+    identity: *const Identity,
+    one_time_prekeys: u32,
+    out_store: *mut *mut PreKeyStore,
+) -> u32 {
+    guard(|| {
+        let o = unsafe { out(out_store) }?;
+        *o = handle(PreKeyStore::new(unsafe { obj(identity) }?, one_time_prekeys)?);
+        Ok(())
+    })
+}
+
+/// Restore prekeys saved with [`pq_prekeys_export`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_prekeys_import(
+    key: *const u8,
+    key_len: usize,
+    blob: *const u8,
+    blob_len: usize,
+    out_store: *mut *mut PreKeyStore,
+) -> u32 {
+    guard(|| {
+        let o = unsafe { out(out_store) }?;
+        *o = handle(PreKeyStore::import_encrypted(unsafe { input(key, key_len) }?, unsafe { input(blob, blob_len) }?)?);
+        Ok(())
+    })
+}
+
+/// Encrypt the private prekeys for storage. Do this after every change,
+/// including after every [`pq_session_accept`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_prekeys_export(
+    store: *const PreKeyStore,
+    key: *const u8,
+    key_len: usize,
+    out_blob: *mut PqBytes,
+) -> u32 {
+    guard(|| {
+        let o = unsafe { out(out_blob) }?;
+        *o = PqBytes::from_vec(unsafe { obj(store) }?.export_encrypted(unsafe { input(key, key_len) }?)?);
+        Ok(())
+    })
+}
+
+/// Everything the server should hold for this user now; replaces its copy.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_prekeys_upload(
+    store: *const PreKeyStore,
+    identity: *const Identity,
+    out_upload: *mut *mut PqUpload,
+) -> u32 {
+    guard(|| {
+        let o = unsafe { out(out_upload) }?;
+        let up = unsafe { obj(store) }?.upload(unsafe { obj(identity) }?)?;
+        *o = Box::into_raw(Box::new(PqUpload(up)));
+        Ok(())
+    })
+}
+
+/// Add `count` one-time prekeys of each kind; upload again afterwards.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_prekeys_add_one_time(
+    store: *const PreKeyStore,
+    identity: *const Identity,
+    count: u32,
+) -> u32 {
+    guard(|| unsafe { obj(store) }?.add_one_time_prekeys(unsafe { obj(identity) }?, count))
+}
+
+/// Rotate the signed and last-resort prekeys; upload again afterwards.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_prekeys_rotate(store: *const PreKeyStore, identity: *const Identity) -> u32 {
+    guard(|| unsafe { obj(store) }?.rotate_signed_prekeys(unsafe { obj(identity) }?))
+}
+
+/// How many one-time bundles remain.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_prekeys_remaining(store: *const PreKeyStore, out_count: *mut u32) -> u32 {
+    guard(|| {
+        let o = unsafe { out(out_count) }?;
+        *o = unsafe { obj(store) }?.one_time_prekeys_remaining()?;
+        Ok(())
+    })
+}
+
+/// Free a prekey store handle (NULL is ignored).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_prekeys_free(store: *mut PreKeyStore) {
+    unsafe { release(store) }
+}
+
+/// Number of one-time bundles in an upload.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_upload_bundle_count(upload: *const PqUpload) -> usize {
+    // SAFETY: a live upload from this library, or NULL.
+    unsafe { upload.as_ref() }.map_or(0, |u| u.0.bundles.len())
+}
+
+/// Borrow one-time bundle `index` of an upload (valid until the upload is
+/// freed). Give each one to at most one person.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_upload_bundle(
+    upload: *const PqUpload,
+    index: usize,
+    out_ptr: *mut *const u8,
+    out_len: *mut usize,
+) -> u32 {
+    guard(|| {
+        let b = unsafe { obj(upload) }?.0.bundles.get(index).ok_or(PqError::InvalidArgument)?;
+        *unsafe { out(out_ptr) }? = b.as_ptr();
+        *unsafe { out(out_len) }? = b.len();
+        Ok(())
+    })
+}
+
+/// Borrow the last-resort bundle of an upload (valid until it is freed).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_upload_last_resort(
+    upload: *const PqUpload,
+    out_ptr: *mut *const u8,
+    out_len: *mut usize,
+) -> u32 {
+    guard(|| {
+        let b = &unsafe { obj(upload) }?.0.last_resort_bundle;
+        *unsafe { out(out_ptr) }? = b.as_ptr();
+        *unsafe { out(out_len) }? = b.len();
+        Ok(())
+    })
+}
+
+/// Free an upload (NULL is ignored).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_upload_free(upload: *mut PqUpload) {
+    if !upload.is_null() {
+        // SAFETY: created by `pq_prekeys_upload` with Box::into_raw.
+        drop(unsafe { Box::from_raw(upload) });
+    }
+}
+
+// ------------------------------------------------------------ sessions
+
+/// Start a session from a bundle and encrypt the first message.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_session_initiate(
+    identity: *const Identity,
+    bundle: *const u8,
+    bundle_len: usize,
+    plaintext: *const u8,
+    plaintext_len: usize,
+    options: *const PqSessionOptions,
+    out_session: *mut *mut Session,
+    out_message: *mut PqBytes,
+) -> u32 {
+    guard(|| {
+        let (os, om) = (unsafe { out(out_session) }?, unsafe { out(out_message) }?);
+        let r = embed::initiate_session(
+            unsafe { obj(identity) }?,
+            unsafe { input(bundle, bundle_len) }?,
+            unsafe { input(plaintext, plaintext_len) }?,
+            unsafe { self::options(options) }?,
+        )?;
+        *os = handle(r.session);
+        *om = PqBytes::from_vec(r.message);
+        Ok(())
+    })
+}
+
+/// Accept a session from a prekey message; returns its plaintext. Save the
+/// prekey store afterwards.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_session_accept(
+    identity: *const Identity,
+    store: *const PreKeyStore,
+    message: *const u8,
+    message_len: usize,
+    options: *const PqSessionOptions,
+    out_session: *mut *mut Session,
+    out_plaintext: *mut PqBytes,
+) -> u32 {
+    guard(|| {
+        let (os, op) = (unsafe { out(out_session) }?, unsafe { out(out_plaintext) }?);
+        let r = embed::accept_session(
+            unsafe { obj(identity) }?,
+            unsafe { obj(store) }?,
+            unsafe { input(message, message_len) }?,
+            unsafe { self::options(options) }?,
+        )?;
+        *os = handle(r.session);
+        *op = PqBytes::from_vec(r.plaintext);
+        Ok(())
+    })
+}
+
+/// Encrypt a message. Save the session afterwards.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_session_encrypt(
+    session: *const Session,
+    plaintext: *const u8,
+    plaintext_len: usize,
+    out_message: *mut PqBytes,
+) -> u32 {
+    guard(|| {
+        let o = unsafe { out(out_message) }?;
+        *o = PqBytes::from_vec(unsafe { obj(session) }?.encrypt(unsafe { input(plaintext, plaintext_len) }?)?);
+        Ok(())
+    })
+}
+
+/// Decrypt a message. On error the session is unchanged. Save the session
+/// afterwards.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_session_decrypt(
+    session: *const Session,
+    message: *const u8,
+    message_len: usize,
+    out_plaintext: *mut PqBytes,
+) -> u32 {
+    guard(|| {
+        let o = unsafe { out(out_plaintext) }?;
+        *o = PqBytes::from_vec(unsafe { obj(session) }?.decrypt(unsafe { input(message, message_len) }?)?);
+        Ok(())
+    })
+}
+
+/// Encrypt the session for storage (overwrite the previous blob).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_session_export(
+    session: *const Session,
+    key: *const u8,
+    key_len: usize,
+    out_blob: *mut PqBytes,
+) -> u32 {
+    guard(|| {
+        let o = unsafe { out(out_blob) }?;
+        *o = PqBytes::from_vec(unsafe { obj(session) }?.export_encrypted(unsafe { input(key, key_len) }?)?);
+        Ok(())
+    })
+}
+
+/// Restore a session saved with [`pq_session_export`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_session_import(
+    key: *const u8,
+    key_len: usize,
+    blob: *const u8,
+    blob_len: usize,
+    out_session: *mut *mut Session,
+) -> u32 {
+    guard(|| {
+        let o = unsafe { out(out_session) }?;
+        *o = handle(Session::import_encrypted(unsafe { input(key, key_len) }?, unsafe { input(blob, blob_len) }?)?);
+        Ok(())
+    })
+}
+
+/// Write the 60-digit safety number and a NUL to `out` (61 bytes).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_session_safety_number(session: *const Session, out_digits: *mut c_char) -> u32 {
+    guard(|| {
+        if out_digits.is_null() {
+            return Err(PqError::InvalidArgument);
+        }
+        let s = unsafe { obj(session) }?.safety_number()?;
+        let b = s.as_bytes();
+        if b.len() != PQ_SAFETY_NUMBER_LEN {
+            return Err(PqError::Internal);
+        }
+        // SAFETY: the caller provides PQ_SAFETY_NUMBER_LEN + 1 writable bytes.
+        unsafe {
+            std::ptr::copy_nonoverlapping(b.as_ptr().cast::<c_char>(), out_digits, b.len());
+            *out_digits.add(b.len()) = 0;
+        }
+        Ok(())
+    })
+}
+
+/// The contact's public identity key (pin it).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_session_remote_identity(session: *const Session, out_key: *mut PqBytes) -> u32 {
+    guard(|| {
+        let o = unsafe { out(out_key) }?;
+        *o = PqBytes::from_vec(unsafe { obj(session) }?.remote_identity()?);
+        Ok(())
+    })
+}
+
+/// Whether the post-quantum ratchet runs in this session.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_session_has_post_quantum_ratchet(session: *const Session, out_flag: *mut bool) -> u32 {
+    guard(|| {
+        let o = unsafe { out(out_flag) }?;
+        *o = unsafe { obj(session) }?.has_post_quantum_ratchet()?;
+        Ok(())
+    })
+}
+
+/// Free a session handle (NULL is ignored).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_session_free(session: *mut Session) {
+    unsafe { release(session) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_messages_match_the_facade() {
+        let all = [
+            PqError::InvalidKey,
+            PqError::InvalidLength,
+            PqError::InvalidSignature,
+            PqError::InvalidCiphertext,
+            PqError::NonContributoryDh,
+            PqError::Decrypt,
+            PqError::Encrypt,
+            PqError::UnknownPreKey,
+            PqError::TooManySkippedMessages,
+            PqError::DuplicateMessage,
+            PqError::NoSendingChain,
+            PqError::CounterExhausted,
+            PqError::Malformed,
+            PqError::UnsupportedVersion,
+            PqError::MessageTooLarge,
+            PqError::WrongSession,
+            PqError::Downgrade,
+            PqError::IdentityChanged,
+            PqError::InvalidStorageKey,
+            PqError::InvalidArgument,
+            PqError::Internal,
+        ];
+        for e in all {
+            // SAFETY: pq_error_message returns a static NUL-terminated string.
+            let s = unsafe { std::ffi::CStr::from_ptr(pq_error_message(e.code())) };
+            assert_eq!(s.to_str().ok(), Some(e.message()));
+        }
+    }
+}
