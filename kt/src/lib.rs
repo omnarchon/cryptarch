@@ -1,0 +1,55 @@
+//! Key transparency for pqratchet (roadmap Phase 4, SPEC §27).
+//!
+//! **Experimental and unaudited.** The format may change.
+//!
+//! A key-transparency log publishes every user's identity key in an
+//! append-only structure, so that a server cannot quietly hand Bob a fake
+//! key for Alice:
+//!
+//! * Bob's app checks that the key it was given is the one the log shows
+//!   ([`Verifier::search`]).
+//! * Alice's app checks every log entry for her own label and raises an
+//!   alarm if a key she never published appears ([`Monitor`]).
+//! * Clients and auditors check that everyone sees the same log
+//!   ([`Verifier::check_peer_head`], [`Auditor`]), so the server cannot
+//!   show Bob one log and Alice another.
+//!
+//! The structure follows the IETF KEYTRANS working group's design: a log
+//! tree whose entries are prefix-tree roots, signed tree heads, and
+//! commitments to values. It is a deliberately smaller subset; SPEC §27
+//! lists every difference. The log's signatures are hybrid Ed25519 +
+//! ML-DSA-65, like pqratchet identities.
+//!
+//! This crate is the client side plus a reference log
+//! ([`reference::ReferenceLog`], feature `reference-log`) for tests.
+//! Running a production log is the app's job.
+
+#![no_std]
+#![forbid(unsafe_code)]
+
+extern crate alloc;
+
+mod codec;
+mod error;
+mod hash;
+mod log_tree;
+mod prefix_tree;
+pub mod status;
+mod types;
+mod verifier;
+
+#[cfg(feature = "reference-log")]
+pub mod reference;
+
+pub use error::{Error, Result};
+pub use hash::Hash;
+pub use prefix_tree::PrefixProof;
+pub use status::{ContactVerification, LogCheck};
+pub use types::{
+    AuditResponse, CIPHERSUITE, HeadUpdate, LogEntry, Lookup, MAX_LABEL_LEN, MonitorResponse, MonitoredEntry,
+    SearchResponse, TreeHead,
+};
+pub use verifier::{
+    Auditor, DEFAULT_MAX_AGE_MS, DEFAULT_MAX_AHEAD_MS, LogConfig, Monitor, MonitorProgress, SearchResult, Verifier,
+    compare_heads,
+};

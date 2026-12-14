@@ -6,6 +6,22 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added: key transparency (v2 roadmap, Phase 4; SPEC §27)
+- **New crate `pqratchet-kt`** (`kt/`, not published yet): a client-side
+  verifier for a key-transparency log of hybrid identity keys. Search
+  (inclusion and absence proofs for a contact's current key), owner
+  monitoring of every log entry, RFC 9162 consistency checks between tree
+  heads, gossip (`compare_heads`) and an `Auditor`. Log tree heads are
+  signed with hybrid Ed25519 + ML-DSA-65 keys. Structure follows IETF
+  KEYTRANS; the differences (no VRF, so labels are not hidden; owners
+  check every entry) are listed in SPEC §27.1.
+- `LogCheck` and `ContactVerification` show "verified by log" separately
+  from "verified in person" (safety numbers).
+- Feature `reference-log`: an in-memory reference log for tests and demos.
+- `tests/lying_server.rs`: a log that lies in eleven ways, each caught.
+- Core crate: `Purpose::TransparencyTreeHead` and
+  `IdentityKeyPair::sign_tree_head` (hybrid keys only).
+
 ### Added: hybrid post-quantum identities (v2 roadmap, Phase 1; SPEC §26)
 - **Hybrid identities.** `IdentityKeyPair::generate` now makes an Ed25519 +
   ML-DSA-65 identity. Prekey signatures are RFC 10073 composite signatures

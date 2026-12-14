@@ -1,0 +1,241 @@
+//! A small in-memory log server (feature `reference-log`), for tests,
+//! demos and as a model for a real one. It keeps every epoch's prefix
+//! tree in memory and recomputes trees from scratch, so it suits
+//! thousands of users, not millions. Running a production log is the
+//! app's or server's job (roadmap Phase 4).
+
+use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
+use core::fmt;
+
+use pqratchet::{IdentityKey, IdentityKeyPair};
+use rand_core::CryptoRng;
+
+use crate::error::{Error, Result};
+use crate::hash::Hash;
+use crate::log_tree::{build, root};
+use crate::prefix_tree::{build as pt, empty_hashes};
+use crate::types::{
+    AuditResponse, HeadUpdate, LogEntry, Lookup, MonitorResponse, MonitoredEntry, SearchResponse, TreeHead,
+    check_label, commitment, search_key,
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Value {
+    version: u32,
+    identity: IdentityKey,
+    opening: [u8; 32],
+    commitment: Hash,
+}
+
+/// An in-memory key-transparency log.
+pub struct ReferenceLog {
+    key: IdentityKeyPair,
+    /// Current (unsealed) state: search key -> value.
+    current: BTreeMap<Hash, Value>,
+    /// State as of each sealed entry.
+    epochs: Vec<BTreeMap<Hash, Value>>,
+    entries: Vec<LogEntry>,
+    leaves: Vec<Hash>,
+    heads: Vec<TreeHead>,
+    empty: Vec<Hash>,
+}
+
+impl fmt::Debug for ReferenceLog {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReferenceLog").field("entries", &self.entries.len()).finish_non_exhaustive()
+    }
+}
+
+impl ReferenceLog {
+    /// A new, empty log signing with `key`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::ClassicLogKey`] if `key` is not hybrid.
+    pub fn new(key: IdentityKeyPair) -> Result<Self> {
+        if !key.is_hybrid() {
+            return Err(Error::ClassicLogKey);
+        }
+        Ok(Self {
+            key,
+            current: BTreeMap::new(),
+            epochs: Vec::new(),
+            entries: Vec::new(),
+            leaves: Vec::new(),
+            heads: Vec::new(),
+            empty: empty_hashes(),
+        })
+    }
+
+    /// The log's public key, for clients' [`crate::LogConfig`].
+    pub fn public_key(&self) -> &IdentityKey {
+        self.key.public()
+    }
+
+    /// An exact copy of this log, including its signing key. Tests use it
+    /// to play a log that shows different clients different histories.
+    pub fn fork(&self) -> Self {
+        let key = IdentityKeyPair::from_secret_bytes(&self.key.to_secret_bytes())
+            .unwrap_or_else(|_| unreachable!("a key's own encoding always parses"));
+        Self {
+            key,
+            current: self.current.clone(),
+            epochs: self.epochs.clone(),
+            entries: self.entries.clone(),
+            leaves: self.leaves.clone(),
+            heads: self.heads.clone(),
+            empty: self.empty.clone(),
+        }
+    }
+
+    /// Set `label`'s key (version 0, or one more than before). Takes
+    /// effect at the next [`ReferenceLog::seal`]. A real log must
+    /// authenticate the owner first; this one does not.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Decode`] for an empty or over-long label.
+    pub fn publish<R: CryptoRng + ?Sized>(&mut self, label: &[u8], identity: &IdentityKey, rng: &mut R) -> Result<u32> {
+        check_label(label)?;
+        let key = search_key(label);
+        let version = self.current.get(&key).map_or(0, |v| v.version.saturating_add(1));
+        self.set(label, version, identity, rng)?;
+        Ok(version)
+    }
+
+    /// Set `label` to exactly `(version, identity)`. Only for building
+    /// misbehaving logs in tests.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Decode`] for an empty or over-long label.
+    pub fn set<R: CryptoRng + ?Sized>(
+        &mut self,
+        label: &[u8],
+        version: u32,
+        identity: &IdentityKey,
+        rng: &mut R,
+    ) -> Result<()> {
+        check_label(label)?;
+        let mut opening = [0u8; 32];
+        rng.fill_bytes(&mut opening);
+        let c = commitment(&opening, label, version, identity);
+        self.current.insert(search_key(label), Value { version, identity: identity.clone(), opening, commitment: c });
+        Ok(())
+    }
+
+    /// Remove `label`. Only for building misbehaving logs in tests.
+    pub fn remove(&mut self, label: &[u8]) {
+        self.current.remove(&search_key(label));
+    }
+
+    /// Close an epoch: append one log entry with the current prefix root
+    /// and sign the new head.
+    ///
+    /// # Errors
+    ///
+    /// Signing errors from `pqratchet` (none in practice).
+    pub fn seal<R: CryptoRng + ?Sized>(&mut self, timestamp_ms: u64, rng: &mut R) -> Result<TreeHead> {
+        let leaves: Vec<(Hash, Hash)> = self.current.iter().map(|(k, v)| (*k, v.commitment)).collect();
+        let entry = LogEntry { timestamp_ms, prefix_root: pt::root(&leaves, &self.empty) };
+        self.entries.push(entry);
+        self.leaves.push(entry.leaf_hash());
+        self.epochs.push(self.current.clone());
+        let tree_size = self.entries.len() as u64;
+        let r = root(&self.leaves);
+        let signature = self.key.sign_tree_head(&TreeHead::tbs(tree_size, &r), rng).map_err(|_| Error::BadSignature)?;
+        let head = TreeHead { tree_size, root: r, signature };
+        self.heads.push(head.clone());
+        Ok(head)
+    }
+
+    /// Number of sealed entries.
+    pub fn size(&self) -> u64 {
+        self.entries.len() as u64
+    }
+
+    /// The newest signed head.
+    pub fn head(&self) -> Option<&TreeHead> {
+        self.heads.last()
+    }
+
+    /// The head signed when the log had `size` entries.
+    pub fn head_at(&self, size: u64) -> Option<&TreeHead> {
+        self.heads.get(usize::try_from(size).ok()?.checked_sub(1)?)
+    }
+
+    /// RFC 9162 consistency proof between two sizes.
+    pub fn consistency(&self, old_size: u64, new_size: u64) -> Vec<Hash> {
+        let (o, n) = (old_size as usize, (new_size as usize).min(self.leaves.len()));
+        build::consistency(o, &self.leaves[..n])
+    }
+
+    fn update(&self, known_size: u64) -> Result<HeadUpdate> {
+        let head = self.head().ok_or(Error::BadRange)?.clone();
+        Ok(HeadUpdate { consistency: self.consistency(known_size, head.tree_size), head })
+    }
+
+    fn lookup(&self, epoch: usize, label: &[u8]) -> Lookup {
+        let state = &self.epochs[epoch];
+        let key = search_key(label);
+        let leaves: Vec<(Hash, Hash)> = state.iter().map(|(k, v)| (*k, v.commitment)).collect();
+        let proof = pt::proof(&key, &leaves, &self.empty);
+        match state.get(&key) {
+            Some(v) => Lookup::Present { version: v.version, identity: v.identity.clone(), opening: v.opening, proof },
+            None => Lookup::Absent { proof },
+        }
+    }
+
+    /// Answer a search for `label` from a client whose newest head has
+    /// `known_size` entries.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadRange`] before the first [`ReferenceLog::seal`].
+    pub fn search(&self, label: &[u8], known_size: u64) -> Result<SearchResponse> {
+        let update = self.update(known_size)?;
+        let last = self.entries.len() - 1;
+        Ok(SearchResponse {
+            update,
+            entry: self.entries[last],
+            entry_proof: build::inclusion(last, &self.leaves),
+            lookup: self.lookup(last, label),
+        })
+    }
+
+    /// Answer an owner's monitoring request: `label` in every entry from
+    /// `start` (at most `max` of them).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadRange`] before the first seal or if `start` is past the end.
+    pub fn monitor(&self, label: &[u8], start: u64, known_size: u64, max: usize) -> Result<MonitorResponse> {
+        let update = self.update(known_size)?;
+        let start_i = usize::try_from(start).map_err(|_| Error::BadRange)?;
+        if start_i > self.entries.len() {
+            return Err(Error::BadRange);
+        }
+        let end = self.entries.len().min(start_i.saturating_add(max));
+        let entries = (start_i..end)
+            .map(|i| MonitoredEntry {
+                entry: self.entries[i],
+                entry_proof: build::inclusion(i, &self.leaves),
+                lookup: self.lookup(i, label),
+            })
+            .collect();
+        Ok(MonitorResponse { update, start, entries })
+    }
+
+    /// Answer an auditor: every entry from `start` up to the newest head.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadRange`] before the first seal or if `start` is past the end.
+    pub fn audit(&self, start: u64) -> Result<AuditResponse> {
+        let head = self.head().ok_or(Error::BadRange)?.clone();
+        let s = usize::try_from(start).map_err(|_| Error::BadRange)?;
+        let entries = self.entries.get(s..).ok_or(Error::BadRange)?.to_vec();
+        Ok(AuditResponse { head, start, entries })
+    }
+}

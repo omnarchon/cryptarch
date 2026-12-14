@@ -70,6 +70,19 @@ jobs:
       # Single-threaded: the freed-memory allocator is global.
       - run: cd leak-checks && cargo test --release -- --test-threads=1
 
+  key-transparency:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: "clippy,rustfmt", targets: thumbv7em-none-eabihf }
+      - run: cd kt && cargo fmt --check
+      - run: cd kt && cargo clippy --all-targets --all-features -- -D warnings
+      - run: cd kt && cargo test --all-features
+      - run: cd kt && cargo doc --no-deps --all-features
+        env: { RUSTDOCFLAGS: -D warnings }
+      - run: cd kt && cargo build --target thumbv7em-none-eabihf
+
   no_std-and-wasm:
     runs-on: ubuntu-latest
     steps:

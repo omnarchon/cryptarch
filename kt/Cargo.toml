@@ -1,0 +1,58 @@
+[package]
+name = "pqratchet-kt"
+version = "0.1.0-alpha"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0 OR MIT"
+description = "Experimental, unaudited key-transparency verifier for pqratchet hybrid identities (roadmap Phase 4). Do not use to protect real people yet."
+readme = "README.md"
+keywords = ["cryptography", "e2ee", "post-quantum", "key-transparency"]
+categories = ["cryptography", "no-std"]
+repository = "https://github.com/kya-chahiye/pqratchet"
+publish = false
+
+[features]
+default = []
+# A small in-memory log server, for tests and for apps to build against.
+# Not a production log: it keeps every epoch's state in memory.
+reference-log = []
+
+[dependencies]
+pqratchet = { path = ".." }
+sha2 = { version = "0.11.3", default-features = false }
+rand_core = { version = "0.10.1", default-features = false }
+
+[dev-dependencies]
+chacha20 = { version = "0.10.2", default-features = false, features = ["rng"] }
+
+[[test]]
+name = "lying_server"
+required-features = ["reference-log"]
+
+[[test]]
+name = "codec"
+required-features = ["reference-log"]
+
+[[example]]
+name = "kt_demo"
+required-features = ["reference-log"]
+
+[[example]]
+name = "kt_sizes"
+required-features = ["reference-log"]
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+
+[lints.clippy]
+unwrap_used = "warn"
+panic_in_result_fn = "warn"
+std_instead_of_core = "warn"
+std_instead_of_alloc = "warn"
+
+# Kept out of the main crate's build, like cross-checks/ and ct-checks/.
+[workspace]
+members = ["."]

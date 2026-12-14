@@ -43,6 +43,9 @@ pub enum Purpose {
     IdentityUpgrade,
     /// Alice's optional signature over the handshake transcript (§26.4).
     Initiator,
+    /// A key-transparency log's signed tree head (SPEC §27). Body:
+    /// `TreeHeadTBS`. Only hybrid keys may sign for it.
+    TransparencyTreeHead,
 }
 
 impl Purpose {
@@ -53,6 +56,7 @@ impl Purpose {
             Purpose::KemPreKey => b"pqratchet_v2_KemPreKey",
             Purpose::IdentityUpgrade => b"pqratchet_v2_IdentityUpgrade",
             Purpose::Initiator => b"pqratchet_v2_Initiator",
+            Purpose::TransparencyTreeHead => b"pqratchet_v2_TransparencyTreeHead",
         }
     }
 
@@ -243,6 +247,18 @@ impl IdentityKeyPair {
     /// still arrive.
     pub fn to_classic(&self) -> IdentityKeyPair {
         Self::from_parts(sign::SigningKey::from_bytes(&self.signing.to_bytes()), None)
+    }
+
+    /// Sign a key-transparency tree head (SPEC §27) with this key, acting
+    /// as a log's signing key. Used by the `pqratchet-kt` crate; a user's
+    /// own identity should never be a log key.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidKey`] if this is a classic identity: log signatures
+    /// are always hybrid.
+    pub fn sign_tree_head<R: CryptoRng + ?Sized>(&self, body: &[u8], rng: &mut R) -> Result<IdentitySignature> {
+        self.sign_for(Purpose::TransparencyTreeHead, body, rng)
     }
 
     /// Sign `body` for `purpose` (SPEC §26.1).

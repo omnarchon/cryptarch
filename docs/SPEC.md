@@ -1049,3 +1049,177 @@ holds their results.
    the key, but a dudect run over `sign_for` would confirm it.
 10. The fuzzers run with `-max_len=16384` so a whole v2 bundle (10,378
     bytes) and a signed v2 prekey message fit.
+
+## 27. Key transparency (v2, roadmap Phase 4)
+
+**Status: experimental, unaudited, in the separate `pqratchet-kt` crate
+(`kt/`).** Nothing in `pqratchet` itself depends on it. The only change
+to the core crate is a new signing purpose, `Purpose::TransparencyTreeHead`
+(context `"pqratchet_v2_TransparencyTreeHead"`, hybrid keys only), and
+`IdentityKeyPair::sign_tree_head` so a log can sign with a hybrid key.
+
+Goal (roadmap): a client can detect a server that hands out a key for a
+user that the user did not publish. "Done when: a test with a lying
+server is detected by the client" is `kt/tests/lying_server.rs`.
+
+### 27.1 Design, and how it relates to KEYTRANS
+
+We follow the shape of the IETF KEYTRANS protocol
+(draft-ietf-keytrans-protocol-06, November 2026): a **log tree** whose
+leaves are `(timestamp, prefix-tree root)`, a **prefix tree** that maps a
+label's search key to a **commitment** to its value, and **signed tree
+heads**. It is a deliberately smaller subset. Differences, each one a
+candidate for review:
+
+| KEYTRANS | pqratchet-kt v1 | Why |
+|---|---|---|
+| Search key = VRF(label, version) | `SHA-256(label)`; one prefix-tree leaf per label holding its *current* version | No audited VRF crate, and ECVRF is not quantum-safe. Cost: anyone who can query the log can test whether a label exists. Apps that need label privacy must not use guessable labels (for example, hash phone numbers with a server-side secret first). |
+| Prefix tree keyed by label-version pairs; binary-ladder searches; owners monitor a logarithmic set of entries | Owners check their label in **every** log entry (CONIKS-style) | Much simpler to verify correctly. Cost grows linearly with the number of entries, so logs should batch updates into epochs (for example hourly). |
+| Compressed prefix tree | Full-depth (256) sparse Merkle tree, empty siblings marked in a bitmap | One fixed path per key; no special cases in the verifier. Same proof size in practice. |
+| Log tree hashing of its own | RFC 9162 §2.1 hashing and proofs (same left-balanced shape) | Well-known, widely implemented algorithms. |
+| Ed25519 or ECDSA tree-head signatures | Hybrid Ed25519 + ML-DSA-65 (RFC 10073, as §26.1) | Roadmap: the log's own signatures are hybrid. |
+| Deployment modes, auditor signatures, max_ahead/max_behind in the signed config | One mode ("contact monitoring" with independent auditors); time limits are client settings | Smaller first version. |
+
+Ciphersuite number signed into heads: `0xF001` (private use).
+
+### 27.2 Hashing
+
+All hashes are SHA-256.
+
+```text
+log leaf     = H(0x00 || u64 timestamp_ms || prefix_root)          (RFC 9162)
+log node     = H(0x01 || left || right)                             (RFC 9162)
+search key   = H("pqratchet_kt_v1_SearchKey" || u8 len(label) || label)
+commitment   = H("pqratchet_kt_v1_Commitment" || opening[32] || u8 len(label) || label
+                 || u32 version || u32 len(Enc(IK)) || Enc(IK))
+prefix leaf  = H(0x10 || search_key || commitment)
+prefix node  = H(0x11 || left || right)
+empty[0]     = H(0x12);  empty[h+1] = prefix node(empty[h], empty[h])
+```
+
+Labels are 1 to 255 bytes, chosen by the app (a user id). `Enc(IK)` is
+the identity's typed encoding (§26.2). The opening is 32 random bytes
+picked by the log for each new value; it keeps a commitment from
+revealing the key to anyone who has not been given the opening.
+
+### 27.3 Log tree
+
+Append-only Merkle tree over log leaves, RFC 9162 §2.1: inclusion proofs
+(§2.1.3) and consistency proofs (§2.1.4), verified with the RFC's
+algorithms. A tree head is never empty (size ≥ 1).
+
+### 27.4 Prefix tree
+
+Sparse Merkle tree of depth 256 over search keys; bit 0 (the most
+significant bit of byte 0) picks the root's child, 0 = left. A proof for
+a key is a 32-byte bitmap (bit `d` set = the sibling at depth `d + 1` is
+not empty) and the non-empty siblings from the top down. The verifier
+rebuilds the root from the leaf (or `empty[0]` for absence) and requires
+every sibling to be used. Because each key has exactly one path, a root
+fixes at most one value per label.
+
+### 27.5 Tree heads
+
+```text
+TreeHeadTBS = "pqratchet_kt_v1_TreeHead" || u16 ciphersuite || u64 tree_size || root
+signature   = hybrid signature by the log key, purpose TransparencyTreeHead,
+              which by §26.1 covers Enc(log key) || TreeHeadTBS
+```
+
+Clients ship with the log's public key, which must be hybrid; a classic
+log key is refused (`ClassicLogKey`).
+
+### 27.6 Messages
+
+Big-endian; `hashes` = u16 count then 32-byte hashes (at most 300);
+`bytes16` = u16 length then bytes.
+
+```text
+TreeHead        = u64 tree_size || root[32] || bytes16 signature
+HeadUpdate      = TreeHead || hashes consistency
+LogEntry        = u64 timestamp_ms || prefix_root[32]
+PrefixProof     = bitmap[32] || hashes siblings      (popcount(bitmap) = count)
+Lookup          = 0x00 || PrefixProof
+                | 0x01 || u32 version || bytes16 Enc(IK) || opening[32] || PrefixProof
+SearchResponse  = HeadUpdate || LogEntry || hashes entry_proof || Lookup
+MonitorResponse = HeadUpdate || u64 start || u32 n || n × (LogEntry || hashes entry_proof || Lookup)
+AuditResponse   = TreeHead || u64 start || u32 n || n × LogEntry       (n ≤ 65536)
+```
+
+Every request carries the client's known tree size so the log can send a
+consistency proof from it. Trailing bytes are an error.
+
+### 27.7 Verification
+
+**27.7.1 Following heads.** A verifier stores the newest head it has
+checked. A new head must be signed by the log key, be at least as large
+(`Rollback` otherwise), and come with a valid consistency proof
+(`Inconsistent` otherwise). The first head is taken on trust; gossip and
+auditors cover it. On any error the stored head does not change.
+
+**27.7.2 Search** (a contact's key). The answer's entry must be the
+newest one (index `tree_size − 1`) with a valid inclusion proof; its
+timestamp must be within `max_age_ms` (default 24 h, `Stale`) and not
+more than `max_ahead_ms` (default 10 min) in the future. The lookup must
+open the commitment and lead to that entry's prefix root, or prove
+absence. Result: the label's `(version, identity)` or none.
+
+**27.7.3 Monitoring** (one's own label). The owner keeps a `Monitor`:
+the label, the next entry to check, the last timestamp, the accepted
+`(version, key)` and a pending one announced with `Monitor::expect`
+before publishing. Each answer must start exactly at the next entry and
+cover consecutive entries, each with an inclusion proof under the new
+head and non-decreasing timestamps. In each entry the label must hold
+the accepted value, or the pending one (which then becomes accepted), or
+be absent while nothing has been accepted yet. Anything else is
+`UnexpectedValue`: a key the owner never published was in the log, so
+someone may have been shown it. The monitor does not move past a bad
+entry, so the alarm repeats until the user sees it.
+
+**27.7.4 Gossip and auditors.** Two heads of one log are compatible only
+if the smaller one is consistent with the larger
+(`compare_heads`, `Verifier::check_peer_head`). Two validly signed heads
+of the same size with different roots are transferable evidence that the
+log equivocated. An `Auditor` downloads every log entry, recomputes the
+log root for each head it receives, and checks heads that clients send
+it (`vouch`: true, not yet known, or `Fork`).
+
+**Why this catches a lying server.** To make Bob accept a fake key for
+Alice, the server must give Bob a signed head whose newest entry's
+prefix tree holds the fake key. Either that head is in the log everyone
+sees, and Alice's monitor finds the fake key in that entry; or it is
+not, and Bob's head is inconsistent with the heads Alice and the
+auditors hold, which gossip reveals. The guarantee needs Alice to
+monitor regularly and clients to gossip heads with auditors or each
+other; without either, a fork aimed at one victim is not detected.
+
+### 27.8 Safety numbers
+
+`LogCheck` compares the key a contact presented with the log's answer:
+`Matches`, `Different` (warn as for a changed safety number), `NotListed`,
+`Failed` (warn), `NotChecked`. `ContactVerification` keeps "verified in
+person" (safety numbers compared, §16) and "verified by log" separate,
+as the roadmap asks; the app shows both.
+
+### 27.9 Sizes
+
+`cargo run --release --example kt_sizes --features reference-log`,
+10,000 users with hybrid keys, 100 entries: tree head 3,415 bytes
+(mostly the 3,373-byte signature), search answer 6,253 bytes (head, the
+1,985-byte key, about 14 prefix siblings and 7 log siblings), monitoring
+answer about 3 KB per entry.
+
+### 27.10 Open questions for review
+
+1. Whether to adopt full KEYTRANS (VRF, label-version keys, binary
+   ladders) once an audited VRF is available, and which VRF, since ECVRF
+   is classical. Label privacy is the main thing this version gives up.
+2. Monitoring costs one lookup per entry. A real log needs epochs, or the
+   KEYTRANS log-structured search, to keep owners' work bounded.
+3. Monitoring answers repeat the 1,985-byte key in every entry; sending
+   only the commitment when it has not changed would cut them to about
+   1 KB per entry.
+4. How owners authenticate updates to the log is the server's job and
+   out of scope; the reference log accepts any `publish`.
+5. Who runs auditors, and how clients find them, is deployment policy.
+6. ProVerif: the transparency argument is not yet modelled (Phase 2).
