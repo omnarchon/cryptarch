@@ -217,8 +217,9 @@ pub fn compare_heads(log_key: &IdentityKey, a: &TreeHead, b: &TreeHead, consiste
     }
 }
 
-/// What [`Monitor::verify`] found.
+/// What [`Monitor::verify`] found. Check `disputed` and `caught_up`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
 pub struct MonitorProgress {
     /// Next entry to ask for.
     pub next_entry: u64,
@@ -243,7 +244,8 @@ pub struct Incident {
 
 /// Most keys announced with [`Monitor::expect`] and not yet seen in the log.
 const MAX_ANNOUNCED: usize = 8;
-const MONITOR_STORAGE_VERSION: u8 = 1;
+/// 2: adds the `disputed` field (1 was never released).
+const MONITOR_STORAGE_VERSION: u8 = 2;
 
 /// The owner's check of their own label (SPEC §27.7.3).
 ///
@@ -462,6 +464,13 @@ impl Monitor {
     /// announce ([`Monitor::expect`]) and republish their key; when the log
     /// shows it, the dispute clears. Returns the incident, for the app's
     /// records.
+    ///
+    /// If the owner recognises the key as their own (published from
+    /// another device), call this and then [`Monitor::expect`] with that
+    /// key: the next entry that holds it is accepted and the dispute
+    /// clears. Apps should only offer that after the user confirms the key
+    /// on the other device, for example by comparing its safety-number
+    /// digits.
     pub fn acknowledge(&mut self) -> Option<Incident> {
         let incident = self.incident.take()?;
         self.next = incident.entry + 1;

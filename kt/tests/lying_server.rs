@@ -409,7 +409,7 @@ fn review_p3_retry_with_another_key_is_accepted() {
     w.log.seal(T0 + 1, &mut w.rng).expect("seal");
     let mut av = verifier(&w.log);
     let r = w.log.monitor(b"alice", 0, 0, 100).expect("m");
-    am.verify(&mut av, &r, T0 + 1).expect("no false alarm");
+    assert!(am.verify(&mut av, &r, T0 + 1).expect("no false alarm").caught_up);
     assert_eq!(am.current(), Some((1, &retry)));
     // The superseded first key may not come back later.
     w.log.set(b"alice", 2, &w.alice.clone(), &mut w.rng).expect("set");
@@ -560,6 +560,26 @@ fn rereview_ignored_republish_stays_disputed() {
     }
     let restored = Monitor::from_bytes(&am.to_bytes()).expect("decode");
     assert_eq!(restored, am);
+}
+
+/// Re-review follow-up: "that was my other device". After acknowledging,
+/// announcing the found key accepts it and clears the dispute.
+#[test]
+fn rereview_other_device_key_is_accepted_after_acknowledge() {
+    let mut w = world();
+    let (mut am, mut av) = alice_setup(&mut w);
+    let other_device = key(7);
+    w.log.publish(b"alice", &other_device, &mut w.rng).expect("publish");
+    w.log.seal(T0 + HOUR, &mut w.rng).expect("seal");
+    w.log.seal(T0 + 2 * HOUR, &mut w.rng).expect("seal");
+    assert_eq!(monitor_once(&w, &mut am, &mut av, T0 + 2 * HOUR), Err(Error::UnexpectedValue));
+    let incident = am.acknowledge().expect("incident");
+    let (_, found) = incident.found.expect("a key");
+    am.expect(found);
+    let r = w.log.monitor(b"alice", am.next_entry(), av.known_size(), 100).expect("m");
+    let p = am.verify(&mut av, &r, T0 + 2 * HOUR).expect("accepted");
+    assert!(!p.disputed && p.caught_up);
+    assert_eq!(am.current(), Some((1, &other_device)));
 }
 
 /// Re-review: a cancelled registration can be withdrawn; if the key turns
