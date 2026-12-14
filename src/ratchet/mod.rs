@@ -317,6 +317,25 @@ impl DoubleRatchet {
         self.decrypt_with(&message.header, |mk, ad| open(mk, ad, &message.header, &message.ciphertext), rng)
     }
 
+    /// [`Self::decrypt`], with `check` run on the plaintext before anything
+    /// is committed: if it fails, the state is unchanged. The session layer
+    /// uses this to strip padding (SPEC §29.1) all-or-nothing.
+    pub(crate) fn decrypt_checked<T, R: CryptoRng + ?Sized>(
+        &mut self,
+        message: &Message,
+        check: impl FnOnce(&[u8]) -> Result<T>,
+        rng: &mut R,
+    ) -> Result<T> {
+        self.decrypt_with(
+            &message.header,
+            |mk, ad| {
+                let plaintext = zeroize::Zeroizing::new(open(mk, ad, &message.header, &message.ciphertext)?);
+                check(&plaintext)
+            },
+            rng,
+        )
+    }
+
     /// The receiving half of `RatchetDecrypt`: works out the message key
     /// for `header`, hands it (and `AD`) to `open`, and commits the new
     /// state only if `open` succeeds.
