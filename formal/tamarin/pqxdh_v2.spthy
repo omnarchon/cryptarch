@@ -1,0 +1,228 @@
+theory pqxdh_v2
+begin
+
+/* pqratchet v2: PQXDH with hybrid Ed25519 + ML-DSA-65 identities (SPEC §26).
+   An independent cross-check of formal/models/pqxdh_v2.pvm in Tamarin.
+
+   Differences from the ProVerif model, on purpose:
+   * Diffie-Hellman uses Tamarin's built-in DH equational theory (the
+     ProVerif model uses explicit shared-secret terms to terminate).
+   * Instead of one fixed scenario per run, every secret can leak at any
+     time through a Reveal rule, and each lemma names the exact leaks under
+     which it may fail. "Ed25519/X25519 broken" = RevEd + RevSpk + RevEph;
+     "ML-DSA broken" = RevMl; "ML-KEM broken" = RevKem. Revealing a key is
+     at least as strong as the attacker capability it stands for.
+   * Identities are bound to names by an honest registration (a PKI). An
+     attacker identity is a registered identity whose keys are revealed.
+   * One X25519 scalar per identity serves DH1/DH2 and Ed25519 (SPEC D1);
+     edpk(k) and 'g'^k are the two public forms of the same secret, and
+     RevEd reveals it for both purposes.
+   * The first message's AEAD under a key from SK is h('first', SK), and
+     Bob's reply (key confirmation) is h('confirm', SK).
+   * No one-time prekeys (as in the ProVerif v2 model).
+*/
+
+builtins: diffie-hellman, hashing
+
+functions: edpk/1, edsign/2, edverify/3,
+           mlpk/1, mlsign/2, mlverify/3,
+           kempk/1, kemenc/2, kemdec/2,
+           true/0
+
+equations:
+  edverify(edsign(m, k), m, edpk(k)) = true,
+  mlverify(mlsign(m, k), m, mlpk(k)) = true,
+  kemdec(kemenc(kempk(sk), r), sk) = r
+
+restriction Eq:
+  "All x y #i. Eq(x, y) @ i ==> x = y"
+
+/* ---------- identities and prekeys ---------- */
+
+rule Register:
+  [ Fr(~ed), Fr(~ml) ]
+--[ Register($A) ]->
+  [ !Ed($A, ~ed), !Ml($A, ~ml),
+    !Pk($A, <mlpk(~ml), edpk(~ed), 'g'^~ed>),
+    Out(<$A, mlpk(~ml), edpk(~ed), 'g'^~ed>) ]
+
+restriction OneRegistration:
+  "All A #i #j. Register(A) @ i & Register(A) @ j ==> #i = #j"
+
+/* Bob publishes a signed X25519 prekey and a signed last-resort ML-KEM
+   prekey; both composite signatures are over (ctx, Enc(IK_B), body). */
+rule Prekeys:
+  let ik = <mlpk(~ml), edpk(~ed), 'g'^~ed>
+      m1 = <'ctxSPK', ik, 'tEC', 'g'^~spk>
+      m2 = <'ctxKEM', ik, 'tKEM', kempk(~kem)>
+  in
+  [ !Ed($B, ~ed), !Ml($B, ~ml), Fr(~spk), Fr(~kem) ]
+--[ Prekeys($B, 'g'^~spk, kempk(~kem)) ]->
+  [ !Spk($B, ~spk), !Kem($B, ~kem, 'g'^~spk),
+    Out(<$B, 'g'^~spk, mlsign(m1, ~ml), edsign(m1, ~ed),
+              kempk(~kem), mlsign(m2, ~ml), edsign(m2, ~ed)>) ]
+
+/* ---------- compromise ---------- */
+
+rule RevEd:  [ !Ed($A, ~k) ]  --[ RevEd($A) ]->  [ Out(~k) ]
+rule RevMl:  [ !Ml($A, ~k) ]  --[ RevMl($A) ]->  [ Out(~k) ]
+rule RevSpk: [ !Spk($B, ~k) ] --[ RevSpk($B) ]-> [ Out(~k) ]
+rule RevKem: [ !Kem($B, ~k, s) ] --[ RevKem($B) ]-> [ Out(~k) ]
+rule RevEph: [ !Eph(ek, ~k) ] --[ RevEph(ek) ]-> [ Out(~k) ]
+
+/* ---------- Alice (initiator) ----------
+   The DH values with a variable base are computed one per rule: with all of them in one rule, Maude's variant
+   computation does not finish. */
+
+rule Alice_Init:
+  let ikb = <pkml, pked, pkdh>
+      m1  = <'ctxSPK', ikb, 'tEC', spkb>
+      m2  = <'ctxKEM', ikb, 'tKEM', kpk>
+  in
+  [ !Ed($A, ~edA), !Pk($B, ikb),
+    In(<$B, spkb, s1ml, s1ed, kpk, s2ml, s2ed, flag>),
+    Fr(~eka), Fr(~r) ]
+--[ Eq(mlverify(s1ml, m1, pkml), true), Eq(edverify(s1ed, m1, pked), true),
+    Eq(mlverify(s2ml, m2, pkml), true), Eq(edverify(s2ed, m2, pked), true),
+    Neq($A, $B), AliceStart(flag, $A, $B) ]->
+  [ St_A0(flag, $A, $B, ikb, spkb, kpk, ~eka, ~r, spkb^~edA),
+    !Eph('g'^~eka, ~eka) ]
+
+rule Alice_DH2:
+  [ St_A0(flag, A, B, <pkml, pked, pkdh>, spkb, kpk, ~eka, ~r, dh1) ]
+-->
+  [ St_A1(flag, A, B, <pkml, pked, pkdh>, spkb, kpk, ~eka, ~r, dh1, pkdh^~eka) ]
+
+rule Alice_Send:
+  let ika = <mlpk(~mlA), edpk(~edA), 'g'^~edA>
+      ek  = 'g'^~eka
+      ct  = kemenc(kpk, ~r)
+      th  = h(<flag, ika, ikb, ek, spkb, kpk, ct>)
+      sk  = h(<'SK', dh1, dh2, spkb^~eka, ~r, th>)
+      mi  = <'ctxInit', ika, th>
+      sig = <mlsign(mi, ~mlA), edsign(mi, ~edA)>
+  in
+  [ St_A1(flag, $A, $B, ikb, spkb, kpk, ~eka, ~r, dh1, dh2),
+    !Ed($A, ~edA), !Ml($A, ~mlA) ]
+--[ AliceInit(flag, $A, $B, ek, th, sk) ]->
+  [ St_A(flag, $A, $B, ek, th, sk),
+    Out(<flag, $A, ek, spkb, kpk, ct, sig, h(<'first', sk>)>) ]
+
+rule Alice_Confirm:
+  [ St_A(flag, A, B, ek, th, sk), In(h(<'confirm', sk>)) ]
+--[ AliceConfirm(flag, A, B, ek, th, sk) ]->
+  [ ]
+
+restriction Flags:
+  "All f A B #i. AliceStart(f, A, B) @ i ==> f = 'signed' | f = 'unsigned'"
+
+restriction Neq:
+  "All x #i. Neq(x, x) @ i ==> F"
+
+/* ---------- Bob (responder) ---------- */
+
+rule Bob_Recv:
+  [ !Ed($B, ~edB), !Spk($B, ~spk), !Kem($B, ~kem, 'g'^~spk),
+    In(<flag, $A, ek, 'g'^~spk, kempk(~kem), ct, sig, first>) ]
+--[ Neq($A, $B) ]->
+  [ St_B0(flag, $A, $B, ek, ~spk, ~kem, ct, sig, first, ek^~edB) ]
+
+rule Bob_DH3:
+  [ St_B0(flag, A, B, ek, ~spk, ~kem, ct, sig, first, dh2) ]
+-->
+  [ St_B1(flag, A, B, ek, ~spk, ~kem, ct, sig, first, dh2, ek^~spk) ]
+
+rule Bob_Accept_Signed:
+  let ikb = <mlpk(~mlB), edpk(~edB), 'g'^~edB>
+      ika = <pkml, pked, pkdh>
+      th  = h(<'signed', ika, ikb, ek, 'g'^~spk, kempk(~kem), ct>)
+      sk  = h(<'SK', pkdh^~spk, dh2, dh3, kemdec(ct, ~kem), th>)
+      mi  = <'ctxInit', ika, th>
+  in
+  [ St_B1('signed', $A, $B, ek, ~spk, ~kem, ct, <sml, sed>, first, dh2, dh3),
+    !Ed($B, ~edB), !Ml($B, ~mlB), !Pk($A, ika) ]
+--[ Eq(mlverify(sml, mi, pkml), true), Eq(edverify(sed, mi, pked), true),
+    Eq(first, h(<'first', sk>)),
+    BobAccept('signed', $A, $B, ek, th, sk) ]->
+  [ Out(h(<'confirm', sk>)) ]
+
+rule Bob_Accept_Unsigned:
+  let ikb = <mlpk(~mlB), edpk(~edB), 'g'^~edB>
+      ika = <pkml, pked, pkdh>
+      th  = h(<'unsigned', ika, ikb, ek, 'g'^~spk, kempk(~kem), ct>)
+      sk  = h(<'SK', pkdh^~spk, dh2, dh3, kemdec(ct, ~kem), th>)
+  in
+  [ St_B1('unsigned', $A, $B, ek, ~spk, ~kem, ct, sig, first, dh2, dh3),
+    !Ed($B, ~edB), !Ml($B, ~mlB), !Pk($A, ika) ]
+--[ Eq(first, h(<'first', sk>)),
+    BobAccept('unsigned', $A, $B, ek, th, sk) ]->
+  [ Out(h(<'confirm', sk>)) ]
+
+/* ---------- sanity: both handshakes can complete ---------- */
+
+lemma exec_signed: exists-trace
+  "Ex A B ek th sk #i #j. AliceConfirm('signed', A, B, ek, th, sk) @ j
+     & BobAccept('signed', A, B, ek, th, sk) @ i
+     & not (Ex X #r. RevEd(X) @ r) & not (Ex X #r. RevMl(X) @ r)
+     & not (Ex X #r. RevSpk(X) @ r) & not (Ex X #r. RevKem(X) @ r)
+     & not (Ex X #r. RevEph(X) @ r)"
+
+lemma exec_unsigned: exists-trace
+  "Ex A B ek th sk #i #j. AliceConfirm('unsigned', A, B, ek, th, sk) @ j
+     & BobAccept('unsigned', A, B, ek, th, sk) @ i
+     & not (Ex X #r. RevEd(X) @ r) & not (Ex X #r. RevMl(X) @ r)
+     & not (Ex X #r. RevSpk(X) @ r) & not (Ex X #r. RevKem(X) @ r)
+     & not (Ex X #r. RevEph(X) @ r)"
+
+/* ---------- secrecy of SK at Alice: needs ML-KEM OR X25519 ----------
+   Fails only if the KEM side is broken (Bob's KEM key, or both halves of
+   Bob's identity so the attacker can sign its own prekeys) AND the DH side
+   is broken (some X25519 secret of this handshake). */
+lemma secrecy_alice:
+  "All f A B ek th sk #i #k. AliceInit(f, A, B, ek, th, sk) @ i & K(sk) @ k ==>
+     ( (Ex #r. RevKem(B) @ r) | ((Ex #r. RevEd(B) @ r) & (Ex #s. RevMl(B) @ s)) )
+   & ( (Ex #r. RevEph(ek) @ r) | (Ex #r. RevEd(A) @ r) | (Ex #r. RevEd(B) @ r)
+     | (Ex #r. RevSpk(B) @ r) )"
+
+/* ---------- Bob authenticates Alice, signed: needs Ed25519 OR ML-DSA ---------- */
+lemma auth_bob_signed:
+  "All A B ek th sk #i. BobAccept('signed', A, B, ek, th, sk) @ i ==>
+     (Ex #j. AliceInit('signed', A, B, ek, th, sk) @ j & j < i)
+   | ((Ex #r. RevEd(A) @ r) & (Ex #s. RevMl(A) @ s))"
+
+/* Not injective: with no one-time prekey, Bob accepts a replay of the same
+   prekey message twice (SPEC §8, as in Signal). The application's
+   handshake_id cache is the defence; the ProVerif v1 model proves that one
+   captured message has exactly one handshake_id. This lemma documents the
+   replay with no key revealed. */
+lemma replay_without_opk: exists-trace
+  "Ex A B ek th sk #i1 #i2. BobAccept('signed', A, B, ek, th, sk) @ i1
+     & BobAccept('signed', A, B, ek, th, sk) @ i2 & not (#i1 = #i2)
+     & not (Ex X #r. RevEd(X) @ r) & not (Ex X #r. RevMl(X) @ r)
+     & not (Ex X #r. RevSpk(X) @ r) & not (Ex X #r. RevKem(X) @ r)
+     & not (Ex X #r. RevEph(X) @ r)"
+
+/* ---------- Bob authenticates Alice, unsigned: classical only ----------
+   Holds while Alice's X25519 identity key and Bob's signed prekey are
+   safe, whatever ML-DSA does. Under an active quantum attacker it fails:
+   that is the deniability trade-off of SPEC §26.4. */
+lemma auth_bob_unsigned:
+  "All A B ek th sk #i. BobAccept('unsigned', A, B, ek, th, sk) @ i ==>
+     (Ex #j. AliceInit('unsigned', A, B, ek, th, sk) @ j & j < i)
+   | (Ex #r. RevEd(A) @ r) | (Ex #r. RevSpk(B) @ r)"
+
+lemma auth_bob_unsigned_fails_quantum: exists-trace
+  "Ex A B ek th sk #i. BobAccept('unsigned', A, B, ek, th, sk) @ i
+     & not (Ex #j. AliceInit('unsigned', A, B, ek, th, sk) @ j)
+     & not (Ex X #r. RevMl(X) @ r) & not (Ex X #r. RevKem(X) @ r)"
+
+/* ---------- Alice authenticates Bob once his reply arrives ----------
+   Agreement on flag, both identities (all halves), EK, TH and SK. */
+lemma auth_alice:
+  "All f A B ek th sk #i. AliceConfirm(f, A, B, ek, th, sk) @ i ==>
+     (Ex #j. BobAccept(f, A, B, ek, th, sk) @ j & j < i)
+   | ( ( (Ex #r. RevKem(B) @ r) | ((Ex #r. RevEd(B) @ r) & (Ex #s. RevMl(B) @ s)) )
+     & ( (Ex #r. RevEph(ek) @ r) | (Ex #r. RevEd(A) @ r) | (Ex #r. RevEd(B) @ r)
+       | (Ex #r. RevSpk(B) @ r) ) )"
+
+end

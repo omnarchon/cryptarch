@@ -1,4 +1,4 @@
-# pqratchet: formal protocol verification (ProVerif)
+# pqratchet: formal protocol verification (ProVerif, Tamarin, Kani)
 
 **Date:** 10 Dec 2026. **Tool:** ProVerif 2.05, built from the official source.
 **Target:** the security-fixed tree (commit 2a87393): `docs/SPEC.md` §2–§22, `src/handshake`, `src/session.rs`, `src/ratchet`, `src/pq_ratchet`. The m5 parser is modelled as well, to confirm finding F1.
@@ -76,6 +76,74 @@ Reading the table:
 
 ProVerif cannot prove the injective form here. That is a known weakness of its injectivity check on unreplicated processes, not an attack: no trace was found. Replay rejection of ratchet messages rests on the counters and the skipped-key cache. It is covered by the test suite (replay of every message is refused) and by the review's sweep, not by this proof.
 
+## v2: hybrid identities (roadmap Phase 2, 14 Dec 2026)
+
+Three independent tools now cover the v2 protocol. Every one runs in CI and fails the build if a result changes.
+
+| Tool | What | Files | Run | Time (4 cores) |
+|---|---|---|---|---|
+| ProVerif 2.05 | v2 handshake, 8 compromise scenarios; identity upgrade | `models/pqxdh_v2.pvm`, `models/identity_upgrade.pvm` | `sh formal/models/run_v2.sh` | about 1 min |
+| Tamarin 1.12 | independent cross-check of the v2 handshake, per-key compromise | `tamarin/pqxdh_v2.spthy` | `sh formal/tamarin/run.sh` | about 4 min |
+| Kani 0.68 | bounded proofs of the Rust parsing core | `src/verification.rs` (13 harnesses) | `cargo kani` | about 25 min |
+
+### ProVerif, v2 handshake (`pqxdh_v2.pvm`)
+
+Each scenario breaks the named primitives from the start, for every party. "Ed25519 broken" means an active quantum attacker: every X25519 and Ed25519 secret (identity keys, signed prekey, ephemeral and ratchet keys) is known to the attacker. REQSIG is Bob running with `SessionOptions::require_initiator_signature`.
+
+| Property | none | ML-DSA | ML-KEM | ML-DSA + ML-KEM | **Ed25519** | Ed25519, REQSIG | Ed25519 + ML-DSA | Ed25519 + ML-KEM |
+|---|---|---|---|---|---|---|---|---|
+| First messages and replies secret (4 queries) | ✅ | ✅ | ✅ | ✅ | ✅ (a) | ✅ | ❌ | ❌ |
+| Bob authenticates Alice, signed (Q5) | ✅ | ✅ | ✅ | ✅ | **✅** | ✅ | ❌ | ✅ |
+| Bob authenticates Alice, unsigned (Q6) | ✅ | ✅ | ✅ | ✅ | ❌ (b) | n/a (c) | ❌ | ❌ |
+| Alice authenticates Bob, agreeing on flags, kind, TH, SK (Q7) | ✅ | ✅ | ✅ | ✅ | **✅** | ✅ | ❌ | ❌ |
+
+- **The "one of two holds" claim is proven.** With Ed25519 broken, ML-DSA alone keeps Alice's view of Bob and Bob's view of a signing Alice authentic; with ML-DSA broken, Ed25519 does. Secrecy holds while ML-KEM or X25519 holds.
+- The three right-hand columns are negative controls: the model does find the attacks when both halves of a hybrid are broken, so the green cells are not vacuous.
+- (a) Except Bob's reply to an *unsigned* initiator: the attacker who impersonates Alice reads the reply meant for her. Same cause as (b).
+- (b) Expected: without the initiator signature Bob authenticates Alice only through DH1 (SPEC §26.3–§26.4), the deniability trade-off. (c) With REQSIG Bob never accepts an unsigned message, and every property holds under an active quantum attacker.
+- Every event carries the Triple Ratchet bit as well, so Q5–Q7 also prove agreement on the session kind (no PQ downgrade) in v2. Bit 3 (padded session, Phase 6) sits in the same flags byte inside TH and is covered the same way.
+- **TH in the AD is not needed.** TH is in the KDF info, so SK binds the whole transcript, and Q5/Q7 prove agreement on TH and SK. Adding TH to the AD would add nothing these proofs can see.
+
+**Identity upgrade (`identity_upgrade.pvm`, SPEC §26.6).** Alice re-pins Bob's classic key to a hybrid key only if Bob made that upgrade: proven with nothing broken and with ML-DSA broken; fails with Ed25519 broken (the documented limit: upgrade before quantum computers arrive). Nobody can graft another user's ML-DSA key onto Bob's Ed25519 key, even with Ed25519 broken: proven in all three.
+
+**How the quantum scenarios were made to terminate.** The earlier attempts published every honest secret, so the attacker could feed one session's fresh name into the next and ProVerif's name arguments grew without bound (40+ min, 23,000 rules queued; ML-KEM-broken ran out of 15 GB). Now, in the broken scenarios, the attacker *chooses* the values it would learn anyway: ephemeral and ratchet scalars when X25519 is broken, encapsulation coins when ML-KEM is broken. That only strengthens the attacker, so every proof stays sound, and each scenario finishes in 1–40 seconds.
+
+### Tamarin cross-check (`tamarin/pqxdh_v2.spthy`)
+
+Built separately from the ProVerif model, with Tamarin's own DH theory, a PKI binding names to keys, and reveal rules for each key type instead of fixed scenarios. Each lemma states exactly which leaks it tolerates.
+
+| Lemma | Result |
+|---|---|
+| `exec_signed`, `exec_unsigned`: both handshakes complete with nothing revealed | ✅ |
+| `secrecy_alice`: SK is secret unless (Bob's ML-KEM key, or both halves of his identity, leak) **and** (an X25519 secret of this handshake leaks) | ✅ |
+| `auth_bob_signed`: Bob accepts a signed message from Alice ⇒ Alice sent it (same flag, keys, EK, TH, SK), unless **both** of Alice's Ed25519 and ML-DSA keys leak | ✅ |
+| `auth_bob_unsigned`: same without the signature, unless Alice's X25519 identity key or Bob's signed prekey leaks | ✅ |
+| `auth_bob_unsigned_fails_quantum`: with Alice's X25519 key revealed and ML-DSA/ML-KEM intact, Bob accepts an unsigned message Alice never sent (the trade-off, found as a trace) | ✅ trace |
+| `replay_without_opk`: with nothing revealed, Bob accepts the same signed message twice (no one-time prekey; the `handshake_id` cache is the defence) | ✅ trace |
+| `auth_alice`: Alice's confirmed session ⇒ Bob accepted the same one, under the same condition as `secrecy_alice` | ✅ |
+
+Both tools agree on every property they share. Tamarin's per-key conditions are finer than ProVerif's scenarios; for example the unsigned lemma tolerates every leak except Alice's X25519 identity key and Bob's signed prekey (the latter is key-compromise impersonation, as in X3DH).
+
+### Kani, Rust parsing core (`src/verification.rs`)
+
+Bounded model checking: every byte string up to the stated length, no sampling. Each harness proves no panic, no overflow, no out-of-bounds access, plus the assertions below.
+
+| Harness | Property |
+|---|---|
+| `reader_take_is_exact` | `take(n)` succeeds iff `n` bytes remain, returns exactly them, any `n` |
+| `reader_integers_are_big_endian` | `u32` / `u64` are big-endian and consume exactly their width |
+| `reader_flag_is_strict` | presence flags accept only 0 and 1 |
+| `reader_bytes_u32_respects_prefix_and_max` | length-prefixed fields return exactly the announced bytes, never more than `max` |
+| `reader_count_is_bounded_by_input` | a forged item count can never exceed the bytes left (no allocation blow-up) |
+| `x25519_canonical_is_exactly_below_p` | `from_canonical_bytes` accepts exactly the u-coordinates below 2^255 − 19: all 2^256 inputs (the F1 fix) |
+| `header_parse_then_encode_is_identity`, `header_encode_then_parse_is_identity`, `header_rejects_wrong_length` | the 40-byte ratchet header is a bijection, all 2^320 values |
+| `wire_prefix_is_strict` | `wire::version` / `wire::kind` accept only versions 1 and 2 |
+| `wire_message_decode_is_canonical` | any input up to 66 bytes that `decode_message` accepts is exactly the encoding of the result: one encoding per message, nothing malleable |
+| `wire_message_roundtrip` | encode then decode returns the message, both versions |
+| `bare_message_decode_is_canonical` | the same for the bare ratchet encoding |
+
+Not yet proven: the prekey-message, bundle and Triple Ratchet decoders (their 1.5–3.4 KB fixed fields are too large for bit-level model checking as they stand; the next step is to stub the fixed-size key fields), and the KDF chains (they call SHA-256/HMAC, which Kani cannot reason about usefully; the plan is hax/F*, or Kani with the hash stubbed, to prove the chain bookkeeping). While writing the harnesses we checked the ratchet counters by hand: `decrypt_with` already refuses `n = u32::MAX` and `encrypt_with` refuses to send it, so `nr = n + 1` cannot overflow.
+
 ## Modelling assumptions (plain language)
 
 What the proofs assume. Anything outside these is not covered.
@@ -92,7 +160,9 @@ What the proofs assume. Anything outside these is not covered.
 
 ## Not done
 
-- **Tamarin.** ProVerif already covers every property asked for, so Tamarin would mainly add an independent cross-check. Tamarin is better at unbounded ratchet state and the precise replay/deletion semantics (it would let us state the injective ratchet property and unbounded epochs). Suggested as a follow-up if you want a second tool.
+- **Tamarin for the ratchets.** The handshake is now cross-checked in Tamarin (above). Tamarin would also let us state the injective ratchet property and unbounded epochs; not done yet.
+- **hax/F\*** extraction of the parser and KDF chains (roadmap Phase 2). Kani covers the parser core today.
+- **Sealed sender (Phase 6)**: no model of the envelope yet.
 - A computational proof (CryptoVerif) of the hybrid KDF combiner, and the full braid with erasure coding.
 
 ## Getting there (for reviewers)

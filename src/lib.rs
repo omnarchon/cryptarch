@@ -101,6 +101,8 @@ pub mod ratchet;
 pub mod safety;
 pub mod session;
 pub mod storage;
+#[cfg(kani)]
+mod verification;
 pub mod wire;
 
 pub use error::{Error, Result};

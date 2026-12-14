@@ -1,0 +1,78 @@
+(* pqratchet v2: identity upgrade (SPEC §26.6) and the pin check (§26.8).
+   Preprocess with cpp -P and at most one of SC_EDBROKEN / SC_MLDSABROKEN
+   (see run_v2.sh).
+
+   Bob has a classic identity edB, publishes it, later upgrades to the
+   hybrid key Enc(IK_new) = (mlpk(mlB), pub(edB)) and publishes
+     IdentityUpgrade = Enc(IK_new) || CompositeSign(IK_new, ctxUpg, Enc(IK_new)).
+   Carol is a second honest user with a hybrid identity (mlC, edC), to check
+   that nobody can graft somebody else's ML-DSA key onto Bob's Ed25519 key.
+   Alice has pinned Bob's classic key and runs verify_from + check_identity
+   on any upgrade she is shown, any number of times.
+
+   Q1: if Alice re-pins Bob to (pk_ml, pub(edB)), Bob made that upgrade.
+       Holds while Ed25519 holds (also with ML-DSA broken). Fails once
+       Ed25519 is broken: the documented limit of §26.6.
+   Q2: Alice never re-pins Bob to Carol's ML-DSA key (no grafting). *)
+
+free c: channel.
+
+type exponent.
+fun pub(exponent): bitstring.
+fun edsign(bitstring, exponent): bitstring.
+reduc forall m: bitstring, k: exponent; edcheck(edsign(m, k), m, pub(k)) = true.
+
+type mlsk.
+fun mlpk(mlsk): bitstring.
+fun mlsign(bitstring, mlsk): bitstring.
+reduc forall m: bitstring, k: mlsk; mlcheck(mlsign(m, k), m, mlpk(k)) = true.
+#ifdef SC_MLDSABROKEN
+reduc forall m: bitstring, k: mlsk; mlforge(m, mlpk(k)) = mlsign(m, k).
+#endif
+
+fun enc(bitstring, bitstring): bitstring [data].
+const ctxUpg: bitstring [data].
+
+free edB, edC: exponent [private].
+free mlB, mlC: mlsk [private].
+
+event BobUpgraded(bitstring).
+event AliceRepinned(bitstring, bitstring).
+
+query m: bitstring; event(AliceRepinned(m, pub(edB))) ==> event(BobUpgraded(m)).
+query event(AliceRepinned(mlpk(mlC), pub(edB))).
+
+#ifndef SC_MLDSABROKEN
+not attacker(mlB). not attacker(mlC).
+#endif
+
+let Bob =
+  let ik = enc(mlpk(mlB), pub(edB)) in
+  event BobUpgraded(mlpk(mlB));
+  out(c, (ik, (mlsign((ctxUpg, ik, ik), mlB), edsign((ctxUpg, ik, ik), edB)))).
+
+(* Carol is hybrid from the start and signs whatever her app signs with
+   both halves under other contexts; give the attacker a signing oracle
+   for every context except the upgrade one. *)
+let Carol =
+  let ik = enc(mlpk(mlC), pub(edC)) in
+  out(c, ik);
+  ! in(c, (ctx: bitstring, m: bitstring));
+  if ctx <> ctxUpg then
+  out(c, (mlsign((ctx, ik, m), mlC), edsign((ctx, ik, m), edC))).
+
+(* IdentityUpgrade::verify_from(pinned = pub(edB)) *)
+let Alice(pinned: bitstring) =
+  ! in(c, (ik: bitstring, (sml: bitstring, sed: bitstring)));
+  let enc(pkml: bitstring, pked: bitstring) = ik in
+  if pked = pinned then
+  if mlcheck(sml, (ctxUpg, ik, ik), pkml) = true then
+  if edcheck(sed, (ctxUpg, ik, ik), pked) = true then
+  event AliceRepinned(pkml, pked).
+
+process
+  out(c, (pub(edB), pub(edC)));
+#ifdef SC_EDBROKEN
+  out(c, (edB, edC));
+#endif
+  (Bob | Carol | Alice(pub(edB)))

@@ -992,34 +992,33 @@ as hybrid, a classic-only bundle or prekey message from them fails with
 never verify as v1 ones (§26.1), so an attacker who cannot forge Ed25519
 cannot strip a v2 bundle into a v1 one either.
 
-### 26.9 ProVerif
+### 26.9 Formal verification
 
-`formal/models/pqxdh_v2.pvm` with `formal/run_v2.sh` is kept separate
-from the v1 model, so the v1 proofs are untouched. It models the
-initiator signature in the clear; sealing it (§26.4) only hides it from
-the attacker, so the authentication results carry over. It uses the v1 model's
-terminating structure (no DH equation, secrecy hints, Alice initiates and
-Bob responds) and models the composite signature as two independent
-schemes, each over `(ctx, Enc(IK), body)`. It has no one-time prekeys,
-because the OPK and replay results carry over from v1 unchanged.
+`formal/models/pqxdh_v2.pvm` (ProVerif, run by `formal/models/run_v2.sh`)
+is kept separate from the v1 model, so the v1 proofs are untouched. It
+models the initiator signature in the clear; sealing it (§26.4) only hides
+it from the attacker, so the authentication results carry over. It models
+the composite signature as two independent schemes, each over
+`(ctx, Enc(IK), body)`, and the flags byte as (signature bit, Triple
+Ratchet bit) inside TH. It has no one-time prekeys, because the OPK and
+replay results carry over from v1 unchanged.
 
-| Query | SC_NONE | SC_MLDSABROKEN | SC_EDBROKEN | SC_KEMBROKEN |
-|-------|---------|----------------|-------------|--------------|
-| secrecy of both first messages and both replies | true | true | not finished | not finished |
-| Bob authenticates Alice, signed (Q5) | true | true | not finished | not finished |
-| Bob authenticates Alice, unsigned (Q6) | true | true | not finished (expected false) | not finished |
-| Alice authenticates Bob, agreeing on flag and TH (Q7) | true | true | not finished | not finished |
+| Query | none | ML-DSA broken | ML-KEM broken | Ed25519/X25519 broken | same, `require_initiator_signature` |
+|-------|------|---------------|---------------|-----------------------|------|
+| secrecy of both first messages and both replies | true | true | true | true, except Bob's reply to an unsigned initiator | true |
+| Bob authenticates Alice, signed (Q5) | true | true | true | **true** | true |
+| Bob authenticates Alice, unsigned (Q6) | true | true | true | false (expected, §26.4) | n/a |
+| Alice authenticates Bob, agreeing on flags, kind and TH (Q7) | true | true | true | **true** | true |
 
-The SC_EDBROKEN (active quantum attacker) and SC_KEMBROKEN columns do not
-terminate. SC_EDBROKEN was tried with a discrete-log destructor and again
-with every X25519/Ed25519 private value published; the second run hit the
-40-minute limit with 23,600 rules derived and 23,029 still queued.
-SC_KEMBROKEN ran out of memory (15 GB) after 7,800 rules. Getting these two
-to terminate (splitting by query, restricting the number of sessions, or
-moving to CryptoVerif or Tamarin for the quantum-attacker cases) is left to
-the formal-proofs work (Phase 2). `sh formal/models/run_v2.sh` re-runs the
-two terminating scenarios (a few minutes); `formal/results-v2/summary.txt`
-holds their results.
+Negative controls (Ed25519 together with ML-DSA or ML-KEM broken) find the
+expected attacks. `formal/models/identity_upgrade.pvm` proves the upgrade
+of §26.6: re-pinning implies Bob made the upgrade while Ed25519 holds, and
+nobody can graft another user's ML-DSA key even when it does not. An
+independent Tamarin model (`formal/tamarin/pqxdh_v2.spthy`) confirms the
+same properties with per-key compromise, and Kani harnesses
+(`src/verification.rs`) prove the byte reader, the canonical X25519 check
+and the ratchet-message encoding. All three run in CI; see
+`formal/README.md` for the full results.
 
 ### 26.10 Open questions for review
 
