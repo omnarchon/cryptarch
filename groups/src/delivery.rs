@@ -7,6 +7,7 @@
 //! `PrivateMessage`s, plus the group id and epoch in their header.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
 use pqratchet::IdentityKey;
 
@@ -78,7 +79,9 @@ struct GroupLog {
 #[derive(Debug, Default)]
 pub struct MemoryDeliveryService {
     key_packages: HashMap<Vec<u8>, VecDeque<Vec<u8>>>,
-    welcomes: HashMap<Vec<u8>, VecDeque<Vec<u8>>>,
+    /// One shared copy per Welcome, however many members it adds: a
+    /// Welcome for 999 members is about 12 MB (SPEC §28.6).
+    welcomes: HashMap<Vec<u8>, VecDeque<Arc<[u8]>>>,
     groups: HashMap<Vec<u8>, GroupLog>,
 }
 
@@ -105,7 +108,7 @@ impl MemoryDeliveryService {
 
     /// Take the oldest Welcome waiting for `identity`.
     pub fn fetch_welcome(&mut self, identity: &IdentityKey) -> Option<Vec<u8>> {
-        self.welcomes.get_mut(&identity.to_bytes())?.pop_front()
+        self.welcomes.get_mut(&identity.to_bytes())?.pop_front().map(|w| w.to_vec())
     }
 
     /// The number of entries in a group's log.
@@ -143,8 +146,9 @@ impl DeliveryService for MemoryDeliveryService {
         log.next_epoch += 1;
         log.entries.push((sender.to_vec(), commit.to_vec()));
         if let Some((to, w)) = welcome {
+            let w: Arc<[u8]> = Arc::from(w);
             for id in to {
-                self.welcomes.entry(id.to_bytes()).or_default().push_back(w.to_vec());
+                self.welcomes.entry(id.to_bytes()).or_default().push_back(Arc::clone(&w));
             }
         }
         Ok(CommitDecision::Accepted)
