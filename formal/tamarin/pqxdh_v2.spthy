@@ -46,6 +46,17 @@ rule Register:
     !Pk($A, <mlpk(~ml), edpk(~ed), 'g'^~ed>),
     Out(<$A, mlpk(~ml), edpk(~ed), 'g'^~ed>) ]
 
+/* The attacker registers an identity of its own that carries an honest
+   user's ML-DSA public key next to an Ed25519/X25519 key it chose (the
+   Rust code takes Enc(IK) from the wire, so nothing stops this). Its
+   Ed25519 key is the attacker's, so the rule records RevEd for it, and the
+   lemmas count a grafted identity as the attacker's own (Graft(X, C)):
+   they are about honest peers, but grafted identities take part freely. */
+rule Register_Graft:
+  [ !Ml($C, ~ml), Fr(~ed) ]
+--[ Register($X), Graft($X, $C), RevEd($X) ]->
+  [ !Pk($X, <mlpk(~ml), edpk(~ed), 'g'^~ed>), Out(~ed) ]
+
 restriction OneRegistration:
   "All A #i #j. Register(A) @ i & Register(A) @ j ==> #i = #j"
 
@@ -180,15 +191,29 @@ lemma exec_unsigned: exists-trace
    is broken (some X25519 secret of this handshake). */
 lemma secrecy_alice:
   "All f A B ek th sk #i #k. AliceInit(f, A, B, ek, th, sk) @ i & K(sk) @ k ==>
-     ( (Ex #r. RevKem(B) @ r) | ((Ex #r. RevEd(B) @ r) & (Ex #s. RevMl(B) @ s)) )
+     ( (Ex #r. RevKem(B) @ r) | ((Ex #r. RevEd(B) @ r) & (Ex #s. RevMl(B) @ s))
+       | (Ex C #g. Graft(B, C) @ g) )
    & ( (Ex #r. RevEph(ek) @ r) | (Ex #r. RevEd(A) @ r) | (Ex #r. RevEd(B) @ r)
      | (Ex #r. RevSpk(B) @ r) )"
 
-/* ---------- Bob authenticates Alice, signed: needs Ed25519 OR ML-DSA ---------- */
-lemma auth_bob_signed:
+/* ---------- Bob authenticates Alice, signed: needs Ed25519 OR ML-DSA ----------
+   Stated twice, once per half: each lemma lets every key except one of
+   Alice's two signing keys leak. Together they are "one of two holds". */
+lemma auth_bob_signed_if_mldsa_holds:
   "All A B ek th sk #i. BobAccept('signed', A, B, ek, th, sk) @ i ==>
      (Ex #j. AliceInit('signed', A, B, ek, th, sk) @ j & j < i)
-   | ((Ex #r. RevEd(A) @ r) & (Ex #s. RevMl(A) @ s))"
+   | (Ex #s. RevMl(A) @ s) | (Ex C #g. Graft(A, C) @ g)"
+
+lemma auth_bob_signed_if_ed25519_holds:
+  "All A B ek th sk #i. BobAccept('signed', A, B, ek, th, sk) @ i ==>
+     (Ex #j. AliceInit('signed', A, B, ek, th, sk) @ j & j < i)
+   | (Ex #r. RevEd(A) @ r) | (Ex C #g. Graft(A, C) @ g)"
+
+/* Negative control: with both halves leaked, Bob accepts a signed message
+   Alice never sent. */
+lemma neg_auth_bob_signed_both_leaked: exists-trace
+  "Ex A B ek th sk #i. BobAccept('signed', A, B, ek, th, sk) @ i
+     & not (Ex #j. AliceInit('signed', A, B, ek, th, sk) @ j)"
 
 /* Not injective: with no one-time prekey, Bob accepts a replay of the same
    prekey message twice (SPEC §8, as in Signal). The application's
@@ -216,12 +241,20 @@ lemma auth_bob_unsigned_fails_quantum: exists-trace
      & not (Ex #j. AliceInit('unsigned', A, B, ek, th, sk) @ j)
      & not (Ex X #r. RevMl(X) @ r) & not (Ex X #r. RevKem(X) @ r)"
 
+/* Negative control: with the KEM side and the DH side broken, SK leaks. */
+lemma neg_secrecy_alice: exists-trace
+  "Ex f A B ek th sk #i #k. AliceInit(f, A, B, ek, th, sk) @ i & K(sk) @ k
+     & not (Ex X #r. RevMl(X) @ r)"
+
 /* ---------- Alice authenticates Bob once his reply arrives ----------
+   Bob signs nothing per session: Alice authenticates him through key
+   confirmation only, so this needs ML-KEM or X25519, not ML-DSA alone.
    Agreement on flag, both identities (all halves), EK, TH and SK. */
 lemma auth_alice:
   "All f A B ek th sk #i. AliceConfirm(f, A, B, ek, th, sk) @ i ==>
      (Ex #j. BobAccept(f, A, B, ek, th, sk) @ j & j < i)
-   | ( ( (Ex #r. RevKem(B) @ r) | ((Ex #r. RevEd(B) @ r) & (Ex #s. RevMl(B) @ s)) )
+   | ( ( (Ex #r. RevKem(B) @ r) | ((Ex #r. RevEd(B) @ r) & (Ex #s. RevMl(B) @ s))
+       | (Ex C #g. Graft(B, C) @ g) )
      & ( (Ex #r. RevEph(ek) @ r) | (Ex #r. RevEd(A) @ r) | (Ex #r. RevEd(B) @ r)
        | (Ex #r. RevSpk(B) @ r) ) )"
 

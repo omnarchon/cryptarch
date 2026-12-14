@@ -1,6 +1,6 @@
 //! Kani proof harnesses for the parsing and encoding core (roadmap Phase 2).
 //!
-//! Run with `cargo kani` (see `formal/kani/README.md`). Each harness is a
+//! Run with `cargo kani` (results and scope in `formal/README.md`). Each harness is a
 //! bounded model-checking proof: Kani explores every value of the symbolic
 //! inputs (every byte string up to the stated length) and proves that no
 //! panic, overflow or out-of-bounds access can happen and that the stated
@@ -108,7 +108,8 @@ fn reader_bytes_u32_respects_prefix_and_max() {
 }
 
 /// A forged item count cannot exceed what the remaining bytes can hold, so
-/// `Vec::with_capacity(count)` never allocates more than the input.
+/// `Vec::with_capacity(count)` never allocates more than the input. This
+/// holds for every `item_len`, including 0, which `count` refuses.
 #[kani::proof]
 #[kani::unwind(12)]
 fn reader_count_is_bounded_by_input() {
@@ -118,6 +119,8 @@ fn reader_count_is_bounded_by_input() {
     let mut r = Reader::new(input);
     if let Ok(n) = r.count(item_len) {
         let left = len - 4;
+        assert!(item_len > 0);
+        assert!(n <= left);
         assert!(n.checked_mul(item_len).is_some_and(|t| t <= left));
     }
 }
@@ -196,6 +199,7 @@ fn wire_prefix_is_strict() {
     let (buf, len) = any_bytes::<4>();
     let input = &buf[..len];
     if let Ok(v) = wire::version(input) {
+        kani::cover!(true, "wire::version accepts some input");
         assert!(v == wire::VERSION_1 || v == wire::VERSION_2);
         assert!(len >= 2 && input[0] == v);
     }
@@ -216,6 +220,10 @@ fn wire_message_decode_is_canonical() {
     let (buf, len) = any_bytes::<MSG_MAX>();
     let input = &buf[..len];
     if let Ok(m) = wire::decode_message(input) {
+        // The accepting branch is reachable (checked in CI), so the
+        // assertions below are not vacuous.
+        kani::cover!(true, "decode_message accepts some input");
+        kani::cover!(len == MSG_MAX, "decode_message accepts a full-length input");
         assert!(m.ciphertext.len() >= TAG_LEN);
         let again = wire::encode_message_version(&m, input[0]);
         assert!(again.is_ok_and(|e| e.as_slice() == input));
@@ -246,6 +254,7 @@ fn bare_message_decode_is_canonical() {
     let (buf, len) = any_bytes::<{ HEADER_LEN + TAG_LEN + 4 }>();
     let input = &buf[..len];
     if let Ok(m) = Message::from_bytes(input) {
+        kani::cover!(true, "Message::from_bytes accepts some input");
         assert!(m.to_bytes().as_slice() == input);
     }
 }

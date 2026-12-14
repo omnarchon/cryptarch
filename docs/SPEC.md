@@ -1008,7 +1008,15 @@ replay results carry over from v1 unchanged.
 | secrecy of both first messages and both replies | true | true | true | true, except Bob's reply to an unsigned initiator | true |
 | Bob authenticates Alice, signed (Q5) | true | true | true | **true** | true |
 | Bob authenticates Alice, unsigned (Q6) | true | true | true | false (expected, §26.4) | n/a |
-| Alice authenticates Bob, agreeing on flags, kind and TH (Q7) | true | true | true | **true** | true |
+| Alice authenticates Bob, agreeing on flags, kind and TH (Q7) | true | true | true | **true**¹ | true |
+
+¹ Only because ML-KEM still holds. Bob signs no per-handshake value, so
+Alice authenticates him through key confirmation: with X25519 and ML-KEM
+both broken Q7 is false even though ML-DSA holds. Bob's view of a signing
+Alice (Q5) is the property that survives either signature scheme breaking.
+
+All v2 models assume each side has pinned the other's exact hybrid key;
+classic identities and `check_identity` (§26.8) are not modelled yet.
 
 Negative controls (Ed25519 together with ML-DSA or ML-KEM broken) find the
 expected attacks. `formal/models/identity_upgrade.pvm` proves the upgrade

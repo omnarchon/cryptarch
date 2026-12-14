@@ -1,10 +1,13 @@
-(* pqratchet v2: identity upgrade (SPEC §26.6) and the pin check (§26.8).
+(* pqratchet v2: identity upgrade (SPEC §26.6), IdentityUpgrade::verify_from.
+   The pin check of §26.8 (check_identity, its Downgrade branch) is not
+   modelled here; see formal/README.md, "Assumptions of the v2 models".
    Preprocess with cpp -P and at most one of SC_EDBROKEN / SC_MLDSABROKEN
    (see run_v2.sh).
 
    Bob has a classic identity edB, publishes it, later upgrades to the
    hybrid key Enc(IK_new) = (mlpk(mlB), pub(edB)) and publishes
-     IdentityUpgrade = Enc(IK_new) || CompositeSign(IK_new, ctxUpg, Enc(IK_new)).
+     IdentityUpgrade = Enc(IK_new) || CompositeSign(IK_new, ctxUpg, M = Enc(IK_new) || empty body)
+   (IdentityKeyPair::upgrade calls sign_for(Purpose::IdentityUpgrade, &[])).
    Carol is a second honest user with a hybrid identity (mlC, edC), to check
    that nobody can graft somebody else's ML-DSA key onto Bob's Ed25519 key.
    Alice has pinned Bob's classic key and runs verify_from + check_identity
@@ -31,7 +34,7 @@ reduc forall m: bitstring, k: mlsk; mlforge(m, mlpk(k)) = mlsign(m, k).
 #endif
 
 fun enc(bitstring, bitstring): bitstring [data].
-const ctxUpg: bitstring [data].
+const ctxUpg, empty: bitstring [data].
 
 free edB, edC: exponent [private].
 free mlB, mlC: mlsk [private].
@@ -49,7 +52,7 @@ not attacker(mlB). not attacker(mlC).
 let Bob =
   let ik = enc(mlpk(mlB), pub(edB)) in
   event BobUpgraded(mlpk(mlB));
-  out(c, (ik, (mlsign((ctxUpg, ik, ik), mlB), edsign((ctxUpg, ik, ik), edB)))).
+  out(c, (ik, (mlsign((ctxUpg, ik, empty), mlB), edsign((ctxUpg, ik, empty), edB)))).
 
 (* Carol is hybrid from the start and signs whatever her app signs with
    both halves under other contexts; give the attacker a signing oracle
@@ -66,8 +69,8 @@ let Alice(pinned: bitstring) =
   ! in(c, (ik: bitstring, (sml: bitstring, sed: bitstring)));
   let enc(pkml: bitstring, pked: bitstring) = ik in
   if pked = pinned then
-  if mlcheck(sml, (ctxUpg, ik, ik), pkml) = true then
-  if edcheck(sed, (ctxUpg, ik, ik), pked) = true then
+  if mlcheck(sml, (ctxUpg, ik, empty), pkml) = true then
+  if edcheck(sed, (ctxUpg, ik, empty), pked) = true then
   event AliceRepinned(pkml, pked).
 
 process

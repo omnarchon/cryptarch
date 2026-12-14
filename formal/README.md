@@ -83,8 +83,8 @@ Three independent tools now cover the v2 protocol. Every one runs in CI and fail
 | Tool | What | Files | Run | Time (4 cores) |
 |---|---|---|---|---|
 | ProVerif 2.05 | v2 handshake, 8 compromise scenarios; identity upgrade | `models/pqxdh_v2.pvm`, `models/identity_upgrade.pvm` | `sh formal/models/run_v2.sh` | about 1 min |
-| Tamarin 1.12 | independent cross-check of the v2 handshake, per-key compromise | `tamarin/pqxdh_v2.spthy` | `sh formal/tamarin/run.sh` | about 4 min |
-| Kani 0.68 | bounded proofs of the Rust parsing core | `src/verification.rs` (13 harnesses) | `cargo kani` | about 25 min |
+| Tamarin 1.12 | independent cross-check of the v2 handshake, per-key compromise | `tamarin/pqxdh_v2.spthy` | `sh formal/tamarin/run.sh` | about 5 min |
+| Kani 0.68 | bounded proofs of the Rust parsing core | `src/verification.rs` (13 harnesses) | `cargo kani` | about 5 min |
 
 ### ProVerif, v2 handshake (`pqxdh_v2.pvm`)
 
@@ -95,34 +95,46 @@ Each scenario breaks the named primitives from the start, for every party. "Ed25
 | First messages and replies secret (4 queries) | ✅ | ✅ | ✅ | ✅ | ✅ (a) | ✅ | ❌ | ❌ |
 | Bob authenticates Alice, signed (Q5) | ✅ | ✅ | ✅ | ✅ | **✅** | ✅ | ❌ | ✅ |
 | Bob authenticates Alice, unsigned (Q6) | ✅ | ✅ | ✅ | ✅ | ❌ (b) | n/a (c) | ❌ | ❌ |
-| Alice authenticates Bob, agreeing on flags, kind, TH, SK (Q7) | ✅ | ✅ | ✅ | ✅ | **✅** | ✅ | ❌ | ❌ |
+| Alice authenticates Bob, agreeing on flags, kind, TH, SK (Q7) | ✅ | ✅ | ✅ | ✅ | **✅** (d) | ✅ | ❌ | ❌ |
 
-- **The "one of two holds" claim is proven.** With Ed25519 broken, ML-DSA alone keeps Alice's view of Bob and Bob's view of a signing Alice authentic; with ML-DSA broken, Ed25519 does. Secrecy holds while ML-KEM or X25519 holds.
+- **The "one of two holds" claim is proven, for what each side actually checks.** Bob's view of a *signing* Alice survives either signature scheme breaking: with Ed25519 broken ML-DSA keeps it, with ML-DSA broken Ed25519 does. Secrecy holds while ML-KEM or X25519 holds.
+- **Alice's view of Bob is not signature-hybrid.** Bob signs nothing per handshake, only his prekeys, so Alice authenticates him through key confirmation: it holds while ML-KEM **or** X25519 holds, whatever ML-DSA does (see (d)). Authenticating Bob by ML-DSA alone would need a protocol change (Bob signing TH in his first reply).
 - The three right-hand columns are negative controls: the model does find the attacks when both halves of a hybrid are broken, so the green cells are not vacuous.
 - (a) Except Bob's reply to an *unsigned* initiator: the attacker who impersonates Alice reads the reply meant for her. Same cause as (b).
 - (b) Expected: without the initiator signature Bob authenticates Alice only through DH1 (SPEC §26.3–§26.4), the deniability trade-off. (c) With REQSIG Bob never accepts an unsigned message, and every property holds under an active quantum attacker.
-- Every event carries the Triple Ratchet bit as well, so Q5–Q7 also prove agreement on the session kind (no PQ downgrade) in v2. Bit 3 (padded session, Phase 6) sits in the same flags byte inside TH and is covered the same way.
+- (d) True here because ML-KEM still holds. With Ed25519/X25519 **and** ML-KEM broken Q7 is false even though ML-DSA holds: the attacker replays Bob's genuine signed prekeys, computes SK and answers as Bob.
+- Every event carries the Triple Ratchet bit as well, so Q5–Q7 also prove agreement on the session kind (no PQ downgrade) in v2.
 - **TH in the AD is not needed.** TH is in the KDF info, so SK binds the whole transcript, and Q5/Q7 prove agreement on TH and SK. Adding TH to the AD would add nothing these proofs can see.
 
 **Identity upgrade (`identity_upgrade.pvm`, SPEC §26.6).** Alice re-pins Bob's classic key to a hybrid key only if Bob made that upgrade: proven with nothing broken and with ML-DSA broken; fails with Ed25519 broken (the documented limit: upgrade before quantum computers arrive). Nobody can graft another user's ML-DSA key onto Bob's Ed25519 key, even with Ed25519 broken: proven in all three.
 
 **How the quantum scenarios were made to terminate.** The earlier attempts published every honest secret, so the attacker could feed one session's fresh name into the next and ProVerif's name arguments grew without bound (40+ min, 23,000 rules queued; ML-KEM-broken ran out of 15 GB). Now, in the broken scenarios, the attacker *chooses* the values it would learn anyway: ephemeral and ratchet scalars when X25519 is broken, encapsulation coins when ML-KEM is broken. That only strengthens the attacker, so every proof stays sound, and each scenario finishes in 1–40 seconds.
 
+### Assumptions of the v2 models
+
+- **Pinned hybrid keys.** In every v2 model "honest Bob" means Alice already holds Bob's exact hybrid key (and the reverse). All identities are hybrid. Classic identities, a v1/v2 mix and the grace-period classic key (§26.6) are not modelled, and nor is `check_identity` (§26.8). In the code `SessionOptions::pinned_peer` defaults to `None`, and a v2 handshake runs when *either* side is hybrid. What stops an attacker who breaks Ed25519 from presenting Bob's Ed25519 key as a classic identity is `check_identity`'s `Downgrade` branch, which is tested (`tests/hybrid_identity.rs`) but **not proven**. The "one of two holds" results therefore apply to applications that pin contacts' hybrid keys. Modelling classic identities and `check_identity` is the next ProVerif item.
+- The initiator signature is in the clear (sealing only hides it), and there are no one-time prekeys (the v1 model covers them).
+
 ### Tamarin cross-check (`tamarin/pqxdh_v2.spthy`)
 
-Built separately from the ProVerif model, with Tamarin's own DH theory, a PKI binding names to keys, and reveal rules for each key type instead of fixed scenarios. Each lemma states exactly which leaks it tolerates.
+Built separately from the ProVerif model, with Tamarin's own DH theory, a PKI binding names to keys, and reveal rules for each key type instead of fixed scenarios. Each lemma states exactly which leaks it tolerates. The attacker can also register an identity that carries an honest user's ML-DSA public key next to an Ed25519 key of its own (`Register_Graft`), as the wire format allows.
+
+Scope: the handshake only. REQSIG, the Triple Ratchet bit and the identity upgrade are covered by ProVerif alone.
 
 | Lemma | Result |
 |---|---|
 | `exec_signed`, `exec_unsigned`: both handshakes complete with nothing revealed | ✅ |
 | `secrecy_alice`: SK is secret unless (Bob's ML-KEM key, or both halves of his identity, leak) **and** (an X25519 secret of this handshake leaks) | ✅ |
-| `auth_bob_signed`: Bob accepts a signed message from Alice ⇒ Alice sent it (same flag, keys, EK, TH, SK), unless **both** of Alice's Ed25519 and ML-DSA keys leak | ✅ |
+| `auth_bob_signed_if_mldsa_holds`: Bob accepts a signed message from Alice ⇒ Alice sent it (same flag, keys, EK, TH, SK), whatever leaks except Alice's ML-DSA key | ✅ |
+| `auth_bob_signed_if_ed25519_holds`: the same, whatever leaks except Alice's Ed25519 key | ✅ |
+| `neg_auth_bob_signed_both_leaked`: negative control, both halves leaked ⇒ forgery found | ✅ trace |
+| `neg_secrecy_alice`: negative control, KEM and DH sides leaked ⇒ SK found, with ML-DSA intact | ✅ trace |
 | `auth_bob_unsigned`: same without the signature, unless Alice's X25519 identity key or Bob's signed prekey leaks | ✅ |
 | `auth_bob_unsigned_fails_quantum`: with Alice's X25519 key revealed and ML-DSA/ML-KEM intact, Bob accepts an unsigned message Alice never sent (the trade-off, found as a trace) | ✅ trace |
 | `replay_without_opk`: with nothing revealed, Bob accepts the same signed message twice (no one-time prekey; the `handshake_id` cache is the defence) | ✅ trace |
 | `auth_alice`: Alice's confirmed session ⇒ Bob accepted the same one, under the same condition as `secrecy_alice` | ✅ |
 
-Both tools agree on every property they share. Tamarin's per-key conditions are finer than ProVerif's scenarios; for example the unsigned lemma tolerates every leak except Alice's X25519 identity key and Bob's signed prekey (the latter is key-compromise impersonation, as in X3DH).
+Both tools agree on every property they share, including that Alice's view of Bob needs ML-KEM or X25519 (`auth_alice`'s condition does not mention ML-DSA). Tamarin's per-key conditions are finer than ProVerif's scenarios; for example the unsigned lemma tolerates every leak except Alice's X25519 identity key and Bob's signed prekey (the latter is key-compromise impersonation, as in X3DH).
 
 ### Kani, Rust parsing core (`src/verification.rs`)
 

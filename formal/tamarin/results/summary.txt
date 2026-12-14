@@ -1,7 +1,10 @@
   exec_signed (exists-trace): verified
   exec_unsigned (exists-trace): verified
   secrecy_alice (all-traces): verified
-  auth_bob_signed (all-traces): verified
+  neg_secrecy_alice (exists-trace): verified
+  auth_bob_signed_if_mldsa_holds (all-traces): verified
+  auth_bob_signed_if_ed25519_holds (all-traces): verified
+  neg_auth_bob_signed_both_leaked (exists-trace): verified
   replay_without_opk (exists-trace): verified
   auth_bob_unsigned (all-traces): verified
   auth_bob_unsigned_fails_quantum (exists-trace): verified

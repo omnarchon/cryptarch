@@ -99,7 +99,11 @@ jobs:
       - run: cargo install --locked kani-verifier --version 0.68.0
       # Kani passes its own rustc flags; an empty or -D warnings RUSTFLAGS breaks it.
       - run: env -u RUSTFLAGS cargo kani setup
-      - run: env -u RUSTFLAGS cargo kani
+      - run: env -u RUSTFLAGS cargo kani 2>&1 | tee kani.log
+      # Every kani::cover! must be satisfied, so no accepting branch the
+      # assertions rely on becomes unreachable.
+      - run: |
+          awk '/cover properties satisfied/ && $2 != $4 { bad = 1; print } END { exit bad }' kani.log
 
   fuzz-short:
     runs-on: ubuntu-latest
