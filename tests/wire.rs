@@ -5,8 +5,9 @@ use chacha20::ChaCha20Rng;
 use pqratchet::handshake::{PreKeyOptions, PreKeySecrets};
 use pqratchet::primitives::dh;
 use pqratchet::ratchet::{Header, Message};
+use pqratchet::session::SessionOptions;
 use pqratchet::wire::{self, Incoming, Kind};
-use pqratchet::{Error, IdentityKeyPair, Session};
+use pqratchet::{Error, IdentityKeyPair, Padding, Session};
 use rand_core::{Rng, SeedableRng};
 
 /// A classic (v1, Ed25519-only) identity: the v1 wire layout and
@@ -123,8 +124,11 @@ fn prekey_message_layout_and_flags() {
     let alice = classic(&mut rng());
     let (mut up, _) =
         PreKeySecrets::generate(&bob, PreKeyOptions { one_time_prekeys: 1, kem_one_time_prekeys: 1 }, &mut rng());
+    // Unpadded (the 0.1 layout), so the body is exactly the 3-byte plaintext.
+    let unpadded = SessionOptions { padding: Some(Padding::Off), ..SessionOptions::default() };
     for has_opk in [true, false] {
-        let (_, bytes) = Session::initiate(&alice, &up.next_bundle(), b"abc", &mut rng()).expect("init");
+        let (_, bytes) =
+            Session::initiate_with_options(&alice, &up.next_bundle(), b"abc", &unpadded, &mut rng()).expect("init");
         assert_eq!(&bytes[..2], &[1, 1]);
         assert_eq!(bytes[2], u8::from(has_opk));
         assert_eq!(&bytes[3..35], &alice.public().ed25519_bytes());

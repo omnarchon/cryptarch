@@ -283,6 +283,17 @@ impl TripleRatchet {
     /// [`Error::TooManySkippedMessages`] if it would skip more than `max_skip` messages, and
     /// [`Error::Malformed`] for an inconsistent header. The state is unchanged on any error.
     pub fn decrypt<R: CryptoRng + ?Sized>(&mut self, message: &TripleMessage, rng: &mut R) -> Result<Vec<u8>> {
+        self.decrypt_checked(message, |p| Ok(p.to_vec()), rng)
+    }
+
+    /// [`Self::decrypt`], with `check` run on the plaintext before anything
+    /// is committed (SPEC §29.1): if it fails, the state is unchanged.
+    pub(crate) fn decrypt_checked<T, R: CryptoRng + ?Sized>(
+        &mut self,
+        message: &TripleMessage,
+        check: impl FnOnce(&[u8]) -> Result<T>,
+        rng: &mut R,
+    ) -> Result<T> {
         let mut pq = self.pq.duplicate_without_skipped();
         let (pq_mk, delta) = pq.receive_key(&message.pq, self.pq.skipped(), self.ec.config(), rng)?;
         let header_bytes = message.header_bytes();
@@ -290,7 +301,13 @@ impl TripleRatchet {
             &message.header,
             |ec_mk, ad| {
                 let k = kdf::hybrid(ec_mk, &pq_mk)?;
-                ChaCha20Poly1305::open(&k.key, &k.nonce, &concat_bytes(ad, &header_bytes)?, &message.ciphertext)
+                let plaintext = zeroize::Zeroizing::new(ChaCha20Poly1305::open(
+                    &k.key,
+                    &k.nonce,
+                    &concat_bytes(ad, &header_bytes)?,
+                    &message.ciphertext,
+                )?);
+                check(&plaintext)
             },
             rng,
         )?;

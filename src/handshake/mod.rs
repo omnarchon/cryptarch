@@ -42,6 +42,9 @@ pub(crate) const FLAG_ONE_TIME: u8 = 0x01;
 pub(crate) const FLAG_PQ_RATCHET: u8 = 0x02;
 /// Prekey-message flag (v2 only): an initiator signature is present.
 pub(crate) const FLAG_INITIATOR_SIG: u8 = 0x04;
+/// Prekey-message flag: every message of the session is framed and padded
+/// (SPEC §29.2).
+pub(crate) const FLAG_PADDED: u8 = 0x08;
 /// HKDF info prefix for the key that seals the initiator signature
 /// (followed by `TH`; SPEC §26.4).
 const INITIATOR_SIG_KEY_LABEL: &[u8] = b"pqratchet_v2_InitiatorSignatureKey";
@@ -65,6 +68,8 @@ pub struct HandshakeOptions {
     /// the cost of deniability: Bob can prove Alice started a session with
     /// him. Off by default. Needs a hybrid identity.
     pub sign_initiator: bool,
+    /// Frame and pad every message of the session (flag bit 3, SPEC §29.2).
+    pub padded: bool,
 }
 
 /// HKDF hash for the handshake.
@@ -108,6 +113,9 @@ pub struct InitialMessage {
     pub one_time_prekey_id: Option<PreKeyId>,
     /// Whether this handshake starts a Triple Ratchet session (flag bit 1).
     pub triple_ratchet: bool,
+    /// Whether every message of this session is framed and padded (flag
+    /// bit 3, SPEC §29.2).
+    pub padded: bool,
     /// Alice's signature over the transcript hash (v2 only, SPEC §26.4),
     /// sealed with ChaCha20-Poly1305 under a key derived from the handshake
     /// secrets, so only Bob (not the server or a network observer) can
@@ -121,6 +129,7 @@ impl InitialMessage {
         (if self.one_time_prekey_id.is_some() { FLAG_ONE_TIME } else { 0 })
             | (if self.triple_ratchet { FLAG_PQ_RATCHET } else { 0 })
             | (if self.initiator_signature.is_some() { FLAG_INITIATOR_SIG } else { 0 })
+            | (if self.padded { FLAG_PADDED } else { 0 })
     }
 }
 
@@ -259,6 +268,7 @@ pub fn initiate_with<R: CryptoRng + ?Sized>(
         kem_prekey_id: bundle.kem_prekey.id,
         one_time_prekey_id: bundle.one_time_prekey.as_ref().map(|k| k.id),
         triple_ratchet: options.triple_ratchet,
+        padded: options.padded,
         initiator_signature: None,
     };
     // The flags (and so `TH`) say whether a signature follows; the
