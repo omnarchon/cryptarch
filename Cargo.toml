@@ -72,7 +72,7 @@ unsafe_code = "forbid"
 missing_docs = "warn"
 missing_debug_implementations = "warn"
 unreachable_pub = "warn"
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(pqratchet_ct)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(pqratchet_ct)", "cfg(kani)"] }
 
 [lints.clippy]
 unwrap_used = "warn"

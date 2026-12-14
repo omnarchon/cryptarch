@@ -66,8 +66,12 @@ impl<'a> Reader<'a> {
     }
 
     /// A `u32` item count, checked against the bytes actually left so a
-    /// forged count cannot make us allocate.
+    /// forged count cannot make us allocate. `item_len` must be non-zero
+    /// (a zero-length item would make any count pass), so 0 is refused.
     pub(crate) fn count(&mut self, item_len: usize) -> Result<usize> {
+        if item_len == 0 {
+            return Err(Error::Malformed);
+        }
         let n = usize::try_from(self.u32()?).map_err(|_| Error::Malformed)?;
         if n.checked_mul(item_len).is_none_or(|total| total > self.buf.len()) {
             return Err(Error::Malformed);

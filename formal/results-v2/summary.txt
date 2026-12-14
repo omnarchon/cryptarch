@@ -3,14 +3,71 @@ RESULT not attacker(sA_signed[]) is true.
 RESULT not attacker(sA_unsigned[]) is true.
 RESULT not attacker(sB_signed[]) is true.
 RESULT not attacker(sB_unsigned[]) is true.
-RESULT event(BobAccept(signed,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) ==> event(AliceInit(signed,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) is true.
-RESULT event(BobAccept(unsigned,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) ==> event(AliceInit(unsigned,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) is true.
-RESULT event(AliceConfirm(f,a,enc(mlpk(mlB[]),pub(edB[])),t,s)) ==> event(BobAccept(f,a,enc(mlpk(mlB[]),pub(edB[])),t,s)) is true.
+RESULT event(BobAccept(signed,k,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) ==> event(AliceInit(signed,k,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) is true.
+RESULT event(BobAccept(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) ==> event(AliceInit(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) is true.
+RESULT event(AliceConfirm(f,k,a,enc(mlpk(mlB[]),pub(edB[])),t,s)) ==> event(BobAccept(f,k,a,enc(mlpk(mlB[]),pub(edB[])),t,s)) is true.
 == pqxdh-v2-SC_MLDSABROKEN (exit 0)
 RESULT not attacker(sA_signed[]) is true.
 RESULT not attacker(sA_unsigned[]) is true.
 RESULT not attacker(sB_signed[]) is true.
 RESULT not attacker(sB_unsigned[]) is true.
-RESULT event(BobAccept(signed,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) ==> event(AliceInit(signed,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) is true.
-RESULT event(BobAccept(unsigned,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) ==> event(AliceInit(unsigned,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) is true.
-RESULT event(AliceConfirm(f,a,enc(mlpk(mlB[]),pub(edB[])),t,s)) ==> event(BobAccept(f,a,enc(mlpk(mlB[]),pub(edB[])),t,s)) is true.
+RESULT event(BobAccept(signed,k,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) ==> event(AliceInit(signed,k,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) is true.
+RESULT event(BobAccept(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) ==> event(AliceInit(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) is true.
+RESULT event(AliceConfirm(f,k,a,enc(mlpk(mlB[]),pub(edB[])),t,s)) ==> event(BobAccept(f,k,a,enc(mlpk(mlB[]),pub(edB[])),t,s)) is true.
+== pqxdh-v2-SC_EDBROKEN (exit 0)
+RESULT not attacker(sA_signed[]) is true.
+RESULT not attacker(sA_unsigned[]) is true.
+RESULT not attacker(sB_signed[]) is true.
+RESULT not attacker(sB_unsigned[]) is false.
+RESULT event(BobAccept(signed,k,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) ==> event(AliceInit(signed,k,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) is true.
+RESULT event(BobAccept(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) ==> event(AliceInit(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) is false.
+RESULT event(AliceConfirm(f,k,a,enc(mlpk(mlB[]),pub(edB[])),t,s)) ==> event(BobAccept(f,k,a,enc(mlpk(mlB[]),pub(edB[])),t,s)) is true.
+== pqxdh-v2-SC_KEMBROKEN (exit 0)
+RESULT not attacker(sA_signed[]) is true.
+RESULT not attacker(sA_unsigned[]) is true.
+RESULT not attacker(sB_signed[]) is true.
+RESULT not attacker(sB_unsigned[]) is true.
+RESULT event(BobAccept(signed,k,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) ==> event(AliceInit(signed,k,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) is true.
+RESULT event(BobAccept(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) ==> event(AliceInit(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) is true.
+RESULT event(AliceConfirm(f,k,a,enc(mlpk(mlB[]),pub(edB[])),t,s)) ==> event(BobAccept(f,k,a,enc(mlpk(mlB[]),pub(edB[])),t,s)) is true.
+== pqxdh-v2-SC_MLDSABROKEN+SC_KEMBROKEN (exit 0)
+RESULT not attacker(sA_signed[]) is true.
+RESULT not attacker(sA_unsigned[]) is true.
+RESULT not attacker(sB_signed[]) is true.
+RESULT not attacker(sB_unsigned[]) is true.
+RESULT event(BobAccept(signed,k,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) ==> event(AliceInit(signed,k,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) is true.
+RESULT event(BobAccept(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) ==> event(AliceInit(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) is true.
+RESULT event(AliceConfirm(f,k,a,enc(mlpk(mlB[]),pub(edB[])),t,s)) ==> event(BobAccept(f,k,a,enc(mlpk(mlB[]),pub(edB[])),t,s)) is true.
+== pqxdh-v2-SC_EDBROKEN+REQSIG (exit 0)
+RESULT not attacker(sA_signed[]) is true.
+RESULT not attacker(sA_unsigned[]) is true.
+RESULT not attacker(sB_signed[]) is true.
+RESULT not attacker(sB_unsigned[]) is true.
+RESULT event(BobAccept(signed,k,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) ==> event(AliceInit(signed,k,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) is true.
+RESULT event(BobAccept(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) ==> event(AliceInit(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) is true.
+RESULT event(AliceConfirm(f,k,a,enc(mlpk(mlB[]),pub(edB[])),t,s)) ==> event(BobAccept(f,k,a,enc(mlpk(mlB[]),pub(edB[])),t,s)) is true.
+== pqxdh-v2-SC_EDBROKEN+SC_MLDSABROKEN (exit 0)
+RESULT not attacker(sA_signed[]) is false.
+RESULT not attacker(sA_unsigned[]) is false.
+RESULT not attacker(sB_signed[]) is false.
+RESULT not attacker(sB_unsigned[]) is false.
+RESULT event(BobAccept(signed,k,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) ==> event(AliceInit(signed,k,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) is false.
+RESULT event(BobAccept(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) ==> event(AliceInit(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) is false.
+RESULT event(AliceConfirm(f,k,a,enc(mlpk(mlB[]),pub(edB[])),t,s)) ==> event(BobAccept(f,k,a,enc(mlpk(mlB[]),pub(edB[])),t,s)) is false.
+== pqxdh-v2-SC_EDBROKEN+SC_KEMBROKEN (exit 0)
+RESULT not attacker(sA_signed[]) is false.
+RESULT not attacker(sA_unsigned[]) is false.
+RESULT not attacker(sB_signed[]) is false.
+RESULT not attacker(sB_unsigned[]) is false.
+RESULT event(BobAccept(signed,k,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) ==> event(AliceInit(signed,k,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) is true.
+RESULT event(BobAccept(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) ==> event(AliceInit(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,t,s)) is false.
+RESULT event(AliceConfirm(f,k,a,enc(mlpk(mlB[]),pub(edB[])),t,s)) ==> event(BobAccept(f,k,a,enc(mlpk(mlB[]),pub(edB[])),t,s)) is false.
+== upgrade-SC_NONE (exit 0)
+RESULT event(AliceRepinned(m_1,pub(edB[]))) ==> event(BobUpgraded(m_1)) is true.
+RESULT not event(AliceRepinned(mlpk(mlC[]),pub(edB[]))) is true.
+== upgrade-SC_MLDSABROKEN (exit 0)
+RESULT event(AliceRepinned(m_1,pub(edB[]))) ==> event(BobUpgraded(m_1)) is true.
+RESULT not event(AliceRepinned(mlpk(mlC[]),pub(edB[]))) is true.
+== upgrade-SC_EDBROKEN (exit 0)
+RESULT event(AliceRepinned(m_1,pub(edB[]))) ==> event(BobUpgraded(m_1)) is false.
+RESULT not event(AliceRepinned(mlpk(mlC[]),pub(edB[]))) is true.
