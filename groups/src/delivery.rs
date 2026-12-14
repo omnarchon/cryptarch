@@ -1,0 +1,157 @@
+//! The delivery service: what the app's server must do for groups.
+//!
+//! MLS needs one thing from the server beyond storing and forwarding
+//! bytes: for each group and epoch it must accept **exactly one** commit
+//! and refuse the others, so all members apply the same commits in the same
+//! order (RFC 9420 §14, SPEC §28.5). The server sees only encrypted
+//! `PrivateMessage`s, plus the group id and epoch in their header.
+
+use std::collections::{HashMap, VecDeque};
+
+use pqratchet::IdentityKey;
+
+use crate::error::{GroupError, Result};
+
+/// Whether the delivery service took a commit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommitDecision {
+    /// This commit is the group's commit for its epoch. Merge it.
+    Accepted,
+    /// Another commit already took this epoch. Discard ours, process
+    /// theirs, and try again in the new epoch if still needed.
+    Rejected,
+}
+
+/// What the app's server provides. The app implements this over its own
+/// network protocol; [`MemoryDeliveryService`] is an in-memory version for
+/// tests and examples.
+pub trait DeliveryService {
+    /// Store a one-time key package for `owner`.
+    ///
+    /// # Errors
+    ///
+    /// [`GroupError::Delivery`] if the service fails.
+    fn publish_key_package(&mut self, owner: &IdentityKey, key_package: Vec<u8>) -> Result<()>;
+
+    /// Take (and delete) one of `owner`'s key packages.
+    ///
+    /// # Errors
+    ///
+    /// [`GroupError::Delivery`] if there is none or the service fails.
+    fn fetch_key_package(&mut self, owner: &IdentityKey) -> Result<Vec<u8>>;
+
+    /// Offer a commit made in `epoch`. The service accepts it only if no
+    /// commit has been accepted for that epoch of that group, and then
+    /// forwards it to every other member and the Welcome to the new
+    /// members.
+    ///
+    /// # Errors
+    ///
+    /// [`GroupError::Delivery`] if the service fails.
+    fn submit_commit(
+        &mut self,
+        group_id: &[u8],
+        epoch: u64,
+        sender: &[u8],
+        commit: &[u8],
+        welcome: Option<(&[IdentityKey], &[u8])>,
+    ) -> Result<CommitDecision>;
+
+    /// Forward an application message (or proposal) to the other members.
+    ///
+    /// # Errors
+    ///
+    /// [`GroupError::Delivery`] if the service fails.
+    fn send(&mut self, group_id: &[u8], sender: &[u8], message: &[u8]) -> Result<()>;
+}
+
+#[derive(Debug, Default)]
+struct GroupLog {
+    next_epoch: u64,
+    entries: Vec<(Vec<u8>, Vec<u8>)>,
+}
+
+/// An in-memory delivery service for tests and examples. Not a server.
+///
+/// Members read a group's ordered log with [`MemoryDeliveryService::fetch`],
+/// keeping their own cursor; their own messages are skipped.
+#[derive(Debug, Default)]
+pub struct MemoryDeliveryService {
+    key_packages: HashMap<Vec<u8>, VecDeque<Vec<u8>>>,
+    welcomes: HashMap<Vec<u8>, VecDeque<Vec<u8>>>,
+    groups: HashMap<Vec<u8>, GroupLog>,
+}
+
+impl MemoryDeliveryService {
+    /// An empty service.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Messages in `group_id` after `*cursor` not sent by `reader`, in
+    /// order. Advances the cursor.
+    pub fn fetch(&self, group_id: &[u8], reader: &[u8], cursor: &mut usize) -> Vec<Vec<u8>> {
+        let Some(log) = self.groups.get(group_id) else {
+            return Vec::new();
+        };
+        let out = log.entries[(*cursor).min(log.entries.len())..]
+            .iter()
+            .filter(|(s, _)| s != reader)
+            .map(|(_, m)| m.clone())
+            .collect();
+        *cursor = log.entries.len();
+        out
+    }
+
+    /// Take the oldest Welcome waiting for `identity`.
+    pub fn fetch_welcome(&mut self, identity: &IdentityKey) -> Option<Vec<u8>> {
+        self.welcomes.get_mut(&identity.to_bytes())?.pop_front()
+    }
+
+    /// The number of entries in a group's log.
+    pub fn log_len(&self, group_id: &[u8]) -> usize {
+        self.groups.get(group_id).map_or(0, |l| l.entries.len())
+    }
+}
+
+impl DeliveryService for MemoryDeliveryService {
+    fn publish_key_package(&mut self, owner: &IdentityKey, key_package: Vec<u8>) -> Result<()> {
+        self.key_packages.entry(owner.to_bytes()).or_default().push_back(key_package);
+        Ok(())
+    }
+
+    fn fetch_key_package(&mut self, owner: &IdentityKey) -> Result<Vec<u8>> {
+        self.key_packages
+            .get_mut(&owner.to_bytes())
+            .and_then(VecDeque::pop_front)
+            .ok_or_else(|| GroupError::Delivery("no key package".into()))
+    }
+
+    fn submit_commit(
+        &mut self,
+        group_id: &[u8],
+        epoch: u64,
+        sender: &[u8],
+        commit: &[u8],
+        welcome: Option<(&[IdentityKey], &[u8])>,
+    ) -> Result<CommitDecision> {
+        let log =
+            self.groups.entry(group_id.to_vec()).or_insert_with(|| GroupLog { next_epoch: epoch, entries: Vec::new() });
+        if epoch != log.next_epoch {
+            return Ok(CommitDecision::Rejected);
+        }
+        log.next_epoch += 1;
+        log.entries.push((sender.to_vec(), commit.to_vec()));
+        if let Some((to, w)) = welcome {
+            for id in to {
+                self.welcomes.entry(id.to_bytes()).or_default().push_back(w.to_vec());
+            }
+        }
+        Ok(CommitDecision::Accepted)
+    }
+
+    fn send(&mut self, group_id: &[u8], sender: &[u8], message: &[u8]) -> Result<()> {
+        self.groups.entry(group_id.to_vec()).or_default().entries.push((sender.to_vec(), message.to_vec()));
+        Ok(())
+    }
+}

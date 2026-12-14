@@ -1049,3 +1049,200 @@ holds their results.
    the key, but a dudect run over `sign_for` would confirm it.
 10. The fuzzers run with `-max_len=16384` so a whole v2 bundle (10,378
     bytes) and a signed v2 prekey message fit.
+
+## 28. Group chats on MLS (v2, roadmap Phase 5)
+
+Status: **design note, implemented in `groups/` (crate
+`pqratchet-groups`), experimental, not reviewed or audited.** Goal: group
+chats whose content is safe against a future quantum computer from day
+one, and whose members are the same hybrid identities as in one-to-one
+chats. We do not write a group protocol: groups are MLS (RFC 9420) through
+OpenMLS 0.9.2 (MIT), with a post-quantum cipher suite from
+draft-ietf-mls-pq-ciphersuites. Our code is the credential that binds MLS
+leaves to pqratchet identities, the checks that enforce it, and a small API.
+
+### 28.1 Why MLS and OpenMLS
+
+MLS gives tree-based group key agreement (logarithmic cost per change),
+forward secrecy and post-compromise security for groups of thousands, and
+has had years of IETF analysis. A home-grown group protocol would be a
+year of work and a second audit-sized risk. OpenMLS is Rust, MIT-licensed,
+maintained by MLS authors, and already implements the draft PQ suites with
+RustCrypto `ml-kem` / `ml-dsa`, the same primitives this crate uses.
+
+### 28.2 Cipher suites
+
+| `GroupSuite` | MLS suite (draft code point) | KEM | AEAD | Hash | Leaf signature |
+|---|---|---|---|---|---|
+| `XWingMlDsa44` (default) | `MLS_128_MLKEM768X25519_CHACHA20POLY1305_SHA384_MLDSA44` (0x0052, TBD9) | X-Wing (X25519 + ML-KEM-768) | ChaCha20-Poly1305 | SHA-384 | ML-DSA-44 |
+| `MlKem768MlDsa65` | `MLS_192_MLKEM768_AES256GCM_SHA384_MLDSA65` (0x0051, TBD10) | ML-KEM-768 | AES-256-GCM | SHA-384 | ML-DSA-65 |
+
+* The default is the only draft suite that is **hybrid at the KEM**, so a
+  recorded group conversation stays secret unless both X25519 and ML-KEM
+  are broken, matching PQXDH's one-to-one guarantee.
+* The leaf signature (on every commit, proposal and message, RFC 9420 §6)
+  is ML-DSA alone, not composite: MLS fixes one signature scheme per
+  suite and no draft suite has a composite one. Who a leaf *belongs to* is
+  still hybrid (§28.3). What rests on ML-DSA alone is authentication of one
+  member to the others *inside* the group: an attacker who breaks ML-DSA
+  classically and holds the group's secrets could forge messages as
+  another member. An outsider cannot, since every handshake and
+  application message is also encrypted under the group's hybrid-derived
+  secrets (§28.4, pure-ciphertext policy).
+* The code points are provisional. Until the RFC is out, groups made by
+  one release may not interoperate with another, which is why the crate
+  is versioned and published separately (`publish = false` for now).
+
+### 28.3 Credential: one identity for chats and groups
+
+MLS leaves carry a credential naming who owns the leaf signature key. We
+use a private-use credential type (RFC 9420 §17.1):
+
+```text
+Credential      { credential_type = 0xF0A5, serialized_content = GroupCredential }
+GroupCredential = 0x01 || Enc(IK) || sig                (1 + 1985 + 3373 = 5359 bytes)
+sig             = IK.sign(Purpose::GroupCredential,
+                          u16be(signature_scheme) || leaf_signature_key)
+                  ctx = "pqratchet_v2_GroupCredential"   (composite, §26.1)
+```
+
+* `IK` must be a **hybrid** identity; classic identities are refused, both
+  when issuing (`GroupClient::new`) and when verifying.
+* The signature is a §26.1 composite signature over `Enc(IK) || body`, so a
+  forger must break both Ed25519 and ML-DSA-65 to bind a key to someone
+  else's identity. Its own context string means no other pqratchet
+  signature (prekey, upgrade, initiator) can pass as a group credential or
+  the reverse; `IdentityKeyPair::sign_group_credential` can only sign this
+  purpose.
+* The signature scheme is in the body so a binding made for an ML-DSA-44
+  key cannot be presented for a same-bytes key of another scheme.
+* The credential does not contain the leaf key; it is checked against the
+  `signature_key` of the leaf node it sits in. Copying Bob's credential
+  into a leaf with Mallory's key fails.
+* Because the same `IdentityKey` names the member, safety numbers (§16,
+  §26.7) and, later, key transparency (Phase 4) cover groups unchanged.
+  Each device has its own leaf key and credential (multi-device can be
+  built on this: every device is a member).
+
+### 28.4 What every member checks
+
+OpenMLS verifies MLS signatures, tree hashes, confirmation tags and leaf
+node rules, but leaves credential validation to the application.
+`pqratchet-groups` does it on every path by which a leaf enters a member's
+view of the group, and refuses the whole operation otherwise:
+
+| Event | Check |
+|---|---|
+| `Group::add` | each key package validates (MLS), uses the group's suite, has a valid credential for its leaf key |
+| `Group::join` | every leaf in the Welcome's ratchet tree has a valid credential |
+| commit (`process`) | every Add proposal's key package and the committer's new leaf (update path) have valid credentials; the committer's identity is unchanged |
+| proposal (`process`) | Add: valid credential; Update: valid credential and same identity as the proposer's current leaf |
+| application message | the sender is named by the verified credential of the leaf OpenMLS checked the signature against, not by whoever holds that leaf index now (a late message from a removed member is never shown as from the member who took the leaf) |
+
+Also refused (`UnsupportedProposal`): senders that are not members
+(external commits, external proposals, new-member proposals), and
+`GroupContextExtensions`, `PreSharedKey`, `ReInit`, `ExternalInit` and
+custom proposals. Groups require the credential type through the
+RFC 9420 `required_capabilities` extension, so plain MLS clients that do
+not support it cannot be added at the MLS layer either. Handshake
+messages are sent only as `PrivateMessage`s (pure-ciphertext policy), so
+the delivery service does not see who adds or removes whom.
+
+A refused commit is not merged and the member stays in the old epoch.
+Since every honest member refuses the same commit, the app should treat
+the group as broken by the committer (shown to the user, then re-created
+without them); we do not try to recover automatically.
+
+Verified (credential, leaf key) pairs are cached per group by SHA-256 of
+both, so each composite signature is checked once, not per message.
+
+### 28.5 Ordering and the delivery service
+
+MLS requires that each epoch has exactly one commit and that every member
+applies the same one. The `DeliveryService` trait states what the app's
+server must do: accept the first commit offered for an epoch and refuse
+others (`CommitDecision`), forward messages, hold one-time key packages and
+deliver Welcomes. `Group::publish_commit` merges our commit if accepted and
+discards it if not; the loser processes the winner's commit and retries.
+`MemoryDeliveryService` is an in-memory version for tests and examples.
+
+Members keep the previous `MAX_PAST_EPOCHS = 2` epochs' keys so that
+messages sent just before a commit can be read after it; this delays
+forward secrecy by up to two epochs. OpenMLS's default sender-ratchet
+window (5 out-of-order messages, 1000 forward) applies within an epoch.
+
+### 28.6 Sizes and cost
+
+Measured with `cargo run --release --example sizes -- 2 10 100 1000`
+(bytes; one-commit adds; a 2.3 GHz Xeon cloud VM, single thread). "Classic" is
+plain MLS with X25519 / Ed25519 / basic credentials.
+
+| members | suite | key package | add commit | Welcome | update commit | 100 B message | add (ms) | join (ms) |
+|---|---|---|---|---|---|---|---|---|
+| 2 | classic | 304 | 731 | 835 | 511 | 246 | 0 | 0 |
+| 2 | X-Wing + ML-DSA-44 | 13,995 | 28,133 | 25,878 | 15,325 | 2,587 | 3 | 1 |
+| 2 | ML-KEM-768 + ML-DSA-65 | 16,349 | 32,841 | 29,697 | 17,649 | 3,476 | 4 | 1 |
+| 100 | classic | 304 | 30,724 | 35,739 | 8,757 | 246 | 10 | 6 |
+| 100 | X-Wing + ML-DSA-44 | 13,995 | 1,406,861 | 1,174,018 | 139,079 | 2,587 | 312 | 61 |
+| 100 | ML-KEM-768 + ML-DSA-65 | 16,349 | 1,642,069 | 1,321,215 | 138,073 | 3,476 | 344 | 59 |
+| 1000 | classic | 304 | 305,326 | 353,645 | 82,670 | 246 | 378 | 52 |
+| 1000 | X-Wing + ML-DSA-44 | 13,995 | 14,005,118 | 11,652,025 | 1,211,945 | 2,587 | 21,273 | 538 |
+| 1000 | ML-KEM-768 + ML-DSA-65 | 16,349 | 16,358,830 | 13,117,626 | 1,182,043 | 3,476 | 24,101 | 592 |
+
+* A key package is about 14 KB: the 5.4 KB credential, an ML-DSA-44 key
+  (1,312) and two signatures (2 × 2,420), and two X-Wing keys (2 × 1,216).
+  About 46× classic MLS. The credential is 38% of it.
+* Adds and Welcomes grow by about one key package per member, so they are
+  about 40× classic. Adding 999 members in **one** commit makes a 14 MB
+  commit and a 12 MB Welcome; apps should add in batches and fetch the
+  ratchet tree from the server instead of the Welcome for large groups
+  (not implemented yet).
+* An application message carries an ML-DSA signature, so it costs about
+  2.4 KB (ML-DSA-44) or 3.3 KB (ML-DSA-65) more than classic, whatever the
+  group size.
+* An update right after a big batch add encrypts to every leaf (the tree
+  has no interior keys yet): 1.2 MB at 1,000 members. It shrinks to a few
+  KB × log2(n) once members have updated.
+* Adding 999 members at once takes about 21 s against 0.4 s classic. We
+  have not profiled where the time goes (our own checks are one composite
+  verify per key package); this is the first thing to look at before
+  large groups are used.
+
+### 28.7 Tests
+
+`groups/tests/groups.rs`: chats in both suites, sender identity, removal
+(the removed member cannot read later messages and cannot send), updates
+change the epoch secrets, concurrent commits (one wins, all converge on
+the same epoch authenticator, the loser retries), pending-commit rules,
+out-of-order messages within and across epochs, a late message from a
+removed member whose leaf was reused (attributed to the real sender),
+replay and tamper rejection, wrong group, wrong suite, and a 50-member group with removals.
+`groups/tests/interop.rs`: a plain OpenMLS client (no pqratchet-groups
+code except `credential::issue`) joins our group and we join its group,
+both ways of messaging; basic-credential and impostor key packages are
+refused; a malicious member using plain OpenMLS cannot add an impostor
+(every honest member refuses the commit and stays in its epoch); a Welcome
+whose tree contains an impostor is refused; byte-level credential
+tampering. `groups/tests/large.rs` (ignored by default; `cargo test
+--release --test large -- --ignored`): 1,000 members, a sample of eight
+joins across the tree, a message, removal of 100, an update, convergence.
+
+### 28.8 Not done yet / open questions
+
+1. **Persistence.** Group state lives in OpenMLS's in-memory store. Saving
+   it encrypted (like §17) needs a storage provider; not implemented.
+2. **Composite leaf signatures.** A private-use suite with composite
+   ML-DSA-65 + Ed25519 leaf signatures would make in-group authentication
+   hybrid too, at the cost of interop with plain OpenMLS and ~1 KB more per
+   message. Worth raising with the MLS working group.
+3. **Large groups.** Ratchet tree out of band, batched adds, and profiling
+   the 1,000-member add (§28.6).
+4. **Key package lifetime and last-resort key packages** use OpenMLS
+   defaults (about three months); apps need a refresh policy.
+5. **Supply chain.** OpenMLS takes the normal dependency tree from about 60 crates to about 200 (serde, tls_codec,
+   hpke-rs, ...). The groups crate is outside the main crate's `deny.toml`
+   for now and needs its own `cargo deny` / `cargo vet` pass before Audit B.
+6. **Formal model.** No ProVerif model of the credential binding yet; MLS
+   itself has published analyses. A small model of §28.3 (binding,
+   impostor leaves) belongs in Phase 2's work.
+7. **Audit B** (roadmap): this crate and the credential integration.

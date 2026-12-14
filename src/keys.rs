@@ -43,6 +43,9 @@ pub enum Purpose {
     IdentityUpgrade,
     /// Alice's optional signature over the handshake transcript (§26.4).
     Initiator,
+    /// The binding of an MLS leaf signature key to this identity, carried
+    /// in a `pqratchet-groups` credential (§28.3). Hybrid identities only.
+    GroupCredential,
 }
 
 impl Purpose {
@@ -53,6 +56,7 @@ impl Purpose {
             Purpose::KemPreKey => b"pqratchet_v2_KemPreKey",
             Purpose::IdentityUpgrade => b"pqratchet_v2_IdentityUpgrade",
             Purpose::Initiator => b"pqratchet_v2_Initiator",
+            Purpose::GroupCredential => b"pqratchet_v2_GroupCredential",
         }
     }
 
@@ -281,6 +285,20 @@ impl IdentityKeyPair {
             Ok(s) => s,
             Err(_) => unreachable!("prekey signatures cannot fail (see doc comment)"),
         }
+    }
+
+    /// Sign the body of a group credential (SPEC §28.3): the binding of an
+    /// MLS leaf signature key to this identity, used by the
+    /// `pqratchet-groups` crate. Only [`Purpose::GroupCredential`] can be
+    /// signed this way, so the result can never pass as a prekey,
+    /// upgrade or initiator signature.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidKey`] for a classic identity: group chats need a
+    /// hybrid one.
+    pub fn sign_group_credential<R: CryptoRng + ?Sized>(&self, body: &[u8], rng: &mut R) -> Result<IdentitySignature> {
+        self.sign_for(Purpose::GroupCredential, body, rng)
     }
 
     /// The identity key as an X25519 private key, for PQXDH's DH1.

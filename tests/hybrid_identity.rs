@@ -895,3 +895,17 @@ fn handshake_layer_reports_version_and_signature() {
     ad.extend_from_slice(&bob.id.public().to_bytes());
     assert_eq!(b_out.associated_data, ad);
 }
+
+#[test]
+fn group_credential_signature_is_its_own_purpose() {
+    let id = IdentityKeyPair::generate(&mut rng());
+    let body = b"\x09\x04leaf signature key";
+    let sig = id.sign_group_credential(body, &mut rng()).expect("hybrid signs");
+    id.public().verify(Purpose::GroupCredential, body, &sig).expect("verifies for its purpose");
+    for other in [Purpose::SignedPreKey, Purpose::KemPreKey, Purpose::IdentityUpgrade, Purpose::Initiator] {
+        assert_eq!(id.public().verify(other, body, &sig), Err(Error::InvalidSignature), "{other:?}");
+    }
+    #[allow(deprecated)]
+    let classic = IdentityKeyPair::generate_classic(&mut rng());
+    assert_eq!(classic.sign_group_credential(body, &mut rng()).err(), Some(Error::InvalidKey));
+}

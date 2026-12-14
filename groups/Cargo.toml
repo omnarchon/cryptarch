@@ -1,0 +1,48 @@
+[package]
+name = "pqratchet-groups"
+version = "0.1.0-alpha"
+edition = "2024"
+# OpenMLS 0.9 needs Rust 1.91.
+rust-version = "1.91"
+license = "Apache-2.0 OR MIT"
+description = "EXPERIMENTAL, unaudited post-quantum group chats for pqratchet: MLS (RFC 9420, via OpenMLS) with an X-Wing (X25519 + ML-KEM-768) + ML-DSA cipher suite, and pqratchet's hybrid Ed25519 + ML-DSA-65 identities as credentials. Do not use to protect real people yet."
+readme = "README.md"
+keywords = ["cryptography", "e2ee", "post-quantum", "mls", "group-chat"]
+categories = ["cryptography"]
+repository = "https://github.com/kya-chahiye/pqratchet"
+publish = false
+
+[features]
+default = []
+
+[dependencies]
+pqratchet = { path = "..", version = "0.1.0-alpha" }
+# The post-quantum cipher suites are behind OpenMLS's draft feature, because
+# draft-ietf-mls-pq-ciphersuites has not assigned final code points (SPEC §28.2).
+openmls = { version = "0.9.2", default-features = false, features = ["draft-ietf-mls-pq-ciphersuites"] }
+openmls_rust_crypto = { version = "0.6.0", features = ["draft-ietf-mls-pq-ciphersuites"] }
+openmls_basic_credential = { version = "0.6.0", features = ["draft-ietf-mls-pq-ciphersuites"] }
+openmls_traits = { version = "0.6.0", features = ["draft-ietf-mls-pq-ciphersuites"] }
+sha2 = { version = "0.11.3", default-features = false }
+rand_core = { version = "0.10.1", default-features = false }
+getrandom = { version = "0.4.4", features = ["sys_rng"] }
+
+[dev-dependencies]
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+
+[lints.clippy]
+unwrap_used = "warn"
+panic_in_result_fn = "warn"
+
+# ML-DSA and ML-KEM are very slow unoptimised; optimise dependencies even in
+# test builds so the larger group tests finish quickly.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.test.package."*"]
+opt-level = 3

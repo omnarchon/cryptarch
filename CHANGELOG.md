@@ -6,6 +6,24 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added: post-quantum group chats on MLS (v2 roadmap, Phase 5; SPEC §28)
+- **New crate `pqratchet-groups`** (`groups/`, experimental, not published
+  yet): MLS (RFC 9420) via OpenMLS 0.9.2 with the draft hybrid suite
+  `MLS_128_MLKEM768X25519_CHACHA20POLY1305_SHA384_MLDSA44` by default
+  (or ML-KEM-768 + ML-DSA-65). `GroupClient`, `Group::create / join / add /
+  remove / update / encrypt / process`, and a `DeliveryService` trait with
+  an in-memory implementation.
+- **Hybrid identities as MLS credentials** (credential type `0xF0A5`): a
+  composite Ed25519 + ML-DSA-65 signature binds each leaf signature key to
+  the member's pqratchet identity, checked on every key package, commit,
+  proposal and Welcome; identity changes, external senders and
+  group-context changes are refused.
+- `IdentityKeyPair::sign_group_credential` and `keys::Purpose::GroupCredential`
+  (context `pqratchet_v2_GroupCredential`) in the main crate.
+- Tests for interop with plain OpenMLS, impostor attacks by malicious
+  members, concurrent commits and a 1,000-member group; measured sizes
+  (a key package is about 14 KB, an application message about 2.6 KB).
+
 ### Added: hybrid post-quantum identities (v2 roadmap, Phase 1; SPEC §26)
 - **Hybrid identities.** `IdentityKeyPair::generate` now makes an Ed25519 +
   ML-DSA-65 identity. Prekey signatures are RFC 10073 composite signatures
