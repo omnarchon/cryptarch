@@ -138,14 +138,23 @@ unsafe fn marker(ptr: *const u8, len: usize) -> Result<Option<Vec<u8>>, PqError>
     if ptr.is_null() && len == 0 { Ok(None) } else { Ok(Some(unsafe { input(ptr, len) }?)) }
 }
 
-/// Write a save marker into a caller buffer of at least
-/// `PQ_SAVE_MARKER_LEN` bytes.
-unsafe fn write_marker(m: &[u8], out_marker: *mut u8, out_marker_len: usize) -> Result<(), PqError> {
+/// Check a caller buffer for a save marker before anything is written.
+fn check_marker_buf(out_marker: *mut u8, out_marker_len: usize) -> Result<(), PqError> {
     if out_marker.is_null() {
         return Err(PqError::InvalidArgument);
     }
-    if out_marker_len < PQ_SAVE_MARKER_LEN || m.len() != PQ_SAVE_MARKER_LEN {
+    if out_marker_len < PQ_SAVE_MARKER_LEN {
         return Err(PqError::InvalidLength);
+    }
+    Ok(())
+}
+
+/// Write a save marker into a caller buffer of at least
+/// `PQ_SAVE_MARKER_LEN` bytes.
+unsafe fn write_marker(m: &[u8], out_marker: *mut u8, out_marker_len: usize) -> Result<(), PqError> {
+    check_marker_buf(out_marker, out_marker_len)?;
+    if m.len() != PQ_SAVE_MARKER_LEN {
+        return Err(PqError::Internal);
     }
     // SAFETY: checked above that the buffer holds PQ_SAVE_MARKER_LEN bytes.
     unsafe { std::ptr::copy_nonoverlapping(m.as_ptr(), out_marker, PQ_SAVE_MARKER_LEN) };
@@ -410,6 +419,28 @@ pub unsafe extern "C" fn pq_prekeys_export(
     })
 }
 
+/// [`pq_prekeys_export`] and [`pq_prekeys_save_marker`] in one step, so the
+/// marker always describes the blob even if other threads use the store
+/// meanwhile. Prefer this when saving.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_prekeys_export_with_marker(
+    store: *const PreKeyStore,
+    key: *const u8,
+    key_len: usize,
+    out_blob: *mut PqBytes,
+    out_marker: *mut u8,
+    out_marker_len: usize,
+) -> u32 {
+    guard(|| {
+        check_marker_buf(out_marker, out_marker_len)?;
+        let o = unsafe { out_bytes(out_blob) }?;
+        let saved = unsafe { obj(store) }?.export_with_marker(unsafe { secret(key, key_len) }?)?;
+        unsafe { write_marker(&saved.save_marker, out_marker, out_marker_len) }?;
+        *o = PqBytes::from_vec(saved.blob);
+        Ok(())
+    })
+}
+
 /// Everything the server should hold for this user now; replaces its copy.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pq_prekeys_upload(
@@ -634,6 +665,28 @@ pub unsafe extern "C" fn pq_session_export(
     guard(|| {
         let o = unsafe { out_bytes(out_blob) }?;
         *o = PqBytes::from_vec(unsafe { obj(session) }?.export_encrypted(unsafe { secret(key, key_len) }?)?);
+        Ok(())
+    })
+}
+
+/// [`pq_session_export`] and [`pq_session_save_marker`] in one step, so the
+/// marker always describes the blob even if another thread encrypts or
+/// decrypts meanwhile. Prefer this when saving.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_session_export_with_marker(
+    session: *const Session,
+    key: *const u8,
+    key_len: usize,
+    out_blob: *mut PqBytes,
+    out_marker: *mut u8,
+    out_marker_len: usize,
+) -> u32 {
+    guard(|| {
+        check_marker_buf(out_marker, out_marker_len)?;
+        let o = unsafe { out_bytes(out_blob) }?;
+        let saved = unsafe { obj(session) }?.export_with_marker(unsafe { secret(key, key_len) }?)?;
+        unsafe { write_marker(&saved.save_marker, out_marker, out_marker_len) }?;
+        *o = PqBytes::from_vec(saved.blob);
         Ok(())
     })
 }

@@ -104,8 +104,12 @@ int main(void) {
     OK(pq_session_decrypt(b, msg.ptr, msg.len, &pt, &cover));
     pq_bytes_free(&msg);
     pq_bytes_free(&pt);
-    OK(pq_session_export(a, key, sizeof key, &blob));
-    OK(pq_session_save_marker(a, marker, sizeof marker));
+    CHECK(pq_session_export_with_marker(a, key, sizeof key, &blob, marker, sizeof marker - 1) == PQ_ERROR_INVALID_LENGTH);
+    CHECK(blob.ptr == NULL);
+    OK(pq_session_export_with_marker(a, key, sizeof key, &blob, marker, sizeof marker));
+    uint8_t marker2[PQ_SAVE_MARKER_LEN];
+    OK(pq_session_save_marker(a, marker2, sizeof marker2));
+    CHECK(memcmp(marker, marker2, sizeof marker) == 0);
     CHECK(pq_session_save_marker(a, marker, sizeof marker - 1) == PQ_ERROR_INVALID_LENGTH);
     PqSession *a2 = NULL;
     OK(pq_session_import(key, sizeof key, blob.ptr, blob.len, marker, sizeof marker, &a2));
@@ -117,8 +121,7 @@ int main(void) {
     pq_bytes_free(&blob);
     pq_bytes_free(&old_blob);
 
-    OK(pq_prekeys_export(prekeys, key, sizeof key, &blob));
-    OK(pq_prekeys_save_marker(prekeys, marker, sizeof marker));
+    OK(pq_prekeys_export_with_marker(prekeys, key, sizeof key, &blob, marker, sizeof marker));
     PqPreKeyStore *prekeys2 = NULL;
     OK(pq_prekeys_import(key, sizeof key, blob.ptr, blob.len, marker, sizeof marker, &prekeys2));
     pq_bytes_free(&blob);

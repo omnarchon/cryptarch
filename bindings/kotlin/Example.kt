@@ -30,8 +30,9 @@ fun main() {
     // Bob accepts it, then saves his prekeys (a one-time key was used).
     val accepted = acceptSession(bob, bobPrekeys, started.message, SessionOptions())
     check(text(accepted.plaintext) == "hi Bob", "first message")
-    val savedPrekeys = bobPrekeys.exportEncrypted(storageKey)
-    val savedPrekeysMarker = bobPrekeys.saveMarker()
+    val saved = bobPrekeys.exportWithMarker(storageKey) // blob and marker from one lock
+    val savedPrekeys = saved.blob
+    val savedPrekeysMarker = saved.saveMarker
 
     val a = started.session
     val b = accepted.session

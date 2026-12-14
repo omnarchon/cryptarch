@@ -311,6 +311,25 @@ fn cover_messages_and_padding() -> Result<()> {
     Ok(())
 }
 
+/// Re-review of PR 8, N6: the marker returned with a blob describes that
+/// blob, whatever other threads do between saves.
+#[test]
+fn export_with_marker_matches_its_blob() -> Result<()> {
+    let (alice, bob, store, upload) = setup();
+    let key = generate_storage_key();
+    let st = initiate_session(&alice, upload.bundles[0].clone(), s(b"hi"), opts())?;
+    let r = accept_session(&bob, &store, st.message, opts())?;
+    let saved = r.session.export_with_marker(key.clone())?;
+    // Another thread decrypts after the save.
+    r.session.decrypt(st.session.encrypt(s(b"later"))?)?;
+    assert_ne!(saved.save_marker, r.session.save_marker()?);
+    let back = Session::import_encrypted(key.clone(), saved.blob, Some(saved.save_marker))?;
+    assert_eq!(back.remote_identity()?, alice.public_key());
+    let p = store.export_with_marker(key.clone())?;
+    assert!(PreKeyStore::import_encrypted(key, p.blob, Some(p.save_marker)).is_ok());
+    Ok(())
+}
+
 /// Re-review of PR 8, N5: a cover message sent before the contact replies
 /// is a prekey message, and may be the first one the contact receives.
 #[test]

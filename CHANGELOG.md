@@ -24,7 +24,7 @@ All notable changes are listed here. The format follows
   boundaries.
 - **Budgets in CI:** a full hybrid handshake plus post-quantum-ratchet
   chat must fit a 192 KiB stack and 384 KiB peak heap; the Wasm module
-  must stay under 480,000 bytes (428 KB today).
+  must stay under 480,000 bytes (431 KB today).
 
 ### Added: less metadata (v2 roadmap, Phase 6; SPEC §29, docs/METADATA.md)
 - **Padding, on by default for hybrid identities.** Sessions frame every message (`type ||

@@ -37,6 +37,8 @@ export interface PreKeyUpload {
   bundles: Uint8Array[];
   lastResortBundle: Uint8Array;
 }
+/** A blob and the save marker that describes it (see `exportWithMarker`). */
+export interface SavedState { blob: Uint8Array; saveMarker: Uint8Array; }
 export interface InitiatedSession { session: Session; message: Uint8Array; }
 /** `plaintext` is `undefined` if the first message was a cover message: show nothing. */
 export interface AcceptedSession { session: Session; plaintext: Uint8Array | undefined; }
@@ -221,6 +223,13 @@ fn bytes(v: &[u8]) -> JsValue {
     Uint8Array::from(v).into()
 }
 
+fn saved_state(saved: embed::SavedState) -> JsResult<JsValue> {
+    let obj = Object::new();
+    set(&obj, "blob", &bytes(&saved.blob))?;
+    set(&obj, "saveMarker", &bytes(&saved.save_marker))?;
+    Ok(obj.into())
+}
+
 #[wasm_bindgen]
 impl PreKeyStore {
     /// Create prekeys with `oneTimePrekeys` one-time prekeys of each kind.
@@ -253,6 +262,13 @@ impl PreKeyStore {
     #[wasm_bindgen(js_name = exportEncrypted)]
     pub fn export_encrypted(&self, storage_key: Vec<u8>) -> JsResult<Vec<u8>> {
         self.0.export_encrypted(Zeroizing::new(storage_key)).map_err(js_err)
+    }
+
+    /// `exportEncrypted` and `saveMarker` in one step, so the marker always
+    /// describes the blob. Prefer this when saving.
+    #[wasm_bindgen(js_name = exportWithMarker, unchecked_return_type = "SavedState")]
+    pub fn export_with_marker(&self, storage_key: Vec<u8>) -> JsResult<JsValue> {
+        saved_state(self.0.export_with_marker(Zeroizing::new(storage_key)).map_err(js_err)?)
     }
 
     /// Everything the server should hold for this user now.
@@ -355,6 +371,13 @@ impl Session {
     #[wasm_bindgen(js_name = exportEncrypted)]
     pub fn export_encrypted(&self, storage_key: Vec<u8>) -> JsResult<Vec<u8>> {
         self.0.export_encrypted(Zeroizing::new(storage_key)).map_err(js_err)
+    }
+
+    /// `exportEncrypted` and `saveMarker` in one step, so the marker always
+    /// describes the blob. Prefer this when saving.
+    #[wasm_bindgen(js_name = exportWithMarker, unchecked_return_type = "SavedState")]
+    pub fn export_with_marker(&self, storage_key: Vec<u8>) -> JsResult<JsValue> {
+        saved_state(self.0.export_with_marker(Zeroizing::new(storage_key)).map_err(js_err)?)
     }
 
     /// Encrypt a message.

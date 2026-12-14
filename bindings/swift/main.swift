@@ -38,8 +38,8 @@ func run() throws {
     let accepted = try acceptSession(identity: bob, prekeys: bobPrekeys, message: started.message,
                                      options: SessionOptions())
     check(text(accepted.plaintext) == "hi Bob", "first message")
-    let savedPrekeys = try bobPrekeys.exportEncrypted(storageKey: storageKey)
-    let savedPrekeysMarker = try bobPrekeys.saveMarker()
+    let saved = try bobPrekeys.exportWithMarker(storageKey: storageKey) // blob and marker from one lock
+    let savedPrekeys = saved.blob, savedPrekeysMarker = saved.saveMarker
 
     let a = started.session, b = accepted.session
     check(try a.safetyNumber() == b.safetyNumber(), "safety numbers match")

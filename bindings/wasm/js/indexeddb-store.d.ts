@@ -1,5 +1,8 @@
 /** Anything pqratchet can save: Identity, PreKeyStore or Session. */
-export interface Exportable { exportEncrypted(storageKey: Uint8Array): Uint8Array; saveMarker?(): Uint8Array; }
+export interface Exportable {
+  exportEncrypted(storageKey: Uint8Array): Uint8Array;
+  exportWithMarker?(storageKey: Uint8Array): { blob: Uint8Array; saveMarker: Uint8Array };
+}
 export interface Importable<T> { importEncrypted(storageKey: Uint8Array, blob: Uint8Array, lastSaveMarker: Uint8Array | null): T; }
 
 /** IndexedDB storage for pqratchet blobs; see indexeddb-store.js. */

@@ -47,7 +47,9 @@ test("conversation, errors and storage", () => {
 
   const key = pq.generateStorageKey();
   assert.equal(key.length, 32);
-  const a2 = Session.importEncrypted(key, a.exportEncrypted(key), a.saveMarker());
+  const saved = a.exportWithMarker(key);
+  assert.deepEqual(saved.saveMarker, a.saveMarker());
+  const a2 = Session.importEncrypted(key, saved.blob, saved.saveMarker);
   assert.equal(a.saveMarker().length, 24);
   assert.equal(dec(b.decrypt(a2.encrypt(enc("restored")))), "restored");
   assert.throws(() => Session.importEncrypted(key.slice(1), new Uint8Array(), null), (e) => e.kind === "InvalidStorageKey");

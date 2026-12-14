@@ -562,6 +562,21 @@ impl PreKeyStore {
         envelope::seal(&keys, Kind::PreKeys, &state.id, state.generation, &state.encode_rotations(), &core)
     }
 
+    /// [`Self::export_encrypted`] and [`Self::save_marker`] in one step, so
+    /// the marker always describes the blob, even if other threads use the
+    /// store meanwhile. Prefer this when saving.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::export_encrypted`].
+    pub fn export_with_marker(&self, storage_key: SecretBytes) -> Result<SavedState> {
+        let keys = Keys::new(storage_key)?;
+        let state = lock(&self.inner)?;
+        let core = state.secrets.export_encrypted(&keys.core, &mut rng())?;
+        let blob = envelope::seal(&keys, Kind::PreKeys, &state.id, state.generation, &state.encode_rotations(), &core)?;
+        Ok(SavedState { blob, save_marker: save_marker(&state.id, state.generation) })
+    }
+
     /// The save marker ([`SAVE_MARKER_LEN`] bytes): this store's id and its
     /// save counter, which goes up with every change. After each save,
     /// store it where backups and restores cannot roll it back, and pass
@@ -687,6 +702,19 @@ impl SessionOptions {
             ..CoreOptions::default()
         })
     }
+}
+
+/// A saved blob and the save marker that describes it, taken together
+/// under one lock, so another thread's `encrypt` or `decrypt` cannot slip
+/// in between (re-review N6). Store `blob`, then keep `save_marker` where
+/// backups cannot roll it back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct SavedState {
+    /// The encrypted blob, for `import_encrypted`.
+    pub blob: Vec<u8>,
+    /// Its save marker ([`SAVE_MARKER_LEN`] bytes), for `import_encrypted`.
+    pub save_marker: Vec<u8>,
 }
 
 /// A new session and the first message to send.
@@ -849,6 +877,21 @@ impl Session {
         let state = lock(&self.inner)?;
         let core = state.core.export_encrypted(&keys.core, &mut rng())?;
         envelope::seal(&keys, Kind::Session, &state.id, state.generation, &[], &core)
+    }
+
+    /// [`Self::export_encrypted`] and [`Self::save_marker`] in one step, so
+    /// the marker always describes the blob, even if another thread
+    /// encrypts or decrypts meanwhile. Prefer this when saving.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::export_encrypted`].
+    pub fn export_with_marker(&self, storage_key: SecretBytes) -> Result<SavedState> {
+        let keys = Keys::new(storage_key)?;
+        let state = lock(&self.inner)?;
+        let core = state.core.export_encrypted(&keys.core, &mut rng())?;
+        let blob = envelope::seal(&keys, Kind::Session, &state.id, state.generation, &[], &core)?;
+        Ok(SavedState { blob, save_marker: save_marker(&state.id, state.generation) })
     }
 
     /// The save marker ([`SAVE_MARKER_LEN`] bytes): this session's random

@@ -85,7 +85,7 @@ jobs:
         with: { node-version: "22" }
       - run: cargo install --locked wasm-bindgen-cli@0.2.130
       - run: ./wasm/build.sh
-      # Size budget for the browser package (428 KB in December 2026).
+      # Size budget for the browser package (431 KB in December 2026).
       - name: Wasm size budget
         run: |
           size=$(wc -c < wasm/pkg/pqratchet_bg.wasm)

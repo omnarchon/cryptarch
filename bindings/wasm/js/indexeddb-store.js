@@ -133,10 +133,14 @@ export class PqIndexedDbStore {
    * record it where restores cannot roll it back, and pass it to `load`.
    */
   async save(name, object, storageKey) {
-    const blob = object.exportEncrypted(storageKey);
-    const marker = typeof object.saveMarker === "function" ? object.saveMarker() : undefined;
-    await this.put(name, blob);
-    return marker;
+    if (typeof object.exportWithMarker === "function") {
+      // Blob and marker from one lock, so the marker describes this blob.
+      const { blob, saveMarker } = object.exportWithMarker(storageKey);
+      await this.put(name, blob);
+      return saveMarker;
+    }
+    await this.put(name, object.exportEncrypted(storageKey));
+    return undefined;
   }
 
   /**

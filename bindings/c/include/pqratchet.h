@@ -410,6 +410,18 @@ uint32_t pq_prekeys_export(const struct PqPreKeyStore *store,
                            struct PqBytes *out_blob);
 
 /**
+ * [`pq_prekeys_export`] and [`pq_prekeys_save_marker`] in one step, so the
+ * marker always describes the blob even if other threads use the store
+ * meanwhile. Prefer this when saving.
+ */
+uint32_t pq_prekeys_export_with_marker(const struct PqPreKeyStore *store,
+                                       const uint8_t *key,
+                                       size_t key_len,
+                                       struct PqBytes *out_blob,
+                                       uint8_t *out_marker,
+                                       size_t out_marker_len);
+
+/**
  * Everything the server should hold for this user now; replaces its copy.
  */
 uint32_t pq_prekeys_upload(const struct PqPreKeyStore *store,
@@ -529,6 +541,18 @@ uint32_t pq_session_export(const struct PqSession *session,
                            const uint8_t *key,
                            size_t key_len,
                            struct PqBytes *out_blob);
+
+/**
+ * [`pq_session_export`] and [`pq_session_save_marker`] in one step, so the
+ * marker always describes the blob even if another thread encrypts or
+ * decrypts meanwhile. Prefer this when saving.
+ */
+uint32_t pq_session_export_with_marker(const struct PqSession *session,
+                                       const uint8_t *key,
+                                       size_t key_len,
+                                       struct PqBytes *out_blob,
+                                       uint8_t *out_marker,
+                                       size_t out_marker_len);
 
 /**
  * Restore a session saved with [`pq_session_export`]. `last_save_marker`

@@ -30,10 +30,10 @@ directly.
 | Facade | Purpose |
 |---|---|
 | `Identity.generate()`, `.publicKey()`, `.exportEncrypted(key)`, `Identity.importEncrypted(key, blob)` | Long-term hybrid Ed25519 + ML-DSA-65 identity |
-| `PreKeyStore(identity, n)`, `.upload(identity)`, `.addOneTimePrekeys`, `.rotateSignedPrekeys`, `.oneTimePrekeysRemaining()`, `.saveMarker()`, export / import | Private prekeys on the device; `upload` gives the server `bundles` (each handed out once) and a `lastResortBundle`. Rotation keeps the previous signed and last-resort prekeys for one rotation and deletes older ones |
+| `PreKeyStore(identity, n)`, `.upload(identity)`, `.addOneTimePrekeys`, `.rotateSignedPrekeys`, `.oneTimePrekeysRemaining()`, `.saveMarker()`, `.exportWithMarker(key)`, export / import | Private prekeys on the device; `upload` gives the server `bundles` (each handed out once) and a `lastResortBundle`. Rotation keeps the previous signed and last-resort prekeys for one rotation and deletes older ones |
 | `initiateSession(identity, bundle, firstMessage, options)` | Alice: returns `{session, message}` |
 | `acceptSession(identity, prekeys, message, options)` | Bob: returns `{session, plaintext}`, where `plaintext` is empty (`nil`, `null`, `undefined`, or `out_is_cover` in C) if the first message was a cover message; save the session and `prekeys` afterwards |
-| `session.encrypt`, `.decrypt` (empty for a cover message: show nothing), `.encryptCover(len)`, `.isPadded()`, `.safetyNumber()`, `.remoteIdentity()`, `.saveMarker()`, `exportEncrypted(key)`, `Session.importEncrypted(key, blob, lastSaveMarker)` | The conversation |
+| `session.encrypt`, `.decrypt` (empty for a cover message: show nothing), `.encryptCover(len)`, `.isPadded()`, `.safetyNumber()`, `.remoteIdentity()`, `.saveMarker()`, `exportWithMarker(key)` (blob and marker together), `exportEncrypted(key)`, `Session.importEncrypted(key, blob, lastSaveMarker)` | The conversation |
 | `messageKind(bytes)` | Prekey message (accept) or message (decrypt)? |
 | `generateStorageKey()`, `safetyNumber(a, b)`, `apiVersion()` | Helpers |
 | `SessionOptions { postQuantumRatchet, signInitiator, requireInitiatorSignature, pinnedPeer, requirePadding }` | All off / empty by default; messages are padded by default for hybrid identities (SPEC §29) |
@@ -55,7 +55,9 @@ Rules every app must follow (same as the core crate):
     `isExcludedFromBackup` and a Keychain item with a `…ThisDeviceOnly`
     accessibility; Android `android:allowBackup="false"` or backup rules
     and the no-backup files directory);
-  * after every save, keep the object's `saveMarker()` (24 bytes)
+  * save with `exportWithMarker(key)`, which returns the blob and its
+    marker taken together (so another thread's `encrypt` or `decrypt`
+    cannot make them disagree), and keep that marker (24 bytes)
     somewhere a restore cannot roll back (the Keychain or Android Keystore
     entry above, or your server), one per contact and one for the prekey
     store, and pass it as `lastSaveMarker` to `importEncrypted`. An older
@@ -155,7 +157,7 @@ open `/demo/`.
 |---|---|---|
 | Stack for a full hybrid handshake + PQ-ratchet chat | 192 KiB | 128 to 160 KiB |
 | Peak heap for the same, both parties | 384 KiB | about 270 KB |
-| `pqratchet_bg.wasm` | 480,000 bytes | 428 KB |
+| `pqratchet_bg.wasm` | 480,000 bytes | 431 KB |
 
 A hybrid prekey bundle is 10,378 bytes on the wire (ML-KEM-1024 and
 ML-DSA-65 keys and signatures); a short message is about 120 bytes.
