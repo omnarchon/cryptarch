@@ -129,6 +129,6 @@ jobs:
         with: { arguments: "--all-features --config deny-libcrux.toml" }
       # pqratchet-kt is its own workspace with its own Cargo.lock.
       - uses: EmbarkStudios/cargo-deny-action@v2
-        with: { manifest-path: kt/Cargo.toml, arguments: "--all-features --config deny.toml" }
+        with: { manifest-path: kt/Cargo.toml, arguments: "--all-features --config kt/deny.toml" }
       - uses: rustsec/audit-check@v2
         with: { token: "${{ secrets.GITHUB_TOKEN }}" }

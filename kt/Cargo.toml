@@ -21,7 +21,7 @@ reference-log = []
 test-util = ["reference-log"]
 
 [dependencies]
-pqratchet = { path = ".." }
+pqratchet = { version = "0.1.0-alpha", path = ".." }
 sha2 = { version = "0.11.3", default-features = false }
 rand_core = { version = "0.10.1", default-features = false }
 
