@@ -30,7 +30,7 @@ fn pq(n: usize, suite: GroupSuite) -> Sizes {
     let clients: Vec<GroupClient> =
         (0..n).map(|_| GroupClient::new(IdentityKeyPair::generate(&mut rng), suite).unwrap()).collect();
     let kps: Vec<Vec<u8>> = clients[1..].iter().map(|c| c.key_package().unwrap()).collect();
-    let mut g = Group::create(&clients[0], b"m").unwrap();
+    let mut g = Group::create(&clients[0]).unwrap();
     let t = Instant::now();
     let out = g.add(&clients[0], &kps).unwrap();
     let add_ms = t.elapsed().as_millis();

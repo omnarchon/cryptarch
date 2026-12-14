@@ -44,7 +44,14 @@ impl Plain {
 
     /// A plain client with a genuine pqratchet group credential.
     fn honest(id: &IdentityKeyPair) -> Self {
-        Self::with_credential(|s| credential::issue(id, cs().signature_algorithm(), s.public(), &mut rng()).unwrap())
+        Self::issued(id, credential::now() + 3600)
+    }
+
+    /// A plain client with a genuine credential valid until `not_after`.
+    fn issued(id: &IdentityKeyPair, not_after: u64) -> Self {
+        Self::with_credential(|s| {
+            credential::issue(id, cs().signature_algorithm(), s.public(), not_after, &mut rng()).unwrap()
+        })
     }
 
     fn key_package(&self, caps: Capabilities) -> Vec<u8> {
@@ -110,6 +117,22 @@ impl Plain {
         g.create_message(&self.provider, &self.signer, m).unwrap().tls_serialize_detached().unwrap()
     }
 
+    fn propose_remove(&mut self, leaf: LeafNodeIndex) -> Vec<u8> {
+        let g = self.group.as_mut().unwrap();
+        let (msg, _) = g.propose_remove_member(&self.provider, &self.signer, leaf).unwrap();
+        msg.tls_serialize_detached().unwrap()
+    }
+
+    fn propose_add(&mut self, kp: &[u8]) -> Vec<u8> {
+        let MlsMessageBodyIn::KeyPackage(k) = MlsMessageIn::tls_deserialize_exact(kp).unwrap().extract() else {
+            panic!()
+        };
+        let kp = k.validate(self.provider.crypto(), ProtocolVersion::Mls10).unwrap();
+        let g = self.group.as_mut().unwrap();
+        let (msg, _) = g.propose_add_member(&self.provider, &self.signer, &kp).unwrap();
+        msg.tls_serialize_detached().unwrap()
+    }
+
     fn decrypt(&mut self, m: &[u8]) -> Vec<u8> {
         let pm = MlsMessageIn::tls_deserialize_exact(m).unwrap().try_into_protocol_message().unwrap();
         let g = self.group.as_mut().unwrap();
@@ -127,7 +150,7 @@ impl Plain {
 #[test]
 fn plain_openmls_member_joins_our_group() {
     let mut ds = MemoryDeliveryService::new();
-    let mut ms = group_of(2, SUITE, &mut ds, b"g");
+    let mut ms = group_of(2, SUITE, &mut ds);
     let pid = IdentityKeyPair::generate(&mut rng());
     let mut plain = Plain::honest(&pid);
     let kp = plain.key_package(caps());
@@ -143,7 +166,7 @@ fn plain_openmls_member_joins_our_group() {
     assert_eq!(plain.decrypt(&ct), b"to plain");
     let reply = plain.encrypt(b"from plain");
     match ms[1].op(|g, c| g.process(c, &reply)).unwrap() {
-        GroupEvent::Message { sender, plaintext } => {
+        GroupEvent::Message { sender, plaintext, .. } => {
             assert_eq!(&sender, pid.public());
             assert_eq!(plaintext, b"from plain");
         }
@@ -161,7 +184,7 @@ fn we_join_a_plain_openmls_group() {
     let mut g = Group::join(&me.client, &welcome).unwrap();
     let ct = plain.encrypt(b"hi from plain");
     match g.process(&me.client, &ct).unwrap() {
-        GroupEvent::Message { sender, plaintext } => {
+        GroupEvent::Message { sender, plaintext, .. } => {
             assert_eq!(&sender, pid.public());
             assert_eq!(plaintext, b"hi from plain");
         }
@@ -174,7 +197,7 @@ fn we_join_a_plain_openmls_group() {
 #[test]
 fn basic_credential_key_package_is_refused() {
     let mut ds = MemoryDeliveryService::new();
-    let mut ms = group_of(1, SUITE, &mut ds, b"g");
+    let mut ms = group_of(1, SUITE, &mut ds);
     let basic = Plain::with_credential(|_| BasicCredential::new(b"bob".to_vec()).into());
     let kp = basic.key_package(Capabilities::new(
         None,
@@ -198,7 +221,7 @@ fn impostor_of(bob_kp: &[u8]) -> Plain {
 #[test]
 fn impostor_key_package_is_refused_on_add() {
     let mut ds = MemoryDeliveryService::new();
-    let mut ms = group_of(1, SUITE, &mut ds, b"g");
+    let mut ms = group_of(1, SUITE, &mut ds);
     let bob = Member::new(SUITE);
     let fake = impostor_of(&bob.client.key_package().unwrap()).key_package(caps());
     assert_eq!(ms[0].op(|g, c| g.add(c, &[fake])).unwrap_err(), GroupError::InvalidCredential);
@@ -207,7 +230,7 @@ fn impostor_key_package_is_refused_on_add() {
 #[test]
 fn malicious_member_cannot_add_an_impostor() {
     let mut ds = MemoryDeliveryService::new();
-    let mut ms = group_of(2, SUITE, &mut ds, b"g");
+    let mut ms = group_of(2, SUITE, &mut ds);
     // Mallory is a genuine member using plain OpenMLS.
     let mid = IdentityKeyPair::generate(&mut rng());
     let mut mallory = Plain::honest(&mid);
@@ -224,7 +247,13 @@ fn malicious_member_cannot_add_an_impostor() {
     let (commit, _w) = mallory.add(&[fake]);
     for m in ms.iter_mut() {
         let epoch = m.g().epoch();
-        assert_eq!(m.op(|g, c| g.process(c, &commit)).unwrap_err(), GroupError::InvalidCredential);
+        match m.op(|g, c| g.process(c, &commit)).unwrap_err() {
+            GroupError::CommitRefused { committer, reason } => {
+                assert_eq!(&*committer, mid.public(), "the refusal names the committer");
+                assert_eq!(*reason, GroupError::InvalidCredential);
+            }
+            e => panic!("{e:?}"),
+        }
         assert_eq!(m.g().epoch(), epoch, "refused commit must not be merged");
     }
 }
@@ -245,9 +274,11 @@ fn credential_checks() {
     let id = IdentityKeyPair::generate(&mut rng());
     let scheme = cs().signature_algorithm();
     let leaf = vec![7u8; 1312];
-    let cred = credential::issue(&id, scheme, &leaf, &mut rng()).unwrap();
+    let cred = credential::issue(&id, scheme, &leaf, 1_900_000_000, &mut rng()).unwrap();
     assert_eq!(cred.serialized_content().len(), credential::CREDENTIAL_LEN);
-    assert_eq!(&credential::verify(&cred, scheme, &leaf).unwrap(), id.public());
+    let v = credential::verify(&cred, scheme, &leaf).unwrap();
+    assert_eq!(&v.identity, id.public());
+    assert_eq!(v.not_after, 1_900_000_000);
 
     // Another leaf key, or the same key for another scheme.
     let mut other = leaf.clone();
@@ -257,7 +288,8 @@ fn credential_checks() {
 
     // Any flipped byte: version, identity (either half), signature (either half).
     let bytes = cred.serialized_content().to_vec();
-    for i in [0, 1, 100, 1985, 1986, 3000, credential::CREDENTIAL_LEN - 1] {
+    // Byte 8 is the low byte of not_after, which the signature covers.
+    for i in [0, 8, 9, 100, 1993, 1994, 3000, credential::CREDENTIAL_LEN - 1] {
         let mut b = bytes.clone();
         b[i] ^= 1;
         let c = Credential::new(credential::credential_type(), b);
@@ -276,4 +308,75 @@ fn credential_checks() {
     longer.push(0);
     assert!(credential::verify(&Credential::new(credential::credential_type(), longer), scheme, &leaf).is_err());
     assert!(credential::verify(&Credential::new(CredentialType::Basic, bytes), scheme, &leaf).is_err());
+}
+
+#[test]
+fn own_commits_leave_others_proposals_alone() {
+    // Alice, Bob; plain member Pat proposes "remove Bob" and "add Eve".
+    let mut ds = MemoryDeliveryService::new();
+    let mut ms = group_of(2, SUITE, &mut ds);
+    let pid = IdentityKeyPair::generate(&mut rng());
+    let mut pat = Plain::honest(&pid);
+    let out = ms[0].op(|g, c| g.add(c, &[pat.key_package(caps())])).unwrap();
+    ms[0].commit(&mut ds, &out);
+    ms[1].sync(&ds).into_iter().for_each(|e| {
+        e.unwrap();
+    });
+    pat.join(out.welcome.as_ref().unwrap());
+    let bob = ms[1].client.identity().clone();
+    let eve = Member::new(SUITE);
+    let p_remove = pat.propose_remove(LeafNodeIndex::new(1));
+    let p_add = pat.propose_add(&eve.client.key_package().unwrap());
+    assert_eq!(
+        ms[0].op(|g, c| g.process(c, &p_remove)).unwrap(),
+        GroupEvent::Proposal { sender: pid.public().clone(), kind: ProposalKind::Remove(bob.clone()) }
+    );
+    assert_eq!(
+        ms[0].op(|g, c| g.process(c, &p_add)).unwrap(),
+        GroupEvent::Proposal { sender: pid.public().clone(), kind: ProposalKind::Add(eve.client.identity().clone()) }
+    );
+
+    // Alice adds Carol: Bob stays, Eve is not added.
+    let carol = Member::new(SUITE);
+    let out = ms[0].op(|g, c| g.add(c, &[carol.client.key_package().unwrap()])).unwrap();
+    assert_eq!(out.added, vec![carol.client.identity().clone()]);
+    assert!(out.removed.is_empty());
+    ms[0].commit(&mut ds, &out);
+    pat.decrypt(&out.commit);
+    assert!(ms[0].g().members().unwrap().contains(&bob));
+
+    // Committing the pending proposals is explicit, and reported in full.
+    let p_remove = pat.propose_remove(LeafNodeIndex::new(1));
+    ms[0].op(|g, c| g.process(c, &p_remove)).unwrap();
+    let out = ms[0].op(|g, c| g.commit_pending_proposals(c)).unwrap();
+    assert_eq!(out.removed, vec![bob.clone()]);
+    ms[0].commit(&mut ds, &out);
+    assert!(!ms[0].g().members().unwrap().contains(&bob));
+}
+
+#[test]
+fn expired_credential_cannot_bring_a_new_leaf() {
+    let mut ds = MemoryDeliveryService::new();
+    let mut ms = group_of(1, SUITE, &mut ds);
+    let id = IdentityKeyPair::generate(&mut rng());
+    let stale = Plain::issued(&id, credential::now() - 10);
+    assert_eq!(ms[0].op(|g, c| g.add(c, &[stale.key_package(caps())])).unwrap_err(), GroupError::CredentialExpired);
+}
+
+#[test]
+fn junk_commit_is_refused_by_the_delivery_service() {
+    let mut ds = MemoryDeliveryService::new();
+    let mut ms = group_of(2, SUITE, &mut ds);
+    let gid = ms[0].g().group_id().to_vec();
+    let epoch = ms[0].g().epoch();
+    // Garbage, an application message, and a commit for the wrong epoch.
+    let app = ms[0].op(|g, c| g.encrypt(c, b"not a commit")).unwrap();
+    let real = ms[1].op(|g, c| g.update(c)).unwrap();
+    for (i, (bytes, e)) in
+        [(b"junk".to_vec(), epoch), (app, epoch), (real.commit.clone(), epoch + 1)].into_iter().enumerate()
+    {
+        let r = ds.submit_commit(&gid, e, b"x", &bytes, None);
+        assert!(matches!(r, Err(GroupError::Delivery(_))), "case {i}: {r:?}");
+    }
+    assert_eq!(ms[1].commit(&mut ds, &real), CommitDecision::Accepted);
 }

@@ -1,0 +1,21 @@
+# cargo audit for pqratchet-groups (SPEC §28.8). Every ignore says why it
+# does not apply; revisit each when OpenMLS / hpke-rs update.
+[advisories]
+ignore = [
+  # crypto-bigint 0.5.5 via p256 in hpke-rs-rust-crypto: P-256 is compiled
+  # in but no pqratchet-groups suite uses it. Fixed upstream only in 0.7.
+  "RUSTSEC-2026-0387",
+  # curve25519-dalek 4.1.3 via hpke-rs-rust-crypto (the X25519 half of
+  # X-Wing): the bug is in the AVX-512 backend, which is only built on
+  # nightly with the simd backend selected. Our builds use stable.
+  "RUSTSEC-2026-0620",
+  # The following are in Cargo.lock only through optional OpenMLS
+  # dependencies that this crate does not enable (`cargo tree -i` prints
+  # nothing for them): libcrux-hmac-drbg, libcrux-kem, libsqlite3-sys,
+  # proc-macro-error2.
+  "RUSTSEC-2026-0329",
+  "RUSTSEC-2026-0330",
+  "RUSTSEC-2026-0331",
+  "RUSTSEC-2026-0459",
+  "RUSTSEC-2026-0173",
+]

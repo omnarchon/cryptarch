@@ -1100,10 +1100,11 @@ use a private-use credential type (RFC 9420 §17.1):
 
 ```text
 Credential      { credential_type = 0xF0A5, serialized_content = GroupCredential }
-GroupCredential = 0x01 || Enc(IK) || sig                (1 + 1985 + 3373 = 5359 bytes)
+GroupCredential = 0x01 || not_after || Enc(IK) || sig   (1 + 8 + 1985 + 3373 = 5367 bytes)
 sig             = IK.sign(Purpose::GroupCredential,
-                          u16be(signature_scheme) || leaf_signature_key)
+                          u16be(signature_scheme) || not_after || leaf_signature_key)
                   ctx = "pqratchet_v2_GroupCredential"   (composite, §26.1)
+not_after       = u64be, seconds since the Unix epoch
 ```
 
 * `IK` must be a **hybrid** identity; classic identities are refused, both
@@ -1116,6 +1117,18 @@ sig             = IK.sign(Purpose::GroupCredential,
   purpose.
 * The signature scheme is in the body so a binding made for an ML-DSA-44
   key cannot be presented for a same-bytes key of another scheme.
+* **Expiry and rotation.** A credential is valid for new leaves until
+  `not_after` (default 30 days, `GroupClient::with_validity`). Expired
+  credentials cannot bring a key package or a new leaf (Add, Update, update
+  path) into a group (`CredentialExpired`); members already in a group stay
+  attributable after expiry, so a Welcome is not refused because an old
+  member has not rotated. `GroupClient::rotate_signer` makes a new leaf
+  signing key and credential; each group moves this device's leaf to it on
+  its next `Group::update` (OpenMLS `build_with_new_signer`, the commit
+  signed by the old key). This bounds how long a stolen leaf signing key
+  can put new key packages under its owner's name; before that, key
+  transparency (Phase 4) is the revocation channel. `Group::update` alone
+  heals confidentiality (new path secrets), not signing.
 * The credential does not contain the leaf key; it is checked against the
   `signature_key` of the leaf node it sits in. Copying Bob's credential
   into a leaf with Mallory's key fails.
@@ -1137,6 +1150,7 @@ view of the group, and refuses the whole operation otherwise:
 | `Group::join` | every leaf in the Welcome's ratchet tree has a valid credential |
 | commit (`process`) | every Add proposal's key package and the committer's new leaf (update path) have valid credentials; the committer's identity is unchanged |
 | proposal (`process`) | Add: valid credential; Update: valid credential and same identity as the proposer's current leaf |
+| commit, proposal | a new leaf's credential must be unexpired (above) |
 | application message | the sender is named by the verified credential of the leaf OpenMLS checked the signature against, not by whoever holds that leaf index now (a late message from a removed member is never shown as from the member who took the leaf) |
 
 Also refused (`UnsupportedProposal`): senders that are not members
@@ -1148,10 +1162,31 @@ not support it cannot be added at the MLS layer either. Handshake
 messages are sent only as `PrivateMessage`s (pure-ciphertext policy), so
 the delivery service does not see who adds or removes whom.
 
-A refused commit is not merged and the member stays in the old epoch.
-Since every honest member refuses the same commit, the app should treat
-the group as broken by the committer (shown to the user, then re-created
-without them); we do not try to recover automatically.
+A refused commit is not merged and the member stays in the old epoch;
+`process` returns `CommitRefused { committer, reason }`, naming the
+committer, whose MLS signature on the commit has verified by then. The
+delivery service cannot read commits, so once it has accepted a commit
+that members refuse, every later commit is stale to it and the group is
+frozen (application messages still flow in the old epoch). Since every
+honest member refuses the same commit, the app should tell the user and
+re-create the group without the committer; the server should accept
+reports of refused commits. Automatic recovery (rolling the server's epoch
+back on reports) is an open question (§28.8). The server must still check
+what it can see: `delivery::is_commit_for` (used by
+`MemoryDeliveryService`) refuses bytes that are not a `PrivateMessage` of
+content type commit for that group and epoch, so garbage cannot freeze a
+group.
+
+**Proposals.** `add`, `remove` and `update` commit only what they say:
+pending proposals from other members are *not* swept in (OpenMLS's
+`consume_proposal_store` is turned off), so a commit never carries out
+another member's add or remove under the committer's name. Stored
+proposals take effect only through `Group::commit_pending_proposals`.
+`CommitOutput::added` / `removed` are read from the staged commit, and
+`GroupEvent::Proposal` says what a proposal does (`ProposalKind`).
+
+**Group ids** are 32 random bytes chosen by `Group::create`, so unrelated
+groups never share a log on the delivery service.
 
 Verified (credential, leaf key) pairs are cached per group by SHA-256 of
 both, so each composite signature is checked once, not per message.
@@ -1168,7 +1203,16 @@ discards it if not; the loser processes the winner's commit and retries.
 
 Members keep the previous `MAX_PAST_EPOCHS = 2` epochs' keys so that
 messages sent just before a commit can be read after it; this delays
-forward secrecy by up to two epochs. OpenMLS's default sender-ratchet
+forward secrecy by up to two epochs. It also means a removed member who
+ignores its removal can keep sending in the old epoch for up to two more
+commits. Such messages are not refused (a genuine in-flight message looks
+the same) but flagged: `GroupEvent::Message` carries the `epoch` it was
+sent in and `sender_removed` when the sender's leaf is no longer in the
+group; apps should mark them.
+
+**Padding.** Application messages are padded to a multiple of
+`PADDING = 256` bytes (OpenMLS `padding_size`), so their length shows only
+roughly how long the text is. Phase 6 may replace this with size buckets. OpenMLS's default sender-ratchet
 window (5 out-of-order messages, 1000 forward) applies within an epoch.
 
 ### 28.6 Sizes and cost
@@ -1180,15 +1224,16 @@ plain MLS with X25519 / Ed25519 / basic credentials.
 | members | suite | key package | add commit | Welcome | update commit | 100 B message | add (ms) | join (ms) |
 |---|---|---|---|---|---|---|---|---|
 | 2 | classic | 304 | 731 | 835 | 511 | 246 | 0 | 0 |
-| 2 | X-Wing + ML-DSA-44 | 13,995 | 28,133 | 25,878 | 15,325 | 2,587 | 3 | 1 |
-| 2 | ML-KEM-768 + ML-DSA-65 | 16,349 | 32,841 | 29,697 | 17,649 | 3,476 | 4 | 1 |
-| 100 | classic | 304 | 30,724 | 35,739 | 8,757 | 246 | 10 | 6 |
-| 100 | X-Wing + ML-DSA-44 | 13,995 | 1,406,861 | 1,174,018 | 139,079 | 2,587 | 312 | 61 |
-| 100 | ML-KEM-768 + ML-DSA-65 | 16,349 | 1,642,069 | 1,321,215 | 138,073 | 3,476 | 344 | 59 |
-| 1000 | classic | 304 | 305,326 | 353,645 | 82,670 | 246 | 378 | 52 |
-| 1000 | X-Wing + ML-DSA-44 | 13,995 | 14,005,118 | 11,652,025 | 1,211,945 | 2,587 | 21,273 | 538 |
-| 1000 | ML-KEM-768 + ML-DSA-65 | 16,349 | 16,358,830 | 13,117,626 | 1,182,043 | 3,476 | 24,101 | 592 |
+| 2 | X-Wing + ML-DSA-44 | 14,003 | 16,720 | 24,622 | 15,438 | 2,638 | 5 | 1 |
+| 2 | ML-KEM-768 + ML-DSA-65 | 16,357 | 20,048 | 28,473 | 17,744 | 3,662 | 3 | 1 |
+| 100 | classic | 304 | 30,724 | 35,739 | 8,757 | 246 | 11 | 5 |
+| 100 | X-Wing + ML-DSA-44 | 14,003 | 1,388,880 | 1,161,130 | 139,344 | 2,638 | 278 | 47 |
+| 100 | ML-KEM-768 + ML-DSA-65 | 16,357 | 1,622,864 | 1,308,551 | 138,320 | 3,662 | 307 | 49 |
+| 1000 | classic | 304 | 305,326 | 353,645 | 82,670 | 246 | 336 | 53 |
+| 1000 | X-Wing + ML-DSA-44 | 14,003 | 13,990,736 | 11,598,430 | 1,211,984 | 2,638 | 21,170 | 516 |
+| 1000 | ML-KEM-768 + ML-DSA-65 | 16,357 | 16,343,120 | 13,064,351 | 1,182,288 | 3,662 | 25,939 | 578 |
 
+* The classic baseline is unpadded; our messages are padded to 256 bytes.
 * A key package is about 14 KB: the 5.4 KB credential, an ML-DSA-44 key
   (1,312) and two signatures (2 × 2,420), and two X-Wing keys (2 × 1,216).
   About 46× classic MLS. The credential is 38% of it.
@@ -1216,33 +1261,46 @@ change the epoch secrets, concurrent commits (one wins, all converge on
 the same epoch authenticator, the loser retries), pending-commit rules,
 out-of-order messages within and across epochs, a late message from a
 removed member whose leaf was reused (attributed to the real sender),
-replay and tamper rejection, wrong group, wrong suite, and a 50-member group with removals.
+replay and tamper rejection, wrong group, wrong suite, a 50-member group with removals, random group ids, a removed member
+who keeps sending (flagged), and signer rotation (the leaf moves to the new
+key, the identity stays).
 `groups/tests/interop.rs`: a plain OpenMLS client (no pqratchet-groups
 code except `credential::issue`) joins our group and we join its group,
 both ways of messaging; basic-credential and impostor key packages are
 refused; a malicious member using plain OpenMLS cannot add an impostor
 (every honest member refuses the commit and stays in its epoch); a Welcome
 whose tree contains an impostor is refused; byte-level credential
-tampering. `groups/tests/large.rs` (ignored by default; `cargo test
+tampering; the refusal of a malicious commit names the committer; other
+members' pending proposals are not swept into a commit and are reported
+when committed explicitly; expired credentials cannot be added; the
+delivery service refuses junk and wrong-epoch commits. `groups/tests/large.rs` (ignored by default; `cargo test
 --release --test large -- --ignored`): 1,000 members, a sample of eight
 joins across the tree, a message, removal of 100, an update, convergence.
 
 ### 28.8 Not done yet / open questions
 
-1. **Persistence.** Group state lives in OpenMLS's in-memory store. Saving
+1. **Frozen groups.** Recovery from a commit the server accepted but
+   members refused (§28.4): re-create the group without the committer
+   (apps can do this today with `CommitRefused::committer`), or let the
+   server roll back on reports from members. Needs a design.
+2. **Persistence.** Group state lives in OpenMLS's in-memory store. Saving
    it encrypted (like §17) needs a storage provider; not implemented.
-2. **Composite leaf signatures.** A private-use suite with composite
+3. **Composite leaf signatures.** A private-use suite with composite
    ML-DSA-65 + Ed25519 leaf signatures would make in-group authentication
    hybrid too, at the cost of interop with plain OpenMLS and ~1 KB more per
    message. Worth raising with the MLS working group.
-3. **Large groups.** Ratchet tree out of band, batched adds, and profiling
+4. **Large groups.** Ratchet tree out of band, batched adds, and profiling
    the 1,000-member add (§28.6).
-4. **Key package lifetime and last-resort key packages** use OpenMLS
+5. **Key package lifetime and last-resort key packages** use OpenMLS
    defaults (about three months); apps need a refresh policy.
-5. **Supply chain.** OpenMLS takes the normal dependency tree from about 60 crates to about 200 (serde, tls_codec,
+6. **Supply chain.** OpenMLS takes the normal dependency tree from about 60 crates to about 200 (serde, tls_codec,
    hpke-rs, ...). The groups crate is outside the main crate's `deny.toml`
-   for now and needs its own `cargo deny` / `cargo vet` pass before Audit B.
-6. **Formal model.** No ProVerif model of the credential binding yet; MLS
+   for now. CI runs `cargo audit` on `groups/Cargo.lock`; seven advisories
+   are ignored with reasons in `groups/.cargo/audit.toml` (two compiled-in
+   ones do not apply: P-256 is unused and the curve25519-dalek bug is in its
+   nightly-only AVX-512 backend; five are in optional dependencies that are
+   not built). A `cargo deny` / `cargo vet` pass is still due before Audit B.
+7. **Formal model.** No ProVerif model of the credential binding yet; MLS
    itself has published analyses. A small model of §28.3 (binding,
    impostor leaves) belongs in Phase 2's work.
-7. **Audit B** (roadmap): this crate and the credential integration.
+8. **Audit B** (roadmap): this crate and the credential integration.

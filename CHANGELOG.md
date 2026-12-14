@@ -17,7 +17,16 @@ All notable changes are listed here. The format follows
   composite Ed25519 + ML-DSA-65 signature binds each leaf signature key to
   the member's pqratchet identity, checked on every key package, commit,
   proposal and Welcome; identity changes, external senders and
-  group-context changes are refused.
+  group-context changes are refused. Credentials expire (30 days by
+  default); `GroupClient::rotate_signer` replaces the leaf signing key and
+  the next `Group::update` moves each group to it.
+- Hardening from review: a refused commit returns `CommitRefused` naming
+  the committer; the delivery service refuses bytes that are not a commit
+  for the group and epoch; `add` / `remove` / `update` no longer sweep in
+  other members' pending proposals (`commit_pending_proposals` does that,
+  reporting who is added and removed); messages carry their `epoch` and a
+  `sender_removed` flag; application messages are padded to 256 bytes;
+  group ids are random; CI runs `cargo audit` on the groups crate.
 - `IdentityKeyPair::sign_group_credential` and `keys::Purpose::GroupCredential`
   (context `pqratchet_v2_GroupCredential`) in the main crate.
 - Tests for interop with plain OpenMLS, impostor attacks by malicious

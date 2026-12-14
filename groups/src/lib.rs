@@ -31,7 +31,7 @@
 //! ds.publish_key_package(bob.identity(), bob.key_package()?)?;
 //!
 //! // Alice starts a group and adds Bob.
-//! let mut a = Group::create(&alice, b"team")?;
+//! let mut a = Group::create(&alice)?;
 //! let kp = ds.fetch_key_package(bob.identity())?;
 //! let commit = a.add(&alice, &[kp])?;
 //! a.publish_commit(&alice, &mut ds, &commit)?;
@@ -42,7 +42,7 @@
 //!
 //! let ct = a.encrypt(&alice, b"hello, quantum-safe group")?;
 //! match b.process(&bob, &ct)? {
-//!     GroupEvent::Message { sender, plaintext } => {
+//!     GroupEvent::Message { sender, plaintext, .. } => {
 //!         assert_eq!(&sender, alice.identity());
 //!         assert_eq!(plaintext, b"hello, quantum-safe group");
 //!     }
@@ -63,5 +63,5 @@ pub mod suite;
 pub use client::GroupClient;
 pub use delivery::{CommitDecision, DeliveryService, MemoryDeliveryService};
 pub use error::{GroupError, Result};
-pub use group::{CommitOutput, CommitSummary, Group, GroupEvent};
+pub use group::{CommitOutput, CommitSummary, Group, GroupEvent, ProposalKind};
 pub use suite::GroupSuite;

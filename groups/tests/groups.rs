@@ -19,7 +19,7 @@ fn classic_identity_is_refused() {
 fn three_members_chat_in_both_suites() {
     for suite in SUITES {
         let mut ds = MemoryDeliveryService::new();
-        let mut ms = group_of(3, suite, &mut ds, b"g");
+        let mut ms = group_of(3, suite, &mut ds);
         assert_converged(&[&ms[0], &ms[1], &ms[2]]);
         assert_eq!(ms[0].g().epoch(), 1);
 
@@ -38,7 +38,7 @@ fn three_members_chat_in_both_suites() {
 #[test]
 fn sender_identity_is_the_hybrid_identity() {
     let mut ds = MemoryDeliveryService::new();
-    let mut ms = group_of(2, GroupSuite::default(), &mut ds, b"g");
+    let mut ms = group_of(2, GroupSuite::default(), &mut ds);
     ms[0].send(&mut ds, b"hi");
     match ms[1].sync(&ds).pop().unwrap().unwrap() {
         GroupEvent::Message { sender, .. } => {
@@ -52,7 +52,7 @@ fn sender_identity_is_the_hybrid_identity() {
 #[test]
 fn removed_member_cannot_read_new_messages() {
     let mut ds = MemoryDeliveryService::new();
-    let mut ms = group_of(3, GroupSuite::default(), &mut ds, b"g");
+    let mut ms = group_of(3, GroupSuite::default(), &mut ds);
     let carol = ms[2].client.identity().clone();
     let out = ms[0].op(|g, c| g.remove(c, std::slice::from_ref(&carol))).unwrap();
     {
@@ -83,7 +83,7 @@ fn removed_member_cannot_read_new_messages() {
 #[test]
 fn update_changes_epoch_secrets() {
     let mut ds = MemoryDeliveryService::new();
-    let mut ms = group_of(3, GroupSuite::default(), &mut ds, b"g");
+    let mut ms = group_of(3, GroupSuite::default(), &mut ds);
     let before = ms[0].g().epoch_authenticator();
     let out = ms[1].op(|g, c| g.update(c)).unwrap();
     ms[1].commit(&mut ds, &out);
@@ -100,7 +100,7 @@ fn update_changes_epoch_secrets() {
 #[test]
 fn concurrent_commits_one_wins_and_all_converge() {
     let mut ds = MemoryDeliveryService::new();
-    let mut ms = group_of(4, GroupSuite::default(), &mut ds, b"g");
+    let mut ms = group_of(4, GroupSuite::default(), &mut ds);
     // Bob and Carol both commit in epoch 1.
     let ob = ms[1].op(|g, c| g.update(c)).unwrap();
     let oc = ms[2].op(|g, c| g.update(c)).unwrap();
@@ -127,7 +127,7 @@ fn concurrent_commits_one_wins_and_all_converge() {
 #[test]
 fn pending_commit_blocks_new_operations() {
     let mut ds = MemoryDeliveryService::new();
-    let mut ms = group_of(2, GroupSuite::default(), &mut ds, b"g");
+    let mut ms = group_of(2, GroupSuite::default(), &mut ds);
     let _ = ms[0].op(|g, c| g.update(c)).unwrap();
     assert_eq!(ms[0].op(|g, c| g.encrypt(c, b"x")).unwrap_err(), GroupError::PendingCommit);
     assert_eq!(ms[0].op(|g, c| g.update(c)).unwrap_err(), GroupError::PendingCommit);
@@ -138,7 +138,7 @@ fn pending_commit_blocks_new_operations() {
 #[test]
 fn out_of_order_messages_within_and_across_epochs() {
     let mut ds = MemoryDeliveryService::new();
-    let mut ms = group_of(2, GroupSuite::default(), &mut ds, b"g");
+    let mut ms = group_of(2, GroupSuite::default(), &mut ds);
     let (a, b) = ms.split_at_mut(1);
     let (a, b) = (&mut a[0], &mut b[0]);
     let m: Vec<Vec<u8>> = (0..4).map(|i| a.op(|g, c| g.encrypt(c, &[i])).unwrap()).collect();
@@ -166,7 +166,7 @@ fn out_of_order_messages_within_and_across_epochs() {
 #[test]
 fn tampered_message_is_refused() {
     let mut ds = MemoryDeliveryService::new();
-    let mut ms = group_of(2, GroupSuite::default(), &mut ds, b"g");
+    let mut ms = group_of(2, GroupSuite::default(), &mut ds);
     let mut ct = ms[0].op(|g, c| g.encrypt(c, b"hello")).unwrap();
     let n = ct.len();
     ct[n - 5] ^= 1;
@@ -176,9 +176,9 @@ fn tampered_message_is_refused() {
 #[test]
 fn message_for_another_group_is_refused() {
     let mut ds = MemoryDeliveryService::new();
-    let mut g1 = group_of(2, GroupSuite::default(), &mut ds, b"one");
+    let mut g1 = group_of(2, GroupSuite::default(), &mut ds);
     let mut ds2 = MemoryDeliveryService::new();
-    let mut g2 = group_of(2, GroupSuite::default(), &mut ds2, b"two");
+    let mut g2 = group_of(2, GroupSuite::default(), &mut ds2);
     let ct = g1[0].op(|g, c| g.encrypt(c, b"x")).unwrap();
     assert_eq!(g2[1].op(|g, c| g.process(c, &ct)).unwrap_err(), GroupError::WrongGroup);
     assert_eq!(g2[1].op(|g, c| g.process(c, b"garbage")).unwrap_err(), GroupError::Malformed);
@@ -187,7 +187,7 @@ fn message_for_another_group_is_refused() {
 #[test]
 fn key_package_of_other_suite_is_refused() {
     let mut ds = MemoryDeliveryService::new();
-    let mut ms = group_of(1, GroupSuite::XWingMlDsa44, &mut ds, b"g");
+    let mut ms = group_of(1, GroupSuite::XWingMlDsa44, &mut ds);
     let other = Member::new(GroupSuite::MlKem768MlDsa65);
     let kp = other.client.key_package().unwrap();
     assert_eq!(ms[0].op(|g, c| g.add(c, &[kp])).unwrap_err(), GroupError::WrongCipherSuite);
@@ -196,7 +196,7 @@ fn key_package_of_other_suite_is_refused() {
 #[test]
 fn moderate_group_of_fifty() {
     let mut ds = MemoryDeliveryService::new();
-    let mut ms = group_of(50, GroupSuite::default(), &mut ds, b"big");
+    let mut ms = group_of(50, GroupSuite::default(), &mut ds);
     ms[17].send(&mut ds, b"hello all");
     for (i, m) in ms.iter_mut().enumerate() {
         if i != 17 {
@@ -231,7 +231,7 @@ fn late_message_is_attributed_to_its_real_sender_after_leaf_reuse() {
     // Carol sends in epoch 1, is removed, and Dave takes her leaf. Bob reads
     // Carol's message only after both commits: it must say Carol, not Dave.
     let mut ds = MemoryDeliveryService::new();
-    let mut ms = group_of(3, GroupSuite::default(), &mut ds, b"g");
+    let mut ms = group_of(3, GroupSuite::default(), &mut ds);
     let carol = ms[2].client.identity().clone();
     let late = ms[2].op(|g, c| g.encrypt(c, b"from carol")).unwrap();
     let out = ms[0].op(|g, c| g.remove(c, std::slice::from_ref(&carol))).unwrap();
@@ -244,7 +244,8 @@ fn late_message_is_attributed_to_its_real_sender_after_leaf_reuse() {
     });
     assert_eq!(ms[1].g().epoch(), 3);
     match ms[1].op(|g, c| g.process(c, &late)) {
-        Ok(GroupEvent::Message { sender, plaintext }) => {
+        Ok(GroupEvent::Message { sender, plaintext, sender_removed, .. }) => {
+            assert!(sender_removed);
             assert_eq!(plaintext, b"from carol");
             assert_eq!(sender, carol);
             assert_ne!(&sender, dave.client.identity());
@@ -253,4 +254,74 @@ fn late_message_is_attributed_to_its_real_sender_after_leaf_reuse() {
         Err(e) => assert_eq!(e, GroupError::CannotDecrypt),
         Ok(e) => panic!("{e:?}"),
     }
+}
+
+#[test]
+fn group_ids_are_random() {
+    let mut ds = MemoryDeliveryService::new();
+    let mut a = group_of(1, GroupSuite::default(), &mut ds);
+    let mut b = group_of(1, GroupSuite::default(), &mut ds);
+    assert_eq!(a[0].g().group_id().len(), 32);
+    assert_ne!(a[0].g().group_id(), b[0].g().group_id());
+}
+
+#[test]
+fn removed_member_who_keeps_sending_is_flagged() {
+    let mut ds = MemoryDeliveryService::new();
+    let mut ms = group_of(3, GroupSuite::default(), &mut ds);
+    let carol = ms[2].client.identity().clone();
+    let out = ms[0].op(|g, c| g.remove(c, std::slice::from_ref(&carol))).unwrap();
+    assert_eq!(out.removed, vec![carol.clone()]);
+    ms[0].commit(&mut ds, &out);
+    ms[1].sync(&ds).into_iter().for_each(|e| {
+        e.unwrap();
+    });
+    // Carol ignores the removal commit and keeps posting in epoch 1.
+    let ct = ms[2].op(|g, c| g.encrypt(c, b"still here")).unwrap();
+    match ms[1].op(|g, c| g.process(c, &ct)).unwrap() {
+        GroupEvent::Message { sender, epoch, sender_removed, .. } => {
+            assert_eq!(sender, carol);
+            assert_eq!(epoch, 1);
+            assert!(sender_removed);
+        }
+        e => panic!("{e:?}"),
+    }
+    // A current member's message is not flagged.
+    ms[0].send(&mut ds, b"hi");
+    match ms[1].sync(&ds).pop().unwrap().unwrap() {
+        GroupEvent::Message { epoch, sender_removed, .. } => {
+            assert_eq!(epoch, 2);
+            assert!(!sender_removed);
+        }
+        e => panic!("{e:?}"),
+    }
+}
+
+#[test]
+fn signer_rotation_moves_the_leaf_and_keeps_the_identity() {
+    let mut ds = MemoryDeliveryService::new();
+    let mut ms = group_of(2, GroupSuite::default(), &mut ds);
+    let before = ms[1].client.credential_not_after();
+    ms[1].client.rotate_signer().unwrap();
+    assert!(ms[1].client.credential_not_after() >= before);
+    // Still able to send under the old leaf key until the update.
+    ms[1].send(&mut ds, b"old key");
+    assert_eq!(texts(ms[0].sync(&ds)), vec![b"old key".to_vec()]);
+    let out = ms[1].op(|g, c| g.update(c)).unwrap();
+    ms[1].commit(&mut ds, &out);
+    match ms[0].sync(&ds).pop().unwrap().unwrap() {
+        GroupEvent::Commit(s) => assert_eq!(&s.committer, ms[1].client.identity()),
+        e => panic!("{e:?}"),
+    }
+    ms[1].send(&mut ds, b"new key");
+    match ms[0].sync(&ds).pop().unwrap().unwrap() {
+        GroupEvent::Message { sender, sender_removed, .. } => {
+            assert_eq!(&sender, ms[1].client.identity());
+            assert!(!sender_removed);
+        }
+        e => panic!("{e:?}"),
+    }
+    assert_converged(&[&ms[0], &ms[1]]);
+    // New key packages use the new key.
+    ms[1].client.key_package().unwrap();
 }

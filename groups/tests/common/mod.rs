@@ -32,9 +32,10 @@ impl Member {
         self.group.as_mut().unwrap()
     }
 
-    pub fn create(&mut self, ds: &MemoryDeliveryService, id: &[u8]) {
-        self.group = Some(Group::create(&self.client, id).unwrap());
-        self.cursor = ds.log_len(id);
+    pub fn create(&mut self, ds: &MemoryDeliveryService) {
+        let g = Group::create(&self.client).unwrap();
+        self.cursor = ds.log_len(g.group_id());
+        self.group = Some(g);
     }
 
     pub fn join(&mut self, ds: &mut MemoryDeliveryService) {
@@ -77,12 +78,12 @@ pub fn texts(events: Vec<Result<GroupEvent>>) -> Vec<Vec<u8>> {
 
 /// Make a group of `n` members, created by members[0], all added in one
 /// commit, all joined.
-pub fn group_of(n: usize, suite: GroupSuite, ds: &mut MemoryDeliveryService, id: &[u8]) -> Vec<Member> {
+pub fn group_of(n: usize, suite: GroupSuite, ds: &mut MemoryDeliveryService) -> Vec<Member> {
     let mut ms: Vec<Member> = (0..n).map(|_| Member::new(suite)).collect();
     for m in &ms[1..] {
         m.publish(ds);
     }
-    ms[0].create(ds, id);
+    ms[0].create(ds);
     if n > 1 {
         let kps: Vec<Vec<u8>> = ms[1..].iter().map(|m| ds.fetch_key_package(m.client.identity()).unwrap()).collect();
         let (first, rest) = ms.split_at_mut(1);

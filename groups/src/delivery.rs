@@ -46,6 +46,15 @@ pub trait DeliveryService {
     /// forwards it to every other member and the Welcome to the new
     /// members.
     ///
+    /// The service cannot read commits, so it cannot tell a valid one from
+    /// one members will refuse; a commit that members refuse leaves them in
+    /// the old epoch while the service has moved on (SPEC §28.5). It must at
+    /// least check the parts it can see: that the bytes are an MLS
+    /// `PrivateMessage` of content type commit, for this group and epoch,
+    /// from an authenticated member of the group. Apps should also let
+    /// members report a refused commit ([`crate::GroupError::CommitRefused`]
+    /// names the committer) so the group can be re-created without them.
+    ///
     /// # Errors
     ///
     /// [`GroupError::Delivery`] if the service fails.
@@ -138,6 +147,9 @@ impl DeliveryService for MemoryDeliveryService {
         commit: &[u8],
         welcome: Option<(&[IdentityKey], &[u8])>,
     ) -> Result<CommitDecision> {
+        if !is_commit_for(commit, group_id, epoch) {
+            return Err(GroupError::Delivery("not a commit for this group and epoch".into()));
+        }
         let log =
             self.groups.entry(group_id.to_vec()).or_insert_with(|| GroupLog { next_epoch: epoch, entries: Vec::new() });
         if epoch != log.next_epoch {
@@ -157,5 +169,23 @@ impl DeliveryService for MemoryDeliveryService {
     fn send(&mut self, group_id: &[u8], sender: &[u8], message: &[u8]) -> Result<()> {
         self.groups.entry(group_id.to_vec()).or_default().entries.push((sender.to_vec(), message.to_vec()));
         Ok(())
+    }
+}
+
+/// Whether `bytes` are an MLS `PrivateMessage` carrying a commit for
+/// `group_id` in `epoch`: everything the server can check without keys.
+pub fn is_commit_for(bytes: &[u8], group_id: &[u8], epoch: u64) -> bool {
+    use openmls::prelude::tls_codec::Deserialize as _;
+    use openmls::prelude::{ContentType, MlsMessageBodyIn, MlsMessageIn};
+    let Ok(msg) = MlsMessageIn::tls_deserialize_exact(bytes) else {
+        return false;
+    };
+    match msg.extract() {
+        MlsMessageBodyIn::PrivateMessage(pm) => {
+            pm.group_id().as_slice() == group_id
+                && pm.epoch().as_u64() == epoch
+                && pm.content_type() == ContentType::Commit
+        }
+        _ => false,
     }
 }
