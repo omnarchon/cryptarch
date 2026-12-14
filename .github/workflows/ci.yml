@@ -89,6 +89,28 @@ jobs:
       # Library unit tests only; the vector suites are too slow under Miri.
       - run: cargo miri test --lib
 
+  kani:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # Bounded proofs of the parsing core (src/verification.rs, SPEC §26.9).
+      - run: cargo install --locked kani-verifier --version 0.68.0
+      # Kani passes its own rustc flags; an empty or -D warnings RUSTFLAGS breaks it.
+      - run: env -u RUSTFLAGS cargo kani setup
+      # shell: bash runs with -o pipefail, so a failing proof fails the step
+      # (the default shell would take tee's exit code).
+      - shell: bash
+        run: env -u RUSTFLAGS cargo kani 2>&1 | tee kani.log
+      # Every kani::cover! must be satisfied, so no accepting branch the
+      # assertions rely on becomes unreachable; and no harness may fail.
+      - shell: bash
+        run: |
+          awk '/cover properties satisfied/ && $2 != $4 { bad = 1; print }
+               /^Complete - / && $7 != "0" { bad = 1; print }
+               END { exit bad }' kani.log
+
   fuzz-short:
     runs-on: ubuntu-latest
     steps:
@@ -98,8 +120,8 @@ jobs:
       # Two minutes per target on every PR; longer runs belong in a nightly job.
       - run: |
           cd fuzz
-          mkdir -p corpus/pq_session_decrypt
-          for t in wire_decode session_decrypt session_accept storage_import pq_session_decrypt; do
+          mkdir -p corpus/pq_session_decrypt corpus/sealed_open
+          for t in wire_decode session_decrypt session_accept storage_import pq_session_decrypt sealed_open; do
             cargo +nightly fuzz run "$t" "corpus/$t" -- -max_total_time=120 -max_len=16384
           done
 

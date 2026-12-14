@@ -22,6 +22,12 @@
      SC_MLDSABROKEN ML-DSA broken from the start (universal forgery).
                     Ed25519, X25519 and ML-KEM hold.
      SC_KEMBROKEN   ML-KEM broken from the start; Ed25519, X25519, ML-DSA hold.
+   Scenarios combine (run_v2.sh: SC_EDBROKEN+SC_MLDSABROKEN etc.); the
+   combinations with two halves of a hybrid broken are negative controls.
+   REQSIG: Bob runs with SessionOptions::require_initiator_signature.
+   The flags byte is modelled as (initiator-signature bit, Triple Ratchet
+   bit), inside TH and in every event, so Q5-Q7 also give agreement on the
+   session kind.
 *)
 
 free c: channel.
@@ -38,10 +44,14 @@ fun edsign(bitstring, exponent): bitstring.
 reduc forall m: bitstring, k: exponent; edcheck(edsign(m, k), m, pub(k)) = true.
 
 (* SC_EDBROKEN: instead of a dlog destructor on every term (which makes
-   saturation diverge), every X25519/Ed25519 private value is published as
-   soon as it is created: identity scalars, Bob's signed prekey, Alice's
-   ephemeral and ratchet keys, Bob's ratchet keys. Equivalent for honest
-   keys; attacker keys are the attacker's anyway. *)
+   saturation diverge), the attacker knows every X25519/Ed25519 private
+   value. Long-term ones (identity scalars, Bob's signed prekey) are
+   published. Per-session ones (Alice's ephemeral and ratchet keys, Bob's
+   ratchet keys) are CHOSEN by the attacker: publishing fresh names lets
+   one session's name feed the next and the name arguments grow without
+   bound (the 40-minute non-termination of 10 Dec). Choosing is at least as
+   strong as learning, so every proof stays sound.
+   SC_KEMBROKEN does the same for the encapsulation coins. *)
 
 (* ---------- ML-DSA-65 ---------- *)
 type mlsk.
@@ -74,6 +84,7 @@ fun enc(bitstring, bitstring): bitstring [data]. (* Enc(IK) = (pk_ml, pk_ed) *)
 const ctxSPK, ctxKEM, ctxInit: bitstring [data]. (* RFC 10073 ctx per purpose *)
 const tEC, tKEM: bitstring [data].
 const signed, unsigned: bitstring [data].       (* prekey-message flag bit 2 *)
+const classic, triple: bitstring [data].        (* flag bit 1: Triple Ratchet *)
 const rep: bitstring [data].
 
 (* RFC 10073 composite signature over M = Enc(IK) || body under ctx (SPEC §26.1).
@@ -92,9 +103,9 @@ free mlA, mlB: mlsk [private].
    TH covers every public value of the handshake (flags, both full identity
    keys, EK_A, SPK_B, PQPK_B, CT), so agreeing on it is agreeing on the whole
    transcript. *)
-event AliceInit(bitstring, bitstring, bitstring, bitstring, bitstring).
-event BobAccept(bitstring, bitstring, bitstring, bitstring, bitstring).
-event AliceConfirm(bitstring, bitstring, bitstring, bitstring, bitstring).
+event AliceInit(bitstring, bitstring, bitstring, bitstring, bitstring, bitstring).
+event BobAccept(bitstring, bitstring, bitstring, bitstring, bitstring, bitstring).
+event AliceConfirm(bitstring, bitstring, bitstring, bitstring, bitstring, bitstring).
 
 (* ---------- queries ---------- *)
 #if !defined(ONLY_Q5) && !defined(ONLY_Q6) && !defined(ONLY_Q7)
@@ -109,25 +120,25 @@ query attacker(sB_unsigned).
 (* Q5: Bob authenticates Alice WITH the initiator signature. Expected to hold
    in every scenario, including SC_EDBROKEN and SC_MLDSABROKEN. *)
 #if !defined(ONLY_Q6) && !defined(ONLY_Q7)
-query b: bitstring, t: bitstring, s: bitstring;
-  event(BobAccept(signed, enc(mlpk(mlA), pub(edA)), b, t, s))
-  ==> event(AliceInit(signed, enc(mlpk(mlA), pub(edA)), b, t, s)).
+query k: bitstring, b: bitstring, t: bitstring, s: bitstring;
+  event(BobAccept(signed, k, enc(mlpk(mlA), pub(edA)), b, t, s))
+  ==> event(AliceInit(signed, k, enc(mlpk(mlA), pub(edA)), b, t, s)).
 #endif
 (* Q6: the same WITHOUT the signature. Expected to hold in SC_NONE,
    SC_MLDSABROKEN and SC_KEMBROKEN, and to FAIL in SC_EDBROKEN: the
-   deniability trade-off of SPEC §26.4. *)
+   deniability trade-off of SPEC §26.4 (vacuously true with REQSIG). *)
 #if !defined(ONLY_Q5) && !defined(ONLY_Q7)
-query b: bitstring, t: bitstring, s: bitstring;
-  event(BobAccept(unsigned, enc(mlpk(mlA), pub(edA)), b, t, s))
-  ==> event(AliceInit(unsigned, enc(mlpk(mlA), pub(edA)), b, t, s)).
+query k: bitstring, b: bitstring, t: bitstring, s: bitstring;
+  event(BobAccept(unsigned, k, enc(mlpk(mlA), pub(edA)), b, t, s))
+  ==> event(AliceInit(unsigned, k, enc(mlpk(mlA), pub(edA)), b, t, s)).
 #endif
 (* Q7: Alice authenticates Bob (both identity halves) once his reply
    decrypts, and they agree on the flag (no stripping of the signature).
    Expected to hold in every scenario. *)
 #if !defined(ONLY_Q5) && !defined(ONLY_Q6)
-query f: bitstring, a: bitstring, t: bitstring, s: bitstring;
-  event(AliceConfirm(f, a, enc(mlpk(mlB), pub(edB)), t, s))
-  ==> event(BobAccept(f, a, enc(mlpk(mlB), pub(edB)), t, s)).
+query f: bitstring, k: bitstring, a: bitstring, t: bitstring, s: bitstring;
+  event(AliceConfirm(f, k, a, enc(mlpk(mlB), pub(edB)), t, s))
+  ==> event(BobAccept(f, k, a, enc(mlpk(mlB), pub(edB)), t, s)).
 #endif
 
 (* Secrecy hints (ProVerif proves them too). Only names the scenario never leaks. *)
@@ -144,8 +155,9 @@ not attacker(new pqsk).
 let Alice(eda: exponent, mla: mlsk) =
   let ika = enc(mlpk(mla), pub(eda)) in
   in(c, (pkbml: bitstring, pkbed: bitstring, spkb: bitstring, sig1: bitstring,
-         kpk: bitstring, sig2: bitstring, flag: bitstring));
+         kpk: bitstring, sig2: bitstring, flag: bitstring, kind: bitstring));
   if flag = signed || flag = unsigned then
+  if kind = classic || kind = triple then
   let ikb = enc(pkbml, pkbed) in
   (* Both halves of both prekey signatures must verify (SPEC §26.1). *)
   let (s1ml: bitstring, s1ed: bitstring) = sig1 in
@@ -154,37 +166,49 @@ let Alice(eda: exponent, mla: mlsk) =
   if edcheck(s1ed, (ctxSPK, ikb, (tEC, spkb)), pkbed) = true then
   if mlcheck(s2ml, (ctxKEM, ikb, (tKEM, kpk)), pkbml) = true then
   if edcheck(s2ed, (ctxKEM, ikb, (tKEM, kpk)), pkbed) = true then
-  new eka: exponent; new r: bitstring; new ra: exponent;
 #ifdef SC_EDBROKEN
-  out(c, (eka, ra));
+  in(c, (eka: exponent, ra: exponent));
+#else
+  new eka: exponent; new ra: exponent;
+#endif
+#ifdef SC_KEMBROKEN
+  in(c, r: bitstring);
+#else
+  new r: bitstring;
 #endif
   let ek = pub(eka) in
   let ct = kemct(kpk, r) in
   let ss = kemss(kpk, r) in
-  let th = H((flag, ika, ikb, ek, spkb, (tKEM, kpk), ct)) in
+  let th = H(((flag, kind), ika, ikb, ek, spkb, (tKEM, kpk), ct)) in
   let sk = kdf((dhA(eda, spkb), dhA(eka, pkbed), dhA(eka, spkb), ss, th)) in
   let siga = (if flag = signed then csign(ctxInit, ika, th, eda, mla) else rep) in
   let ad = (ika, ikb) in
   let rpub = pub(ra) in
   let mk = H((sk, dhA(ra, spkb))) in
-  event AliceInit(flag, ika, ikb, th, sk);
+  event AliceInit(flag, kind, ika, ikb, th, sk);
   let payload = (if ikb = enc(mlpk(mlB), pub(edB)) then
                    (if flag = signed then sA_signed else sA_unsigned)
                  else rep) in
-  out(c, (flag, ika, ek, spkb, kpk, ct, siga, rpub, aenc(mk, (ad, rpub), payload)));
+  out(c, (flag, kind, ika, ek, spkb, kpk, ct, siga, rpub, aenc(mk, (ad, rpub), payload)));
   in(c, (rb: bitstring, reply: bitstring));
   let mk2 = H((sk, dhA(ra, spkb), dhA(ra, rb))) in
   let x = adec(mk2, (ad, rb), reply) in
-  event AliceConfirm(flag, ika, ikb, th, sk).
+  event AliceConfirm(flag, kind, ika, ikb, th, sk).
 
 (* ---------- Bob (responder), one signed prekey, one last-resort KEM prekey ---------- *)
 let Bob(edb: exponent, mlb: mlsk, spk: exponent, pqsk: kemsk) =
   let ikb = enc(mlpk(mlb), pub(edb)) in
-  ! in(c, (flag: bitstring, ika: bitstring, ek: bitstring, =pub(spk), =kempk(pqsk),
+  ! in(c, (flag: bitstring, kind: bitstring, ika: bitstring, ek: bitstring, =pub(spk), =kempk(pqsk),
            ct: bitstring, siga: bitstring, ra: bitstring, body: bitstring));
+#ifdef REQSIG
+  (* SessionOptions::require_initiator_signature *)
+  if flag = signed then
+#else
   if flag = signed || flag = unsigned then
+#endif
+  if kind = classic || kind = triple then
   let enc(pkaml: bitstring, pkaed: bitstring) = ika in
-  let th = H((flag, ika, ikb, ek, pub(spk), (tKEM, kempk(pqsk)), ct)) in
+  let th = H(((flag, kind), ika, ikb, ek, pub(spk), (tKEM, kempk(pqsk)), ct)) in
   (* The initiator signature is checked whenever the flag says it is present
      (handshake::accept_with), before any key is derived. *)
   let ok = (if flag = unsigned then true else
@@ -198,10 +222,11 @@ let Bob(edb: exponent, mlb: mlsk, spk: exponent, pqsk: kemsk) =
   let ad = (ika, ikb) in
   let mk = H((sk, dhB(spk, ra))) in
   let m = adec(mk, (ad, ra), body) in
-  event BobAccept(flag, ika, ikb, th, sk);
-  new rb: exponent;
+  event BobAccept(flag, kind, ika, ikb, th, sk);
 #ifdef SC_EDBROKEN
-  out(c, rb);
+  in(c, rb: exponent);
+#else
+  new rb: exponent;
 #endif
   let rbp = pub(rb) in
   let mk2 = H((sk, dhB(spk, ra), dhB(rb, ra))) in

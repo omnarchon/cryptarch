@@ -58,6 +58,16 @@ pub enum Error {
     /// A contact's identity key is not the one pinned, and is not a valid
     /// upgrade of it (SPEC §26.8). Ask the user before trusting it.
     IdentityChanged,
+    /// The session is not padded (SPEC §29): it cannot send cover
+    /// messages, or `SessionOptions::require_padding` refused it.
+    NotPadded,
+    /// A sealed-sender envelope named a different sender than the identity
+    /// of the session or prekey message it carried (SPEC §29). Nothing was
+    /// decrypted.
+    SenderMismatch,
+    /// A sealed-sender recipient key is past its `not_after` time
+    /// (SPEC §29.5). Fetch the recipient's current key.
+    KeyExpired,
 }
 
 impl fmt::Display for Error {
@@ -82,6 +92,9 @@ impl fmt::Display for Error {
             Error::WrongSession => "message belongs to a different session",
             Error::Downgrade => "classic identity from a contact pinned as hybrid",
             Error::IdentityChanged => "identity key differs from the pinned one",
+            Error::NotPadded => "session is not padded",
+            Error::SenderMismatch => "sealed sender does not match the session",
+            Error::KeyExpired => "recipient key has expired",
         };
         f.write_str(s)
     }

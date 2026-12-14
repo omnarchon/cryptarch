@@ -49,6 +49,7 @@ pub(crate) enum Kind {
     Identity = 1,
     PreKeys = 2,
     Session = 3,
+    SealedSender = 4,
 }
 
 /// The application's key for encrypting saved state. Wiped on drop, not
@@ -156,6 +157,9 @@ pub fn fuzz_seal_and_import(key: &StorageKey, state: &[u8]) -> bool {
     }
     if let Ok(b) = seal(key, Kind::Identity, state, &mut Zero) {
         ok |= crate::IdentityKeyPair::import_encrypted(key, &b).is_ok();
+    }
+    if let Ok(b) = seal(key, Kind::SealedSender, state, &mut Zero) {
+        ok |= crate::sealed::RecipientKeyPair::import_encrypted(key, &b).is_ok();
     }
     ok
 }

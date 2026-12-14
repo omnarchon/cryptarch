@@ -19,6 +19,7 @@ protection. It glues together well-known, already-reviewed crypto crates
 | M5 Hardening | Constant-time audit and dudect timing checks, complete API docs, benchmarks, cargo-deny / cargo-audit clean, `0.1.0-alpha` | ✅ done (release not yet tagged or published) |
 | v2 Phase 1 Hybrid identities | Ed25519 + ML-DSA-65 identities (RFC 10073 composite signatures), handshake transcript binding, optional initiator signature, wire format v2, migration by cross-signing, downgrade protection (SPEC §26) | 🚧 built and tested, not reviewed |
 | v2 Phase 5 PQ groups | Separate crate [`pqratchet-groups`](groups/): MLS via OpenMLS with the hybrid X-Wing (X25519 + ML-KEM-768) + ML-DSA suite, hybrid identities as credentials, checked on every change (SPEC §28) | 🚧 built and tested, not reviewed; Audit B to come |
+| v2 Phase 6 Less metadata | Padding to size buckets (on by default), cover messages, post-quantum sealed-sender envelopes; what stays visible is in `docs/METADATA.md` (SPEC §29) | 🚧 built and tested, not reviewed |
 
 `0.1.0-alpha` is the first release. It is **experimental**: the wire and
 storage formats may still change, nothing has been audited, and the
@@ -124,6 +125,8 @@ redacted `Debug`.
   deviation from Signal's specs.
 * [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md): what this protects against
   and what it does not.
+* [`docs/METADATA.md`](docs/METADATA.md): what padding, sealed sender and
+  cover messages hide, and what the server can still see.
 * [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md): how fast it is.
 * [`CHANGELOG.md`](CHANGELOG.md): what changed in each release.
 * [`SECURITY.md`](SECURITY.md): how to report a vulnerability.

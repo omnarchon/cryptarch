@@ -46,6 +46,9 @@ pub enum Purpose {
     /// The binding of an MLS leaf signature key to this identity, carried
     /// in a `pqratchet-groups` credential (§28.3). Hybrid identities only.
     GroupCredential,
+    /// A sealed-sender recipient key (§29.5). Body: `id || EncodeEC(X) ||
+    /// EncodeKEM(K)`. Hybrid identities only.
+    SealedSenderKey,
 }
 
 impl Purpose {
@@ -57,6 +60,7 @@ impl Purpose {
             Purpose::IdentityUpgrade => b"pqratchet_v2_IdentityUpgrade",
             Purpose::Initiator => b"pqratchet_v2_Initiator",
             Purpose::GroupCredential => b"pqratchet_v2_GroupCredential",
+            Purpose::SealedSenderKey => b"pqratchet_v2_SealedSenderKey",
         }
     }
 
