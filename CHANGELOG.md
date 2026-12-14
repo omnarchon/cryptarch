@@ -14,9 +14,15 @@ All notable changes are listed here. The format follows
   header, and an npm package via wasm-bindgen with an IndexedDB storage
   adapter and a browser demo. A separate Cargo workspace: the core crate
   is unchanged.
+- **Safe restores:** saved sessions and prekey stores carry an
+  authenticated save counter; `import_encrypted(key, blob, min_generation)`
+  refuses an older blob (`StaleState`), which would otherwise reuse message
+  keys and nonces. Rotation deletes signed and last-resort prekeys older
+  than one rotation. Secret buffers are wiped across the UniFFI and Wasm
+  boundaries.
 - **Budgets in CI:** a full hybrid handshake plus post-quantum-ratchet
   chat must fit a 192 KiB stack and 384 KiB peak heap; the Wasm module
-  must stay under 480,000 bytes (402 KB today).
+  must stay under 480,000 bytes (408 KB today).
 
 ### Added: hybrid post-quantum identities (v2 roadmap, Phase 1; SPEC §26)
 - **Hybrid identities.** `IdentityKeyPair::generate` now makes an Ed25519 +

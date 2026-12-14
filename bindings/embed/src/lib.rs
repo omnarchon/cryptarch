@@ -22,10 +22,18 @@
 //! * Errors are one flat enum, [`PqError`], with stable numeric codes that
 //!   are identical in every language.
 //!
-//! What a binding cannot do is wipe memory the foreign runtime owns:
-//! plaintexts returned to Swift, Kotlin or JavaScript live in that
-//! runtime's heap until its garbage collector reuses them. Secrets that
-//! stay inside Rust (keys, chains) are wiped on drop as in the core.
+//! * Saved sessions and prekey stores carry a **save counter**
+//!   ([`Session::generation`]). Keep the latest value outside the backed-up
+//!   data and pass it to `import_encrypted`: restoring an older blob would
+//!   reuse message keys and nonces (two plaintexts XOR-ed together leak),
+//!   so it is refused with [`PqError::StaleState`].
+//!
+//! Secret byte strings (storage keys, plaintexts) are [`SecretBytes`],
+//! wiped when dropped, including the copies the Swift and Kotlin
+//! conversion makes on the Rust side. What a binding cannot do is wipe
+//! memory the foreign runtime owns: plaintexts returned to Swift, Kotlin or
+//! JavaScript live in that runtime's heap until its garbage collector
+//! reuses them.
 
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -35,8 +43,25 @@ use pqratchet::session::SessionOptions as CoreOptions;
 use pqratchet::{IdentityKey, IdentityKeyPair, StorageKey, wire};
 use zeroize::Zeroizing;
 
+mod envelope;
+#[cfg(feature = "uniffi")]
+mod ffi_secret;
+
+use envelope::{Keys, Kind};
+
 #[cfg(feature = "uniffi")]
 uniffi::setup_scaffolding!("pqratchet");
+
+/// A secret byte string (storage key or plaintext), wiped when dropped.
+/// Foreign languages see ordinary bytes (`Data`, `ByteArray`,
+/// `Uint8Array`).
+pub type SecretBytes = Zeroizing<Vec<u8>>;
+
+/// How many generations of signed and last-resort prekeys a store keeps:
+/// the current one and the one before it, so bundles already handed out
+/// keep working for one rotation period. Older ones are deleted by
+/// [`PreKeyStore::rotate_signed_prekeys`], for forward secrecy.
+pub const SIGNED_PREKEY_GENERATIONS_KEPT: usize = 2;
 
 /// Version of this facade's API. Bumped on any breaking change, so a
 /// foreign package can check it was built against the library it loads.
@@ -106,8 +131,13 @@ pub enum PqError {
     IdentityChanged = 18,
     /// A storage key was not exactly 32 bytes.
     InvalidStorageKey = 19,
-    /// An argument was out of range (for example, too many prekeys at once).
+    /// An argument was out of range (for example, too many prekeys at once),
+    /// of the wrong type, or an output buffer was too small or not empty.
     InvalidArgument = 20,
+    /// The saved state is older than the newest one saved (its save counter
+    /// is below the minimum given). Restoring it would reuse message keys;
+    /// start a new session with this contact instead.
+    StaleState = 21,
     /// A bug or an unexpected state inside the library. Please report it.
     Internal = 99,
 }
@@ -140,7 +170,8 @@ impl PqError {
             PqError::Downgrade => "contact downgraded from a post-quantum identity",
             PqError::IdentityChanged => "contact identity changed",
             PqError::InvalidStorageKey => "storage key must be 32 bytes",
-            PqError::InvalidArgument => "argument out of range",
+            PqError::InvalidArgument => "invalid argument",
+            PqError::StaleState => "saved state is older than the newest saved state",
             PqError::Internal => "internal error",
         }
     }
@@ -192,11 +223,8 @@ fn lock<T>(m: &Mutex<T>) -> Result<MutexGuard<'_, T>> {
     m.lock().map_err(|_| PqError::Internal)
 }
 
-fn storage_key(bytes: Vec<u8>) -> Result<StorageKey> {
-    let bytes = Zeroizing::new(bytes);
-    let arr: Zeroizing<[u8; STORAGE_KEY_LEN]> =
-        Zeroizing::new(bytes.as_slice().try_into().map_err(|_| PqError::InvalidStorageKey)?);
-    Ok(StorageKey::from_bytes(*arr))
+fn check_generation(found: u64, min_generation: u64) -> Result<()> {
+    if found < min_generation { Err(PqError::StaleState) } else { Ok(()) }
 }
 
 // ------------------------------------------------------------ free functions
@@ -205,8 +233,8 @@ fn storage_key(bytes: Vec<u8>) -> Result<StorageKey> {
 /// platform's key store (Keychain, Android Keystore, a non-extractable
 /// WebCrypto key), never next to the blobs it protects.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn generate_storage_key() -> Vec<u8> {
-    StorageKey::generate(&mut rng()).to_bytes().to_vec()
+pub fn generate_storage_key() -> SecretBytes {
+    Zeroizing::new(StorageKey::generate(&mut rng()).to_bytes().to_vec())
 }
 
 /// The facade's [`API_VERSION`].
@@ -297,9 +325,9 @@ impl Identity {
     /// [`PqError::InvalidStorageKey`], [`PqError::Decrypt`] for a wrong key
     /// or a modified blob, [`PqError::Malformed`].
     #[cfg_attr(feature = "uniffi", uniffi::constructor)]
-    pub fn import_encrypted(storage_key: Vec<u8>, blob: Vec<u8>) -> Result<Arc<Self>> {
-        let key = self::storage_key(storage_key)?;
-        Ok(Arc::new(Self { inner: IdentityKeyPair::import_encrypted(&key, &blob)? }))
+    pub fn import_encrypted(storage_key: SecretBytes, blob: Vec<u8>) -> Result<Arc<Self>> {
+        let keys = Keys::new(storage_key)?;
+        Ok(Arc::new(Self { inner: IdentityKeyPair::import_encrypted(&keys.core, &blob)? }))
     }
 
     /// Encrypt the private identity for storage.
@@ -307,9 +335,9 @@ impl Identity {
     /// # Errors
     ///
     /// [`PqError::InvalidStorageKey`], or [`PqError::Encrypt`].
-    pub fn export_encrypted(&self, storage_key: Vec<u8>) -> Result<Vec<u8>> {
-        let key = self::storage_key(storage_key)?;
-        Ok(self.inner.export_encrypted(&key, &mut rng())?)
+    pub fn export_encrypted(&self, storage_key: SecretBytes) -> Result<Vec<u8>> {
+        let keys = Keys::new(storage_key)?;
+        Ok(self.inner.export_encrypted(&keys.core, &mut rng())?)
     }
 
     /// The public identity key, to publish and to pin for contacts.
@@ -352,7 +380,8 @@ pub struct PreKeyUpload {
 /// The private half of a user's prekeys. Lives on the user's device only;
 /// save it with [`Self::export_encrypted`] after every change (creating it,
 /// adding keys, rotating, and **after every [`accept_session`]**, which
-/// deletes the one-time prekey it used).
+/// deletes the one-time prekey it used), and keep [`Self::generation`] for
+/// the next import.
 #[cfg_attr(feature = "uniffi", derive(uniffi::Object))]
 pub struct PreKeyStore {
     inner: Mutex<PreKeyState>,
@@ -360,9 +389,45 @@ pub struct PreKeyStore {
 
 struct PreKeyState {
     secrets: PreKeySecrets,
+    // Bumped on every change; saved in the envelope.
+    generation: u64,
+    // (signed prekey id, last-resort KEM prekey id) per rotation, oldest
+    // first, at most SIGNED_PREKEY_GENERATIONS_KEPT entries.
+    rotations: Vec<(u32, u32)>,
     // The upload made with the secrets, until anything changes, so a fresh
     // store does not sign every prekey twice.
     fresh_upload: Option<pqratchet::handshake::PreKeyUpload>,
+}
+
+impl PreKeyState {
+    fn changed(&mut self) {
+        self.fresh_upload = None;
+        self.generation = self.generation.saturating_add(1);
+    }
+
+    fn encode_rotations(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(1 + 8 * self.rotations.len());
+        out.push(u8::try_from(self.rotations.len()).unwrap_or(u8::MAX));
+        for (spk, lr) in &self.rotations {
+            out.extend_from_slice(&spk.to_be_bytes());
+            out.extend_from_slice(&lr.to_be_bytes());
+        }
+        out
+    }
+
+    fn decode_rotations(meta: &[u8]) -> Result<Vec<(u32, u32)>> {
+        let (&n, rest) = meta.split_first().ok_or(PqError::Malformed)?;
+        if rest.len() != 8 * usize::from(n) {
+            return Err(PqError::Malformed);
+        }
+        Ok(rest
+            .chunks_exact(8)
+            .map(|c| {
+                let id = |b: &[u8]| u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+                (id(&c[..4]), id(&c[4..]))
+            })
+            .collect())
+    }
 }
 
 impl fmt::Debug for PreKeyStore {
@@ -402,29 +467,50 @@ impl PreKeyStore {
         let n = check_count(one_time_prekeys)?;
         let options = PreKeyOptions { one_time_prekeys: n, kem_one_time_prekeys: n };
         let (upload, secrets) = PreKeySecrets::generate(&identity.inner, options, &mut rng());
-        Ok(Arc::new(Self { inner: Mutex::new(PreKeyState { secrets, fresh_upload: Some(upload) }) }))
+        let rotations = vec![(upload.signed_prekey.id, upload.last_resort_kem_prekey.id)];
+        let state = PreKeyState { secrets, generation: 1, rotations, fresh_upload: Some(upload) };
+        Ok(Arc::new(Self { inner: Mutex::new(state) }))
     }
 
-    /// Restore prekeys saved with [`Self::export_encrypted`].
+    /// Restore prekeys saved with [`Self::export_encrypted`]. Pass the
+    /// [`Self::generation`] of the newest store saved (kept outside the
+    /// backed-up data), or 0 if unknown.
     ///
     /// # Errors
     ///
+    /// [`PqError::StaleState`] for a blob older than `min_generation`;
     /// [`PqError::InvalidStorageKey`], [`PqError::Decrypt`], [`PqError::Malformed`].
     #[cfg_attr(feature = "uniffi", uniffi::constructor)]
-    pub fn import_encrypted(storage_key: Vec<u8>, blob: Vec<u8>) -> Result<Arc<Self>> {
-        let key = self::storage_key(storage_key)?;
-        let secrets = PreKeySecrets::import_encrypted(&key, &blob)?;
-        Ok(Arc::new(Self { inner: Mutex::new(PreKeyState { secrets, fresh_upload: None }) }))
+    pub fn import_encrypted(storage_key: SecretBytes, blob: Vec<u8>, min_generation: u64) -> Result<Arc<Self>> {
+        let keys = Keys::new(storage_key)?;
+        let opened = envelope::open(&keys, Kind::PreKeys, &blob)?;
+        check_generation(opened.generation, min_generation)?;
+        let rotations = PreKeyState::decode_rotations(opened.meta)?;
+        let secrets = PreKeySecrets::import_encrypted(&keys.core, opened.core)?;
+        let state = PreKeyState { secrets, generation: opened.generation, rotations, fresh_upload: None };
+        Ok(Arc::new(Self { inner: Mutex::new(state) }))
     }
 
-    /// Encrypt the private prekeys for storage.
+    /// Encrypt the private prekeys for storage, with the save counter.
     ///
     /// # Errors
     ///
     /// [`PqError::InvalidStorageKey`], [`PqError::Encrypt`], [`PqError::MessageTooLarge`].
-    pub fn export_encrypted(&self, storage_key: Vec<u8>) -> Result<Vec<u8>> {
-        let key = self::storage_key(storage_key)?;
-        Ok(lock(&self.inner)?.secrets.export_encrypted(&key, &mut rng())?)
+    pub fn export_encrypted(&self, storage_key: SecretBytes) -> Result<Vec<u8>> {
+        let keys = Keys::new(storage_key)?;
+        let state = lock(&self.inner)?;
+        let core = state.secrets.export_encrypted(&keys.core, &mut rng())?;
+        envelope::seal(&keys, Kind::PreKeys, state.generation, &state.encode_rotations(), &core)
+    }
+
+    /// The save counter: goes up with every change. Store the value of the
+    /// newest saved blob where backups and restores cannot roll it back.
+    ///
+    /// # Errors
+    ///
+    /// [`PqError::Internal`] only if the store's lock is poisoned.
+    pub fn generation(&self) -> Result<u64> {
+        Ok(lock(&self.inner)?.generation)
     }
 
     /// Everything the server should hold for this user right now, signed by
@@ -454,7 +540,7 @@ impl PreKeyStore {
         let n = check_count(count)?;
         let mut state = lock(&self.inner)?;
         let mut rng = rng();
-        state.fresh_upload = None;
+        state.changed();
         state.secrets.add_one_time_prekeys(n, &mut rng);
         state.secrets.add_kem_one_time_prekeys(&identity.inner, n, &mut rng);
         Ok(())
@@ -462,7 +548,8 @@ impl PreKeyStore {
 
     /// Make a new signed X25519 prekey and a new last-resort ML-KEM prekey
     /// (do this every few weeks), then upload again. The previous ones are
-    /// kept so messages already in flight still work.
+    /// kept for one more rotation so bundles already handed out still work;
+    /// older ones are deleted ([`SIGNED_PREKEY_GENERATIONS_KEPT`]).
     ///
     /// # Errors
     ///
@@ -470,9 +557,15 @@ impl PreKeyStore {
     pub fn rotate_signed_prekeys(&self, identity: &Identity) -> Result<()> {
         let mut state = lock(&self.inner)?;
         let mut rng = rng();
-        state.fresh_upload = None;
-        state.secrets.rotate_signed_prekey(&identity.inner, &mut rng);
-        state.secrets.rotate_last_resort_kem_prekey(&identity.inner, &mut rng);
+        state.changed();
+        let spk = state.secrets.rotate_signed_prekey(&identity.inner, &mut rng).id;
+        let lr = state.secrets.rotate_last_resort_kem_prekey(&identity.inner, &mut rng).id;
+        state.rotations.push((spk, lr));
+        while state.rotations.len() > SIGNED_PREKEY_GENERATIONS_KEPT {
+            let (old_spk, old_lr) = state.rotations.remove(0);
+            state.secrets.remove_signed_prekey(old_spk);
+            state.secrets.remove_last_resort_kem_prekey(old_lr);
+        }
         Ok(())
     }
 
@@ -540,13 +633,24 @@ pub struct InitiatedSession {
 }
 
 /// A session accepted from a prekey message, and that message's plaintext.
-#[derive(Clone, Debug)]
+/// Not `Clone`, and its `Debug` leaves the plaintext out.
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct AcceptedSession {
     /// The session. Save it, and the prekey store, before showing `plaintext`.
     pub session: Arc<Session>,
-    /// The first message's plaintext.
-    pub plaintext: Vec<u8>,
+    /// The first message's plaintext. (The last field on purpose: see
+    /// `ffi_secret`.)
+    pub plaintext: SecretBytes,
+}
+
+impl fmt::Debug for AcceptedSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AcceptedSession").field("session", &self.session).finish_non_exhaustive()
+    }
+}
+
+fn new_session(core: pqratchet::Session, generation: u64) -> Arc<Session> {
+    Arc::new(Session { inner: Mutex::new(SessionState { core, generation }) })
 }
 
 /// Start a session with the owner of `bundle` (wire bytes from the server)
@@ -561,10 +665,9 @@ pub struct AcceptedSession {
 pub fn initiate_session(
     identity: &Identity,
     bundle: Vec<u8>,
-    first_message: Vec<u8>,
+    first_message: SecretBytes,
     options: SessionOptions,
 ) -> Result<InitiatedSession> {
-    let first_message = Zeroizing::new(first_message);
     let bundle = wire::decode_bundle(&bundle)?;
     let (session, message) = pqratchet::Session::initiate_with_options(
         &identity.inner,
@@ -573,7 +676,7 @@ pub fn initiate_session(
         &options.to_core()?,
         &mut rng(),
     )?;
-    Ok(InitiatedSession { session: Arc::new(Session { inner: Mutex::new(session) }), message })
+    Ok(InitiatedSession { session: new_session(session, 1), message })
 }
 
 /// Accept a session from a prekey message (see [`message_kind`]). Deletes
@@ -596,18 +699,25 @@ pub fn accept_session(
     let (session, plaintext) =
         pqratchet::Session::accept_with_options(&identity.inner, &mut state.secrets, &message, &options, &mut rng())?;
     // The one-time prekeys just used are gone; a cached upload would still
-    // list them.
-    state.fresh_upload = None;
-    Ok(AcceptedSession { session: Arc::new(Session { inner: Mutex::new(session) }), plaintext })
+    // list them, and the saved store must move forward.
+    state.changed();
+    Ok(AcceptedSession { session: new_session(session, 1), plaintext: Zeroizing::new(plaintext) })
 }
 
 /// An end-to-end encrypted conversation with one contact.
 ///
 /// Save it with [`Self::export_encrypted`] after **every** `encrypt` and
-/// `decrypt`, overwriting the previous blob; never restore an older one.
+/// `decrypt` (before sending what `encrypt` returned), overwriting the
+/// previous blob, and keep [`Self::generation`] somewhere backups cannot
+/// roll back.
 #[cfg_attr(feature = "uniffi", derive(uniffi::Object))]
 pub struct Session {
-    inner: Mutex<pqratchet::Session>,
+    inner: Mutex<SessionState>,
+}
+
+struct SessionState {
+    core: pqratchet::Session,
+    generation: u64,
 }
 
 impl fmt::Debug for Session {
@@ -620,24 +730,48 @@ impl fmt::Debug for Session {
 impl Session {
     /// Restore a session saved with [`Self::export_encrypted`].
     ///
+    /// `min_generation` is the [`Self::generation`] of the newest blob the
+    /// app saved for this contact, kept outside the backed-up data (for
+    /// example in the Keychain with a `ThisDeviceOnly` accessibility, or in
+    /// Android's no-backup storage). An older blob is refused: continuing
+    /// from it would encrypt new messages under message keys and nonces that
+    /// were already used. Pass 0 only when no such value exists.
+    ///
     /// # Errors
     ///
+    /// [`PqError::StaleState`] for a blob older than `min_generation`;
     /// [`PqError::InvalidStorageKey`], [`PqError::Decrypt`], [`PqError::Malformed`],
     /// [`PqError::UnsupportedVersion`].
     #[cfg_attr(feature = "uniffi", uniffi::constructor)]
-    pub fn import_encrypted(storage_key: Vec<u8>, blob: Vec<u8>) -> Result<Arc<Self>> {
-        let key = self::storage_key(storage_key)?;
-        Ok(Arc::new(Self { inner: Mutex::new(pqratchet::Session::import_encrypted(&key, &blob)?) }))
+    pub fn import_encrypted(storage_key: SecretBytes, blob: Vec<u8>, min_generation: u64) -> Result<Arc<Self>> {
+        let keys = Keys::new(storage_key)?;
+        let opened = envelope::open(&keys, Kind::Session, &blob)?;
+        check_generation(opened.generation, min_generation)?;
+        let core = pqratchet::Session::import_encrypted(&keys.core, opened.core)?;
+        Ok(new_session(core, opened.generation))
     }
 
-    /// Encrypt the session state for storage.
+    /// Encrypt the session state for storage, with its save counter.
     ///
     /// # Errors
     ///
     /// [`PqError::InvalidStorageKey`], [`PqError::Encrypt`], [`PqError::MessageTooLarge`].
-    pub fn export_encrypted(&self, storage_key: Vec<u8>) -> Result<Vec<u8>> {
-        let key = self::storage_key(storage_key)?;
-        Ok(lock(&self.inner)?.export_encrypted(&key, &mut rng())?)
+    pub fn export_encrypted(&self, storage_key: SecretBytes) -> Result<Vec<u8>> {
+        let keys = Keys::new(storage_key)?;
+        let state = lock(&self.inner)?;
+        let core = state.core.export_encrypted(&keys.core, &mut rng())?;
+        envelope::seal(&keys, Kind::Session, state.generation, &[], &core)
+    }
+
+    /// The save counter: goes up with every successful `encrypt` and
+    /// `decrypt`. Store the value of the newest saved blob where backups
+    /// cannot roll it back, and pass it to [`Self::import_encrypted`].
+    ///
+    /// # Errors
+    ///
+    /// [`PqError::Internal`] only if the session's lock is poisoned.
+    pub fn generation(&self) -> Result<u64> {
+        Ok(lock(&self.inner)?.generation)
     }
 
     /// Encrypt a message to the contact. Until the contact has replied this
@@ -647,9 +781,11 @@ impl Session {
     ///
     /// [`PqError::NoSendingChain`] for a responder that has not received
     /// anything yet, [`PqError::MessageTooLarge`], [`PqError::CounterExhausted`].
-    pub fn encrypt(&self, plaintext: Vec<u8>) -> Result<Vec<u8>> {
-        let plaintext = Zeroizing::new(plaintext);
-        Ok(lock(&self.inner)?.encrypt(&plaintext)?)
+    pub fn encrypt(&self, plaintext: SecretBytes) -> Result<Vec<u8>> {
+        let mut state = lock(&self.inner)?;
+        let out = state.core.encrypt(&plaintext)?;
+        state.generation = state.generation.saturating_add(1);
+        Ok(out)
     }
 
     /// Decrypt a message from the contact. On any error the session is
@@ -660,8 +796,11 @@ impl Session {
     /// [`PqError::Decrypt`] for a forged or corrupted message,
     /// [`PqError::DuplicateMessage`] for a replay, [`PqError::Malformed`],
     /// [`PqError::TooManySkippedMessages`], [`PqError::WrongSession`].
-    pub fn decrypt(&self, message: Vec<u8>) -> Result<Vec<u8>> {
-        Ok(lock(&self.inner)?.decrypt(&message, &mut rng())?)
+    pub fn decrypt(&self, message: Vec<u8>) -> Result<SecretBytes> {
+        let mut state = lock(&self.inner)?;
+        let out = Zeroizing::new(state.core.decrypt(&message, &mut rng())?);
+        state.generation = state.generation.saturating_add(1);
+        Ok(out)
     }
 
     /// The 60-digit safety number, equal on both sides.
@@ -670,7 +809,7 @@ impl Session {
     ///
     /// [`PqError::Internal`] only if the session's lock is poisoned.
     pub fn safety_number(&self) -> Result<String> {
-        Ok(lock(&self.inner)?.safety_number().as_str().to_owned())
+        Ok(lock(&self.inner)?.core.safety_number().as_str().to_owned())
     }
 
     /// The contact's public identity key; pin it for next time.
@@ -679,7 +818,7 @@ impl Session {
     ///
     /// [`PqError::Internal`] only if the session's lock is poisoned.
     pub fn remote_identity(&self) -> Result<Vec<u8>> {
-        Ok(lock(&self.inner)?.remote_identity().to_bytes())
+        Ok(lock(&self.inner)?.core.remote_identity().to_bytes())
     }
 
     /// Whether this side can send now (a responder cannot before it has
@@ -689,7 +828,7 @@ impl Session {
     ///
     /// [`PqError::Internal`] only if the session's lock is poisoned.
     pub fn can_send(&self) -> Result<bool> {
-        Ok(lock(&self.inner)?.can_send())
+        Ok(lock(&self.inner)?.core.can_send())
     }
 
     /// Whether the post-quantum ratchet (SPQR) runs in this session.
@@ -698,7 +837,7 @@ impl Session {
     ///
     /// [`PqError::Internal`] only if the session's lock is poisoned.
     pub fn has_post_quantum_ratchet(&self) -> Result<bool> {
-        Ok(lock(&self.inner)?.has_pq_ratchet())
+        Ok(lock(&self.inner)?.core.has_pq_ratchet())
     }
 
     /// Whether the initiator signed the handshake with its hybrid identity.
@@ -707,7 +846,7 @@ impl Session {
     ///
     /// [`PqError::Internal`] only if the session's lock is poisoned.
     pub fn initiator_signed(&self) -> Result<bool> {
-        Ok(lock(&self.inner)?.initiator_signed())
+        Ok(lock(&self.inner)?.core.initiator_signed())
     }
 
     /// The wire protocol version (1 classic identities, 2 hybrid).
@@ -716,7 +855,7 @@ impl Session {
     ///
     /// [`PqError::Internal`] only if the session's lock is poisoned.
     pub fn protocol_version(&self) -> Result<u8> {
-        Ok(lock(&self.inner)?.version())
+        Ok(lock(&self.inner)?.core.version())
     }
 }
 
@@ -729,7 +868,7 @@ impl Session {
     pub fn initiate(
         identity: &Identity,
         bundle: Vec<u8>,
-        first_message: Vec<u8>,
+        first_message: SecretBytes,
         options: SessionOptions,
     ) -> Result<InitiatedSession> {
         initiate_session(identity, bundle, first_message, options)

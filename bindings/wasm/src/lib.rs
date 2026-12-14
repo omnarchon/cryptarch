@@ -12,8 +12,9 @@
 use std::sync::Arc;
 
 use js_sys::{Array, Object, Reflect, Uint8Array};
-use pqratchet_embed::{self as embed, PqError, SessionOptions};
+use pqratchet_embed::{self as embed, PqError, SecretBytes, SessionOptions};
 use wasm_bindgen::prelude::*;
+use zeroize::Zeroizing;
 
 #[wasm_bindgen(typescript_custom_section)]
 const TS_TYPES: &'static str = r#"
@@ -55,14 +56,33 @@ fn set(obj: &Object, key: &str, value: &JsValue) -> JsResult<()> {
     Reflect::set(obj, &key.into(), value).map(drop)
 }
 
+const OPTION_KEYS: [&str; 4] = ["postQuantumRatchet", "signInitiator", "requireInitiatorSignature", "pinnedPeer"];
+
+/// A boolean option: absent (`undefined`) means `false`; anything other
+/// than `true` or `false` is refused, so a string `"true"` from a config
+/// file never silently turns a security check off (review M1).
 fn bool_prop(obj: &JsValue, key: &str) -> JsResult<bool> {
     let v = Reflect::get(obj, &key.into())?;
-    Ok(v.as_bool().unwrap_or(false))
+    if v.is_undefined() {
+        return Ok(false);
+    }
+    v.as_bool().ok_or_else(|| js_err(PqError::InvalidArgument))
 }
 
+/// Read `SessionOptions` strictly: unknown keys (typos) and values of the
+/// wrong type throw `InvalidArgument`.
 fn options(value: &JsValue) -> JsResult<SessionOptions> {
     if value.is_undefined() || value.is_null() {
         return Ok(SessionOptions::default());
+    }
+    if !value.is_object() {
+        return Err(js_err(PqError::InvalidArgument));
+    }
+    for key in Object::keys(value.unchecked_ref::<Object>()).iter() {
+        let known = key.as_string().is_some_and(|k| OPTION_KEYS.contains(&k.as_str()));
+        if !known {
+            return Err(js_err(PqError::InvalidArgument));
+        }
     }
     let pinned = Reflect::get(value, &"pinnedPeer".into())?;
     let pinned_peer = if pinned.is_undefined() || pinned.is_null() {
@@ -78,6 +98,30 @@ fn options(value: &JsValue) -> JsResult<SessionOptions> {
     })
 }
 
+/// Copy a secret straight into a JS `Uint8Array`; the Wasm-side copy is
+/// wiped when `secret` drops, so no plaintext is left in linear memory
+/// (review L1). wasm-bindgen's own `Vec<u8>` return would free it unwiped.
+fn secret_out(secret: &SecretBytes) -> Uint8Array {
+    Uint8Array::from(secret.as_slice())
+}
+
+/// A save counter from JS: a non-negative integer number.
+fn generation_in(value: f64) -> JsResult<u64> {
+    const MAX_SAFE: f64 = 9_007_199_254_740_991.0;
+    if !(0.0..=MAX_SAFE).contains(&value) || value.fract() != 0.0 {
+        return Err(js_err(PqError::InvalidArgument));
+    }
+    // In range and integral, checked above.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    Ok(value as u64)
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn generation_out(value: u64) -> f64 {
+    // A counter bumped once per message stays far below 2^53.
+    value as f64
+}
+
 /// The facade's API version (bumped on breaking changes).
 #[wasm_bindgen(js_name = apiVersion)]
 pub fn api_version() -> u32 {
@@ -87,8 +131,8 @@ pub fn api_version() -> u32 {
 /// A fresh random 32-byte storage key. In a browser, keep it wrapped by a
 /// non-extractable WebCrypto key (see `js/indexeddb-store.js`).
 #[wasm_bindgen(js_name = generateStorageKey)]
-pub fn generate_storage_key() -> Vec<u8> {
-    embed::generate_storage_key()
+pub fn generate_storage_key() -> Uint8Array {
+    secret_out(&embed::generate_storage_key())
 }
 
 /// The kind of wire bytes, from their prefix only.
@@ -140,13 +184,13 @@ impl Identity {
     /// Restore an identity saved with `exportEncrypted`.
     #[wasm_bindgen(js_name = importEncrypted)]
     pub fn import_encrypted(storage_key: Vec<u8>, blob: Vec<u8>) -> JsResult<Identity> {
-        embed::Identity::import_encrypted(storage_key, blob).map(Identity).map_err(js_err)
+        embed::Identity::import_encrypted(Zeroizing::new(storage_key), blob).map(Identity).map_err(js_err)
     }
 
     /// Encrypt the private identity for storage.
     #[wasm_bindgen(js_name = exportEncrypted)]
     pub fn export_encrypted(&self, storage_key: Vec<u8>) -> JsResult<Vec<u8>> {
-        self.0.export_encrypted(storage_key).map_err(js_err)
+        self.0.export_encrypted(Zeroizing::new(storage_key)).map_err(js_err)
     }
 
     /// The public identity key.
@@ -182,14 +226,22 @@ impl PreKeyStore {
 
     /// Restore prekeys saved with `exportEncrypted`.
     #[wasm_bindgen(js_name = importEncrypted)]
-    pub fn import_encrypted(storage_key: Vec<u8>, blob: Vec<u8>) -> JsResult<PreKeyStore> {
-        embed::PreKeyStore::import_encrypted(storage_key, blob).map(PreKeyStore).map_err(js_err)
+    pub fn import_encrypted(storage_key: Vec<u8>, blob: Vec<u8>, min_generation: f64) -> JsResult<PreKeyStore> {
+        embed::PreKeyStore::import_encrypted(Zeroizing::new(storage_key), blob, generation_in(min_generation)?)
+            .map(PreKeyStore)
+            .map_err(js_err)
+    }
+
+    /// The save counter; keep the newest saved value and pass it to
+    /// `importEncrypted`.
+    pub fn generation(&self) -> JsResult<f64> {
+        self.0.generation().map(generation_out).map_err(js_err)
     }
 
     /// Encrypt the private prekeys for storage.
     #[wasm_bindgen(js_name = exportEncrypted)]
     pub fn export_encrypted(&self, storage_key: Vec<u8>) -> JsResult<Vec<u8>> {
-        self.0.export_encrypted(storage_key).map_err(js_err)
+        self.0.export_encrypted(Zeroizing::new(storage_key)).map_err(js_err)
     }
 
     /// Everything the server should hold for this user now.
@@ -239,8 +291,8 @@ impl Session {
         first_message: Vec<u8>,
         #[wasm_bindgen(unchecked_param_type = "SessionOptions | undefined")] options: JsValue,
     ) -> JsResult<JsValue> {
-        let r =
-            embed::initiate_session(&identity.0, bundle, first_message, self::options(&options)?).map_err(js_err)?;
+        let r = embed::initiate_session(&identity.0, bundle, Zeroizing::new(first_message), self::options(&options)?)
+            .map_err(js_err)?;
         let obj = Object::new();
         set(&obj, "session", &Session(r.session).into())?;
         set(&obj, "message", &bytes(&r.message))?;
@@ -258,30 +310,40 @@ impl Session {
         let r = embed::accept_session(&identity.0, &prekeys.0, message, self::options(&options)?).map_err(js_err)?;
         let obj = Object::new();
         set(&obj, "session", &Session(r.session).into())?;
-        set(&obj, "plaintext", &bytes(&r.plaintext))?;
+        set(&obj, "plaintext", &secret_out(&r.plaintext))?;
         Ok(obj.into())
     }
 
     /// Restore a session saved with `exportEncrypted`.
     #[wasm_bindgen(js_name = importEncrypted)]
-    pub fn import_encrypted(storage_key: Vec<u8>, blob: Vec<u8>) -> JsResult<Session> {
-        embed::Session::import_encrypted(storage_key, blob).map(Session).map_err(js_err)
+    pub fn import_encrypted(storage_key: Vec<u8>, blob: Vec<u8>, min_generation: f64) -> JsResult<Session> {
+        embed::Session::import_encrypted(Zeroizing::new(storage_key), blob, generation_in(min_generation)?)
+            .map(Session)
+            .map_err(js_err)
+    }
+
+    /// The save counter (goes up with every encrypt and decrypt). Keep the
+    /// newest saved value and pass it to `importEncrypted`: an older blob
+    /// is refused with `StaleState`, because continuing from it would
+    /// reuse message keys.
+    pub fn generation(&self) -> JsResult<f64> {
+        self.0.generation().map(generation_out).map_err(js_err)
     }
 
     /// Encrypt the session for storage (overwrite the previous blob).
     #[wasm_bindgen(js_name = exportEncrypted)]
     pub fn export_encrypted(&self, storage_key: Vec<u8>) -> JsResult<Vec<u8>> {
-        self.0.export_encrypted(storage_key).map_err(js_err)
+        self.0.export_encrypted(Zeroizing::new(storage_key)).map_err(js_err)
     }
 
     /// Encrypt a message.
     pub fn encrypt(&self, plaintext: Vec<u8>) -> JsResult<Vec<u8>> {
-        self.0.encrypt(plaintext).map_err(js_err)
+        self.0.encrypt(Zeroizing::new(plaintext)).map_err(js_err)
     }
 
     /// Decrypt a message; on error the session is unchanged.
-    pub fn decrypt(&self, message: Vec<u8>) -> JsResult<Vec<u8>> {
-        self.0.decrypt(message).map_err(js_err)
+    pub fn decrypt(&self, message: Vec<u8>) -> JsResult<Uint8Array> {
+        self.0.decrypt(message).map(|p| secret_out(&p)).map_err(js_err)
     }
 
     /// The 60-digit safety number.

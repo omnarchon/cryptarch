@@ -16,11 +16,16 @@ int main(void) {
     CHECK(pq_api_version() == 1);
 
     uint8_t key[PQ_STORAGE_KEY_LEN];
-    OK(pq_generate_storage_key(key));
+    OK(pq_generate_storage_key(key, sizeof key));
+    uint8_t short_key[PQ_STORAGE_KEY_LEN - 1];
+    CHECK(pq_generate_storage_key(short_key, sizeof short_key) == PQ_ERROR_INVALID_LENGTH);
 
     PqIdentity *alice = NULL, *bob = NULL;
     OK(pq_identity_generate(&alice));
     OK(pq_identity_generate(&bob));
+    bool hybrid = false;
+    OK(pq_identity_is_hybrid(alice, &hybrid));
+    CHECK(hybrid);
 
     /* Bob makes prekeys and an upload for the server. */
     PqPreKeyStore *prekeys = NULL;
@@ -58,8 +63,18 @@ int main(void) {
     CHECK(left == 2);
 
     char sa[PQ_SAFETY_NUMBER_LEN + 1], sb[PQ_SAFETY_NUMBER_LEN + 1];
-    OK(pq_session_safety_number(a, sa));
-    OK(pq_session_safety_number(b, sb));
+    OK(pq_session_safety_number(a, sa, sizeof sa));
+    OK(pq_session_safety_number(b, sb, sizeof sb));
+    char too_small[PQ_SAFETY_NUMBER_LEN];
+    CHECK(pq_session_safety_number(a, too_small, sizeof too_small) == PQ_ERROR_INVALID_LENGTH);
+    bool flag = true;
+    uint8_t version = 0;
+    OK(pq_session_initiator_signed(b, &flag));
+    CHECK(!flag);
+    OK(pq_session_can_send(b, &flag));
+    CHECK(flag);
+    OK(pq_session_protocol_version(a, &version));
+    CHECK(version == 2);
     CHECK(strlen(sa) == PQ_SAFETY_NUMBER_LEN && strcmp(sa, sb) == 0);
     printf("safety number: %s\n", sa);
 
@@ -68,6 +83,10 @@ int main(void) {
     OK(pq_session_encrypt(b, (const uint8_t *)reply, strlen(reply), &msg));
     OK(pq_session_decrypt(a, msg.ptr, msg.len, &pt));
     CHECK(bytes_eq(&pt, reply));
+    /* A filled PqBytes is refused as an output rather than leaked. */
+    PqBytes filled = pt;
+    CHECK(pq_session_encrypt(a, (const uint8_t *)"y", 1, &pt) == PQ_ERROR_INVALID_ARGUMENT);
+    CHECK(pt.ptr == filled.ptr && pt.len == filled.len);
     pq_bytes_free(&pt);
     CHECK(pq_session_decrypt(a, msg.ptr, msg.len, &pt) == PQ_ERROR_DUPLICATE_MESSAGE);
     pq_bytes_free(&msg);
@@ -77,12 +96,32 @@ int main(void) {
     pq_bytes_free(&msg);
 
     /* Save and restore a session and an identity. */
-    PqBytes blob = {0};
+    PqBytes blob = {0}, old_blob = {0};
+    uint64_t generation = 0;
+    OK(pq_session_export(a, key, sizeof key, &old_blob));
+    OK(pq_session_encrypt(a, (const uint8_t *)"z", 1, &msg));
+    OK(pq_session_decrypt(b, msg.ptr, msg.len, &pt));
+    pq_bytes_free(&msg);
+    pq_bytes_free(&pt);
     OK(pq_session_export(a, key, sizeof key, &blob));
+    OK(pq_session_generation(a, &generation));
     PqSession *a2 = NULL;
-    OK(pq_session_import(key, sizeof key, blob.ptr, blob.len, &a2));
-    CHECK(pq_session_import(key, 31, blob.ptr, blob.len, &dup) == PQ_ERROR_INVALID_STORAGE_KEY);
+    OK(pq_session_import(key, sizeof key, blob.ptr, blob.len, generation, &a2));
+    /* An older blob would reuse message keys: refused. */
+    CHECK(pq_session_import(key, sizeof key, old_blob.ptr, old_blob.len, generation, &dup) == PQ_ERROR_STALE_STATE);
+    CHECK(dup == NULL);
+    CHECK(pq_session_import(key, 31, blob.ptr, blob.len, 0, &dup) == PQ_ERROR_INVALID_STORAGE_KEY);
     pq_bytes_free(&blob);
+    pq_bytes_free(&old_blob);
+
+    OK(pq_prekeys_export(prekeys, key, sizeof key, &blob));
+    OK(pq_prekeys_generation(prekeys, &generation));
+    PqPreKeyStore *prekeys2 = NULL;
+    OK(pq_prekeys_import(key, sizeof key, blob.ptr, blob.len, generation, &prekeys2));
+    pq_bytes_free(&blob);
+    OK(pq_prekeys_remaining(prekeys2, &left));
+    CHECK(left == 2);
+    pq_prekeys_free(prekeys2);
     OK(pq_session_encrypt(a2, (const uint8_t *)"restored", 8, &msg));
     OK(pq_session_decrypt(b, msg.ptr, msg.len, &pt));
     CHECK(bytes_eq(&pt, "restored"));

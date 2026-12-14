@@ -22,6 +22,8 @@ const { session: b, plaintext } = Session.accept(bob, prekeys, message);
 const db = await PqIndexedDbStore.open();
 const key = await db.storageKey(generateStorageKey); // kept wrapped by a non-extractable WebCrypto key
 await db.save("session:alice", b, key);              // after every encrypt / decrypt
+const newest = b.generation();                       // keep where a restore cannot roll it back
+const again = await db.load("session:alice", Session, key, newest); // older blobs throw StaleState
 ```
 
 Errors are thrown as `Error` with `name === "PqError"`, a numeric `code`

@@ -30,10 +30,10 @@ directly.
 | Facade | Purpose |
 |---|---|
 | `Identity.generate()`, `.publicKey()`, `.exportEncrypted(key)`, `Identity.importEncrypted(key, blob)` | Long-term hybrid Ed25519 + ML-DSA-65 identity |
-| `PreKeyStore(identity, n)`, `.upload(identity)`, `.addOneTimePrekeys`, `.rotateSignedPrekeys`, `.oneTimePrekeysRemaining()`, export / import | Private prekeys on the device; `upload` gives the server `bundles` (each handed out once) and a `lastResortBundle` |
+| `PreKeyStore(identity, n)`, `.upload(identity)`, `.addOneTimePrekeys`, `.rotateSignedPrekeys`, `.oneTimePrekeysRemaining()`, `.generation()`, export / import | Private prekeys on the device; `upload` gives the server `bundles` (each handed out once) and a `lastResortBundle`. Rotation keeps the previous signed and last-resort prekeys for one rotation and deletes older ones |
 | `initiateSession(identity, bundle, firstMessage, options)` | Alice: returns `{session, message}` |
 | `acceptSession(identity, prekeys, message, options)` | Bob: returns `{session, plaintext}`; save `prekeys` afterwards |
-| `session.encrypt`, `.decrypt`, `.safetyNumber()`, `.remoteIdentity()`, export / import | The conversation |
+| `session.encrypt`, `.decrypt`, `.safetyNumber()`, `.remoteIdentity()`, `.generation()`, `exportEncrypted(key)`, `Session.importEncrypted(key, blob, minGeneration)` | The conversation |
 | `messageKind(bytes)` | Prekey message (accept) or message (decrypt)? |
 | `generateStorageKey()`, `safetyNumber(a, b)`, `apiVersion()` | Helpers |
 | `SessionOptions { postQuantumRatchet, signInitiator, requireInitiatorSignature, pinnedPeer }` | All off / empty by default |
@@ -43,14 +43,41 @@ Rules every app must follow (same as the core crate):
 * Everything that is saved is an encrypted blob under a 32-byte storage
   key. Keep that key in the platform key store (Keychain, Android
   Keystore, a non-extractable WebCrypto key), not next to the blobs.
-* Save a session after **every** `encrypt` and `decrypt`, overwriting the
-  old blob, and save the prekey store after every `acceptSession`. Never
-  restore an older blob.
+* Save a session after **every** `encrypt` and `decrypt` (before sending
+  what `encrypt` returned), overwriting the old blob, and save the prekey
+  store after every `acceptSession`.
+* **Never let an older blob come back.** Continuing a session from an older
+  blob encrypts new messages under message keys and nonces that were
+  already used, and two ciphertexts under one key and nonce give away the
+  XOR of their plaintexts. Phone backups, profile restores and a crash
+  between `encrypt` and its save all do this. So:
+  * exclude the blobs and the storage key from backups (iOS
+    `isExcludedFromBackup` and a Keychain item with a `…ThisDeviceOnly`
+    accessibility; Android `android:allowBackup="false"` or backup rules
+    and the no-backup files directory);
+  * keep each object's `generation()` after every save, somewhere a
+    restore cannot roll back (the Keychain or Android Keystore entry above,
+    or your server), and pass it as `minGeneration` to `importEncrypted`.
+    An older blob then fails with `StaleState` (code 21): start a new
+    session with that contact instead. Pass 0 only if you have no value.
+  The counter is authenticated with the storage key, so it cannot be
+  edited. A core change that makes a restored session take a fresh ratchet
+  step before sending would remove the risk at its root; that is tracked
+  separately.
 * Pin `remoteIdentity()` for each contact and pass it as `pinnedPeer`
   next time; compare safety numbers in person.
-* Plaintexts returned to Swift, Kotlin or JavaScript live in that
-  runtime's memory and cannot be wiped by the library. In C, free them
-  promptly with `pq_bytes_free`, which wipes first.
+* Storage keys and plaintexts are wiped on the Rust side, including the
+  buffers UniFFI and wasm-bindgen pass through (a custom zeroizing
+  converter for Swift and Kotlin; plaintexts copied straight into a JS
+  `Uint8Array` and wiped from Wasm memory). What the library cannot wipe:
+  the copies in Swift's, Kotlin's or JavaScript's own heap, and the one
+  buffer per returned plaintext that Swift or Kotlin frees after copying
+  it out. In C, free plaintexts promptly with `pq_bytes_free`, which wipes
+  first; an output `PqBytes` must be empty, or the call refuses to
+  overwrite it.
+* JavaScript `SessionOptions` are checked strictly: an unknown key or a
+  value of the wrong type (`"true"` instead of `true`) throws
+  `InvalidArgument` instead of quietly turning a check off.
 
 Errors have the same numeric codes everywhere (`PqError` in Rust, Swift
 and Kotlin; `PQ_ERROR_*` in C; `err.code` / `err.kind` in JavaScript).
@@ -94,6 +121,12 @@ Android builds are not in CI yet.
 
 ### Browsers
 
+The IndexedDB adapter (`wasm/js/indexeddb-store.js`) keeps the storage key
+wrapped by a non-extractable WebCrypto key, which stops other scripts on
+the origin from reading its bytes through the page's APIs. It does not
+protect a copied browser profile, and it is no defence against XSS. Its
+first-use key creation is safe across tabs.
+
 `wasm/build.sh` writes the npm package to `wasm/pkg` (an ES module with
 TypeScript types; call the default `init()` export once before anything
 else) and a Node.js build to `wasm/pkg-node`. `wasm/demo/index.html` is a
@@ -107,7 +140,7 @@ open `/demo/`.
 |---|---|---|
 | Stack for a full hybrid handshake + PQ-ratchet chat | 192 KiB | 128 to 160 KiB |
 | Peak heap for the same, both parties | 384 KiB | about 270 KB |
-| `pqratchet_bg.wasm` | 480,000 bytes | 402 KB (162 KB gzipped) |
+| `pqratchet_bg.wasm` | 480,000 bytes | 408 KB |
 
 A hybrid prekey bundle is 10,378 bytes on the wire (ML-KEM-1024 and
 ML-DSA-65 keys and signatures); a short message is about 120 bytes.
@@ -118,8 +151,6 @@ ML-DSA-65 keys and signatures); a short message is about 120 bytes.
   groups, and Phase 6's padding, sealed sender and cover traffic. Until
   then their new error variants surface as `Internal` and new wire kinds
   as `MessageKind.Other`, so the bindings keep building.
-* Removing superseded signed prekeys after `rotateSignedPrekeys` (the core
-  has `remove_signed_prekey(id)` but no way to list current ids yet).
 * Identity upgrades (classic to hybrid) through the bindings.
 * Publishing: npm, Maven Central, a Swift package and a C release tarball.
 * Android CI, and stack measurement on a real bare-metal target.

@@ -43,9 +43,14 @@ fun main() {
     try { b.decrypt(forged); check(false, "forgery refused") } catch (e: PqException.Decrypt) {}
 
     // Save, "restart", restore.
-    val restored = Session.importEncrypted(storageKey, a.exportEncrypted(storageKey))
+    // Keep generation() somewhere backups can't roll back: an older blob is refused.
+    val oldBlob = a.exportEncrypted(storageKey)
+    b.decrypt(a.encrypt("one more".toByteArray()))
+    val newest = a.generation()
+    val restored = Session.importEncrypted(storageKey, a.exportEncrypted(storageKey), newest)
     check(String(b.decrypt(restored.encrypt("after restart".toByteArray()))) == "after restart", "restore")
-    check(PreKeyStore.importEncrypted(storageKey, savedPrekeys).oneTimePrekeysRemaining() == 4u, "prekeys restored")
+    try { Session.importEncrypted(storageKey, oldBlob, newest); check(false, "stale refused") } catch (e: PqException.StaleState) {}
+    check(PreKeyStore.importEncrypted(storageKey, savedPrekeys, 0uL).oneTimePrekeysRemaining() == 4u, "prekeys restored")
 
     // Post-quantum ratchet, a signed handshake and a pinned identity.
     val opts = SessionOptions(postQuantumRatchet = true, signInitiator = true, pinnedPeer = bob.publicKey())

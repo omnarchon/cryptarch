@@ -46,11 +46,19 @@ func run() throws {
     expect(.Decrypt, "forgery") { _ = try b.decrypt(message: forged) }
 
     // Save, "restart", restore.
+    // Keep generation() somewhere backups can't roll back: an older blob is refused.
+    let oldBlob = try a.exportEncrypted(storageKey: storageKey)
+    _ = try b.decrypt(message: try a.encrypt(plaintext: Data("one more".utf8)))
+    let newest = try a.generation()
     let restored = try Session.importEncrypted(storageKey: storageKey,
-                                               blob: try a.exportEncrypted(storageKey: storageKey))
+                                               blob: try a.exportEncrypted(storageKey: storageKey),
+                                               minGeneration: newest)
     let m = try restored.encrypt(plaintext: Data("after restart".utf8))
     check(String(decoding: try b.decrypt(message: m), as: UTF8.self) == "after restart", "restore")
-    check(try PreKeyStore.importEncrypted(storageKey: storageKey, blob: savedPrekeys)
+    expect(.StaleState, "stale blob") {
+        _ = try Session.importEncrypted(storageKey: storageKey, blob: oldBlob, minGeneration: newest)
+    }
+    check(try PreKeyStore.importEncrypted(storageKey: storageKey, blob: savedPrekeys, minGeneration: 0)
             .oneTimePrekeysRemaining() == 4, "prekeys restored")
 
     // Post-quantum ratchet, a signed handshake and a pinned identity.

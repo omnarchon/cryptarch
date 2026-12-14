@@ -1,6 +1,6 @@
 /** Anything pqratchet can save: Identity, PreKeyStore or Session. */
 export interface Exportable { exportEncrypted(storageKey: Uint8Array): Uint8Array; }
-export interface Importable<T> { importEncrypted(storageKey: Uint8Array, blob: Uint8Array): T; }
+export interface Importable<T> { importEncrypted(storageKey: Uint8Array, blob: Uint8Array, minGeneration: number): T; }
 
 /** IndexedDB storage for pqratchet blobs; see indexeddb-store.js. */
 export declare class PqIndexedDbStore {
@@ -13,5 +13,5 @@ export declare class PqIndexedDbStore {
   names(): Promise<string[]>;
   storageKey(generateStorageKey: () => Uint8Array): Promise<Uint8Array>;
   save(name: string, object: Exportable, storageKey: Uint8Array): Promise<void>;
-  load<T>(name: string, cls: Importable<T>, storageKey: Uint8Array): Promise<T | undefined>;
+  load<T>(name: string, cls: Importable<T>, storageKey: Uint8Array, minGeneration?: number): Promise<T | undefined>;
 }

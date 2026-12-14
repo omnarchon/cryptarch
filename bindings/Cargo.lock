@@ -751,6 +751,7 @@ dependencies = [
  "getrandom",
  "pqratchet",
  "rand_core",
+ "subtle",
  "uniffi",
  "zeroize",
 ]
@@ -770,6 +771,7 @@ dependencies = [
  "js-sys",
  "pqratchet-embed",
  "wasm-bindgen",
+ "zeroize",
 ]
 
 [[package]]

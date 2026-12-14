@@ -8,6 +8,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use pqratchet_embed::*;
+use zeroize::Zeroizing;
 
 /// Stack for the whole flow, in a thread of exactly this size. Measured
 /// need on x86-64 in December 2026: between 128 and 160 KiB.
@@ -45,15 +46,15 @@ fn flow() -> Result<()> {
     let store = PreKeyStore::new(&bob, 1)?;
     let upload = store.upload(&bob)?;
     let opts = SessionOptions { post_quantum_ratchet: true, sign_initiator: true, ..Default::default() };
-    let s = initiate_session(&alice, upload.bundles[0].clone(), b"hello".to_vec(), opts)?;
+    let s = initiate_session(&alice, upload.bundles[0].clone(), Zeroizing::new(b"hello".to_vec()), opts)?;
     let r = accept_session(&bob, &store, s.message, SessionOptions::default())?;
     for i in 0..40u8 {
         let (from, to) = if i % 2 == 0 { (&r.session, &s.session) } else { (&s.session, &r.session) };
-        assert_eq!(to.decrypt(from.encrypt(vec![i; 200])?)?, vec![i; 200]);
+        assert_eq!(to.decrypt(from.encrypt(Zeroizing::new(vec![i; 200]))?)?.as_slice(), &[i; 200]);
     }
     let key = generate_storage_key();
     let blob = s.session.export_encrypted(key.clone())?;
-    Session::import_encrypted(key, blob)?;
+    Session::import_encrypted(key, blob, 0)?;
     Ok(())
 }
 

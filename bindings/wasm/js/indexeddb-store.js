@@ -5,9 +5,17 @@
 // under a 32-byte storage key. This adapter keeps those blobs in IndexedDB
 // and keeps the storage key itself encrypted under a NON-EXTRACTABLE
 // WebCrypto AES-GCM key, which is also stored in IndexedDB (CryptoKey
-// objects can be stored there without ever exposing their bytes). Script
-// running in the page can still *use* the key while it runs, so this
-// protects against copying the database, not against XSS.
+// objects can be stored there without exposing their bytes to script).
+// That protects against reading the database through the page's
+// JavaScript APIs (another script on the origin cannot export the key's
+// bytes). It does NOT protect against copying the browser profile, whose
+// files likely hold the wrapping key too, and script running in the page
+// can still *use* the key, so it is no defence against XSS.
+//
+// Save counters: `Session` and `PreKeyStore` blobs carry a generation that
+// `load` checks against `minGeneration`. Anything stored here is restored
+// together with the blobs when a whole profile is restored, so keep the
+// newest generation somewhere that is not (for example, your server).
 
 const BLOBS = "blobs";
 const KEYS = "keys";
@@ -66,31 +74,55 @@ export class PqIndexedDbStore {
     return (await request(this._store(BLOBS, "readonly").getAllKeys())).map(String);
   }
 
+  async _readStorageKey() {
+    const tx = this.db.transaction(KEYS, "readonly");
+    const [wrapping, sealed] = await Promise.all([
+      request(tx.objectStore(KEYS).get(WRAPPING_KEY)),
+      request(tx.objectStore(KEYS).get(STORAGE_KEY)),
+    ]);
+    if (!wrapping || !sealed) return undefined;
+    const raw = await globalThis.crypto.subtle.decrypt({ name: "AES-GCM", iv: sealed.iv }, wrapping, sealed.ct);
+    return new Uint8Array(raw);
+  }
+
   /**
    * The 32-byte pqratchet storage key, created on first use with
    * `generateStorageKey` (pass the function from the pqratchet module).
    * Kept encrypted at rest under a non-extractable AES-GCM key.
+   *
+   * Safe to call concurrently, from several tabs too: the check and the
+   * write happen in one readwrite transaction (IndexedDB runs those one
+   * at a time), so exactly one key is ever stored and every caller gets it.
    */
   async storageKey(generateStorageKey) {
+    const existing = await this._readStorageKey();
+    if (existing) return existing;
+
+    // Prepare a candidate outside any transaction: WebCrypto is
+    // asynchronous, and awaiting it would end an IndexedDB transaction.
     const subtle = globalThis.crypto.subtle;
-    let wrapping = await request(this._store(KEYS, "readonly").get(WRAPPING_KEY));
-    const sealed = await request(this._store(KEYS, "readonly").get(STORAGE_KEY));
-    if (wrapping && sealed) {
-      const raw = await subtle.decrypt({ name: "AES-GCM", iv: sealed.iv }, wrapping, sealed.ct);
-      return new Uint8Array(raw);
-    }
-    wrapping = await subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
-    const key = generateStorageKey();
+    const wrapping = await subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+    const candidate = generateStorageKey();
     const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
-    const ct = await subtle.encrypt({ name: "AES-GCM", iv }, wrapping, key);
-    const tx = this.db.transaction(KEYS, "readwrite");
-    tx.objectStore(KEYS).put(wrapping, WRAPPING_KEY);
-    tx.objectStore(KEYS).put({ iv, ct }, STORAGE_KEY);
+    const ct = await subtle.encrypt({ name: "AES-GCM", iv }, wrapping, candidate);
+    candidate.fill(0);
+
+    // Store it only if no other caller has stored one meanwhile.
     await new Promise((resolve, reject) => {
-      tx.oncomplete = resolve;
+      const tx = this.db.transaction(KEYS, "readwrite");
+      const store = tx.objectStore(KEYS);
+      store.get(WRAPPING_KEY).onsuccess = (e) => {
+        if (e.target.result === undefined) {
+          store.add(wrapping, WRAPPING_KEY);
+          store.add({ iv, ct }, STORAGE_KEY);
+        }
+      };
+      tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
     });
-    return key;
+    // Whichever caller won, this is now the one key.
+    return this._readStorageKey();
   }
 
   /** Save an Identity, PreKeyStore or Session under `name`. */
@@ -101,9 +133,12 @@ export class PqIndexedDbStore {
   /**
    * Load an object saved with `save`: pass its class (Identity,
    * PreKeyStore or Session). Returns `undefined` if nothing is saved.
+   * For sessions and prekey stores, `minGeneration` is the newest save
+   * counter you recorded (see the note at the top); an older blob throws
+   * a PqError with kind "StaleState".
    */
-  async load(name, cls, storageKey) {
+  async load(name, cls, storageKey, minGeneration = 0) {
     const blob = await this.get(name);
-    return blob === undefined ? undefined : cls.importEncrypted(storageKey, blob);
+    return blob === undefined ? undefined : cls.importEncrypted(storageKey, blob, minGeneration);
   }
 }

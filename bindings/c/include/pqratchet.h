@@ -7,7 +7,14 @@
  *  - Objects are opaque handles. Free each with its *_free function exactly
  *    once. Handles are thread-safe (each one has an internal lock).
  *  - Output bytes come back in a PqBytes owned by the caller: release it with
- *    pq_bytes_free, which wipes it first (do so for plaintexts promptly).
+ *    pq_bytes_free, which wipes it first (do so for plaintexts promptly). An
+ *    output PqBytes must be empty ({0} or freed), or the call fails with
+ *    PQ_ERROR_INVALID_ARGUMENT instead of leaking what it held.
+ *  - Every fixed-size output buffer comes with its length.
+ *  - Saved sessions and prekey stores carry a save counter (*_generation).
+ *    Keep the newest value where backups cannot roll it back and pass it to
+ *    *_import: restoring an older blob would reuse message keys, so it fails
+ *    with PQ_ERROR_STALE_STATE.
  *  - Input pointers may be NULL only when their length is 0.
  *  - On error nothing is written to the output parameters.
  */
@@ -129,9 +136,16 @@ enum PqError
    */
   PQ_ERROR_INVALID_STORAGE_KEY = 19,
   /**
-   * An argument was out of range (for example, too many prekeys at once).
+   * An argument was out of range (for example, too many prekeys at once),
+   * of the wrong type, or an output buffer was too small or not empty.
    */
   PQ_ERROR_INVALID_ARGUMENT = 20,
+  /**
+   * The saved state is older than the newest one saved (its save counter
+   * is below the minimum given). Restoring it would reuse message keys;
+   * start a new session with this contact instead.
+   */
+  PQ_ERROR_STALE_STATE = 21,
   /**
    * A bug or an unexpected state inside the library. Please report it.
    */
@@ -200,7 +214,8 @@ typedef struct PqUpload PqUpload;
  * The private half of a user's prekeys. Lives on the user's device only;
  * save it with [`Self::export_encrypted`] after every change (creating it,
  * adding keys, rotating, and **after every [`accept_session`]**, which
- * deletes the one-time prekey it used).
+ * deletes the one-time prekey it used), and keep [`Self::generation`] for
+ * the next import.
  */
 typedef struct PqPreKeyStore PqPreKeyStore;
 
@@ -208,7 +223,9 @@ typedef struct PqPreKeyStore PqPreKeyStore;
  * An end-to-end encrypted conversation with one contact.
  *
  * Save it with [`Self::export_encrypted`] after **every** `encrypt` and
- * `decrypt`, overwriting the previous blob; never restore an older one.
+ * `decrypt` (before sending what `encrypt` returned), overwriting the
+ * previous blob, and keep [`Self::generation`] somewhere backups cannot
+ * roll back.
  */
 typedef struct PqSession PqSession;
 
@@ -274,9 +291,10 @@ const char *pq_error_message(uint32_t code);
 void pq_bytes_free(struct PqBytes *bytes);
 
 /**
- * Write a fresh random storage key to `out` (`PQ_STORAGE_KEY_LEN` bytes).
+ * Write a fresh random storage key to `out_key`, a buffer of
+ * `out_key_len` bytes that must be at least `PQ_STORAGE_KEY_LEN`.
  */
-uint32_t pq_generate_storage_key(uint8_t *out_key);
+uint32_t pq_generate_storage_key(uint8_t *out_key, size_t out_key_len);
 
 /**
  * Classify wire bytes (`PqMessageKind`) from their two-byte prefix.
@@ -311,6 +329,11 @@ uint32_t pq_identity_export(const struct PqIdentity *identity,
 uint32_t pq_identity_public_key(const struct PqIdentity *identity, struct PqBytes *out_key);
 
 /**
+ * Whether the identity has its post-quantum (ML-DSA-65) half.
+ */
+uint32_t pq_identity_is_hybrid(const struct PqIdentity *identity, bool *out_flag);
+
+/**
  * Free an identity handle (NULL is ignored).
  */
 void pq_identity_free(struct PqIdentity *identity);
@@ -324,13 +347,22 @@ uint32_t pq_prekeys_new(const struct PqIdentity *identity,
                         struct PqPreKeyStore **out_store);
 
 /**
- * Restore prekeys saved with [`pq_prekeys_export`].
+ * Restore prekeys saved with [`pq_prekeys_export`]. `min_generation` is
+ * the [`pq_prekeys_generation`] of the newest blob saved (kept where
+ * backups cannot roll it back), or 0; an older blob gives
+ * `PQ_ERROR_STALE_STATE`.
  */
 uint32_t pq_prekeys_import(const uint8_t *key,
                            size_t key_len,
                            const uint8_t *blob,
                            size_t blob_len,
+                           uint64_t min_generation,
                            struct PqPreKeyStore **out_store);
+
+/**
+ * The prekey store's save counter (goes up with every change).
+ */
+uint32_t pq_prekeys_generation(const struct PqPreKeyStore *store, uint64_t *out_generation);
 
 /**
  * Encrypt the private prekeys for storage. Do this after every change,
@@ -446,18 +478,45 @@ uint32_t pq_session_export(const struct PqSession *session,
                            struct PqBytes *out_blob);
 
 /**
- * Restore a session saved with [`pq_session_export`].
+ * Restore a session saved with [`pq_session_export`]. `min_generation` is
+ * the [`pq_session_generation`] of the newest blob saved for this contact,
+ * kept where backups cannot roll it back. An older blob gives
+ * `PQ_ERROR_STALE_STATE`: continuing from it would reuse message keys.
  */
 uint32_t pq_session_import(const uint8_t *key,
                            size_t key_len,
                            const uint8_t *blob,
                            size_t blob_len,
+                           uint64_t min_generation,
                            struct PqSession **out_session);
 
 /**
- * Write the 60-digit safety number and a NUL to `out` (61 bytes).
+ * The session's save counter (goes up with every encrypt and decrypt).
  */
-uint32_t pq_session_safety_number(const struct PqSession *session, char *out_digits);
+uint32_t pq_session_generation(const struct PqSession *session, uint64_t *out_generation);
+
+/**
+ * Whether the initiator signed the handshake with its hybrid identity.
+ */
+uint32_t pq_session_initiator_signed(const struct PqSession *session, bool *out_flag);
+
+/**
+ * Whether this side can send now (a responder cannot before it receives).
+ */
+uint32_t pq_session_can_send(const struct PqSession *session, bool *out_flag);
+
+/**
+ * The wire protocol version (1 classic identities, 2 hybrid).
+ */
+uint32_t pq_session_protocol_version(const struct PqSession *session, uint8_t *out_version);
+
+/**
+ * Write the 60-digit safety number and a NUL to `out_digits`, a buffer of
+ * `out_digits_len` bytes that must be at least `PQ_SAFETY_NUMBER_LEN + 1`.
+ */
+uint32_t pq_session_safety_number(const struct PqSession *session,
+                                  char *out_digits,
+                                  size_t out_digits_len);
 
 /**
  * The contact's public identity key (pin it).

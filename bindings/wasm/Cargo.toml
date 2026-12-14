@@ -15,6 +15,7 @@ crate-type = ["cdylib", "rlib"]
 pqratchet-embed = { workspace = true }
 wasm-bindgen = { workspace = true }
 js-sys = { workspace = true }
+zeroize = { workspace = true }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 pqratchet-embed = { workspace = true, features = ["wasm"] }
