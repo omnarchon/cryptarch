@@ -1205,9 +1205,15 @@ and non-decreasing timestamps. In each entry the label must hold:
 Anything else is `UnexpectedValue`: a key the owner never published was
 in the log, so someone may have been shown it. Progress up to that entry
 is kept, the incident (entry, timestamp, value found) is stored, and
-every call returns `UnexpectedValue` until the app calls `acknowledge`,
-after which monitoring continues with the found value as the baseline
-(the owner then re-announces and republishes their key). Once caught up,
+every call returns `UnexpectedValue` until the app calls `acknowledge`.
+Monitoring then continues with the owner's own key still the baseline:
+while the label keeps the acknowledged foreign value, each answer is
+checked but reported as `disputed`, so the app keeps warning; any other
+foreign value is a new incident. The owner re-announces and republishes
+their key, and the dispute clears once the log shows it. A log that
+ignores the republish therefore never gets an "all clear". An announced
+key that will not be published after all (a cancelled registration) is
+taken back with `withdraw`; if it appears anyway, that is an incident. Once caught up,
 if the newest entry is older than `max_age_ms` the call returns `Stale`:
 a log that freezes or stalls the monitor cannot keep it quiet. Apps must
 also warn when `Monitor::checked_through_ms` falls more than

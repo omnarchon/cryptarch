@@ -224,6 +224,10 @@ pub struct MonitorProgress {
     pub next_entry: u64,
     /// Whether every entry up to the current tree head has been checked.
     pub caught_up: bool,
+    /// The label still holds a value from an acknowledged [`Incident`],
+    /// not the owner's key. Keep warning the user until this clears (when
+    /// the log shows the owner's key again).
+    pub disputed: bool,
 }
 
 /// A key or version for the owner's label that the owner never announced.
@@ -258,6 +262,9 @@ pub struct Monitor {
     next: u64,
     last_ts: u64,
     incident: Option<Incident>,
+    /// After [`Monitor::acknowledge`]: the foreign value tolerated (with a
+    /// `disputed` warning) until the owner's key is back.
+    disputed: Option<Option<(u32, IdentityKey)>>,
 }
 
 impl Monitor {
@@ -290,6 +297,7 @@ impl Monitor {
             next: next_entry,
             last_ts: 0,
             incident: None,
+            disputed: None,
         })
     }
 
@@ -318,6 +326,20 @@ impl Monitor {
     /// The unacknowledged incident, if monitoring found one.
     pub fn incident(&self) -> Option<&Incident> {
         self.incident.as_ref()
+    }
+
+    /// Whether the label still holds an acknowledged foreign value.
+    pub fn is_disputed(&self) -> bool {
+        self.disputed.is_some()
+    }
+
+    /// Take back a key announced with [`Monitor::expect`] that will not be
+    /// published after all (a cancelled registration). Returns whether it
+    /// was waiting. If it does appear later, that is an incident.
+    pub fn withdraw(&mut self, identity: &IdentityKey) -> bool {
+        let before = self.announced.len();
+        self.announced.retain(|k| k != identity);
+        before != self.announced.len()
     }
 
     /// Say that the owner is about to publish `identity` (their first key,
@@ -396,38 +418,55 @@ impl Monitor {
         if caught_up && now_ms.saturating_sub(self.last_ts) > verifier.config.max_age_ms {
             return Err(Error::Stale);
         }
-        Ok(MonitorProgress { next_entry: end, caught_up })
+        Ok(MonitorProgress { next_entry: end, caught_up, disputed: self.disputed.is_some() })
     }
 
     /// Whether the label may hold `found` in the next entry; updates the
     /// accepted value and the announced keys if so.
     fn accept(&mut self, found: Option<(u32, &IdentityKey)>) -> bool {
-        match (found, &self.accepted) {
+        let ok = match (found, &self.accepted) {
             (None, None) => true,
             (None, Some(_)) => false,
             (Some((v, k)), Some((av, ak))) if v == *av && k == ak => true,
             (Some((v, k)), acc) => {
-                if acc.as_ref().is_some_and(|(av, _)| v <= *av) {
-                    return false;
+                let newer = acc.as_ref().is_none_or(|(av, _)| v > *av);
+                match self.announced.iter().position(|a| a == k) {
+                    Some(pos) if newer => {
+                        self.announced.drain(..=pos);
+                        self.accepted = Some((v, k.clone()));
+                        true
+                    }
+                    _ => false,
                 }
-                let Some(pos) = self.announced.iter().position(|a| a == k) else { return false };
-                self.announced.drain(..=pos);
-                self.accepted = Some((v, k.clone()));
-                true
             }
+        };
+        if ok {
+            // The owner's value is back: the dispute is over.
+            self.disputed = None;
+            return true;
         }
+        // Still the acknowledged foreign value: tolerated, but disputed.
+        let same = |d: &Option<(u32, IdentityKey)>| match (d, found) {
+            (None, None) => true,
+            (Some((dv, dk)), Some((v, k))) => *dv == v && dk == k,
+            _ => false,
+        };
+        self.disputed.as_ref().is_some_and(same)
     }
 
     /// Acknowledge the current incident, after the app has warned the user,
-    /// and continue monitoring after it. The value found becomes the
-    /// baseline, so any further change is flagged again; the owner should
-    /// announce and republish their real key, which is then accepted.
-    /// Returns the incident, for the app's records.
+    /// and continue monitoring after it. The owner's own key stays the
+    /// baseline: while the label keeps the foreign value found, monitoring
+    /// goes on but reports [`MonitorProgress::disputed`], so the app keeps
+    /// warning; any other foreign value is a new incident. The owner should
+    /// announce ([`Monitor::expect`]) and republish their key; when the log
+    /// shows it, the dispute clears. Returns the incident, for the app's
+    /// records.
     pub fn acknowledge(&mut self) -> Option<Incident> {
         let incident = self.incident.take()?;
         self.next = incident.entry + 1;
         self.last_ts = incident.timestamp_ms;
-        self.accepted = incident.found.clone();
+        self.disputed = Some(incident.found.clone());
         Some(incident)
     }
 
@@ -459,6 +498,13 @@ impl Monitor {
                 put_u64(&mut out, i.entry);
                 put_u64(&mut out, i.timestamp_ms);
                 put_value(&mut out, &i.found);
+            }
+        }
+        match &self.disputed {
+            None => out.push(0),
+            Some(d) => {
+                out.push(1);
+                put_value(&mut out, d);
             }
         }
         out
@@ -502,8 +548,13 @@ impl Monitor {
             1 => Some(Incident { entry: r.u64()?, timestamp_ms: r.u64()?, found: value(&mut r)? }),
             _ => return Err(Error::Decode),
         };
+        let disputed = match r.u8()? {
+            0 => None,
+            1 => Some(value(&mut r)?),
+            _ => return Err(Error::Decode),
+        };
         r.finish()?;
-        Ok(Self { label, accepted, announced, next, last_ts, incident })
+        Ok(Self { label, accepted, announced, next, last_ts, incident, disputed })
     }
 }
 

@@ -79,7 +79,7 @@ jobs:
       - run: cd kt && cargo fmt --check
       - run: cd kt && cargo clippy --all-targets --all-features -- -D warnings
       - run: cd kt && cargo test --all-features
-      - run: python3 kt/vectors/check_vectors.py
+      - run: python3 kt/vectors/check_vectors.py  # exits non-zero on a mismatch
       - run: cd kt && cargo doc --no-deps --all-features
         env: { RUSTDOCFLAGS: -D warnings }
       - run: cd kt && cargo build --target thumbv7em-none-eabihf

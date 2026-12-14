@@ -21,7 +21,9 @@ All notable changes are listed here. The format follows
 - `tests/lying_server.rs`: a log that lies in many ways, each caught.
 - Owner monitoring: freshness check against frozen or stalled answers,
   several announced keys (retries), `start_at` for new devices, sticky
-  incidents with `acknowledge`. `Error::kind()` separates evidence and
+  incidents with `acknowledge` (the owner's key stays the baseline and
+  the label is reported `disputed` until it returns), `withdraw` for
+  cancelled registrations. `Error::kind()` separates evidence and
   misbehaviour from transient, clock and caller errors.
 - Version byte on every message and on stored monitors; known-answer
   vectors with an independent Python check; `kt_decode` fuzz target.

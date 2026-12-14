@@ -501,8 +501,9 @@ fn review_p8_lagging_replica_is_not_a_warning() {
     assert!(!LogCheck::of(&w.alice, out).is_warning());
 }
 
-/// p9: after acknowledging an incident, monitoring continues and catches
-/// the next change; the owner's re-announced key is accepted.
+/// p9: after acknowledging an incident, monitoring continues, keeps
+/// reporting the dispute while the foreign key stays, catches a different
+/// swap, and clears once the owner's republished key appears.
 #[test]
 fn review_p9_monitoring_continues_after_acknowledge() {
     let mut w = world();
@@ -516,20 +517,64 @@ fn review_p9_monitoring_continues_after_acknowledge() {
     assert_eq!(monitor_once(&w, &mut am, &mut av, T0 + 5 * HOUR), Err(Error::UnexpectedValue));
     let incident = am.acknowledge().expect("incident");
     assert_eq!(incident.entry, 1);
-    monitor_once(&w, &mut am, &mut av, T0 + 5 * HOUR).expect("entries 2..5 checked");
-    assert_eq!(am.next_entry(), 5);
-    // The owner republishes; that is accepted. A second swap is flagged.
+    // Entries 2..5 still hold Mallory's key: checked, but disputed.
+    let r = w.log.monitor(b"alice", am.next_entry(), av.known_size(), 100).expect("m");
+    let p = am.verify(&mut av, &r, T0 + 5 * HOUR).expect("checked");
+    assert!(p.disputed && p.caught_up);
+    // The owner's own key stays the baseline.
+    assert_eq!(am.current(), Some((0, &w.alice)));
+    // The owner republishes; that is accepted and the dispute clears.
     am.expect(w.alice.clone());
     w.log.publish(b"alice", &w.alice.clone(), &mut w.rng).expect("republish");
     w.log.seal(T0 + 6 * HOUR, &mut w.rng).expect("seal");
-    monitor_once(&w, &mut am, &mut av, T0 + 6 * HOUR).expect("republish accepted");
+    let r = w.log.monitor(b"alice", am.next_entry(), av.known_size(), 100).expect("m");
+    let p = am.verify(&mut av, &r, T0 + 6 * HOUR).expect("republish accepted");
+    assert!(!p.disputed);
     assert_eq!(am.current(), Some((1, &w.alice)));
+    // A second swap is flagged again.
     w.log.publish(b"alice", &w.mallory.clone(), &mut w.rng).expect("swap again");
     w.log.seal(T0 + 7 * HOUR, &mut w.rng).expect("seal");
     assert_eq!(monitor_once(&w, &mut am, &mut av, T0 + 7 * HOUR), Err(Error::UnexpectedValue));
     // The incident survives a restart.
     let restored = Monitor::from_bytes(&am.to_bytes()).expect("decode");
     assert_eq!(restored, am);
+}
+
+/// Re-review: if the log ignores the owner's republish after an
+/// acknowledged incident, monitoring never reports all clear.
+#[test]
+fn rereview_ignored_republish_stays_disputed() {
+    let mut w = world();
+    let (mut am, mut av) = alice_setup(&mut w);
+    w.log.set(b"alice", 1, &w.mallory.clone(), &mut w.rng).expect("swap");
+    w.log.seal(T0 + HOUR, &mut w.rng).expect("seal");
+    assert_eq!(monitor_once(&w, &mut am, &mut av, T0 + HOUR), Err(Error::UnexpectedValue));
+    am.acknowledge().expect("incident");
+    am.expect(w.alice.clone()); // the log never publishes it
+    for i in 2..50 {
+        w.log.seal(T0 + i * HOUR, &mut w.rng).expect("seal");
+        let r = w.log.monitor(b"alice", am.next_entry(), av.known_size(), 100).expect("m");
+        let p = am.verify(&mut av, &r, T0 + i * HOUR).expect("checked");
+        assert!(p.disputed, "entry {i} reported all clear");
+        assert!(am.is_disputed());
+    }
+    let restored = Monitor::from_bytes(&am.to_bytes()).expect("decode");
+    assert_eq!(restored, am);
+}
+
+/// Re-review: a cancelled registration can be withdrawn; if the key turns
+/// up anyway, that is an incident.
+#[test]
+fn rereview_withdrawn_key_is_an_incident() {
+    let mut w = world();
+    let (mut am, mut av) = alice_setup(&mut w);
+    let cancelled = key(6);
+    am.expect(cancelled.clone());
+    assert!(am.withdraw(&cancelled));
+    assert!(!am.withdraw(&cancelled));
+    w.log.publish(b"alice", &cancelled, &mut w.rng).expect("publish");
+    w.log.seal(T0 + HOUR, &mut w.rng).expect("seal");
+    assert_eq!(monitor_once(&w, &mut am, &mut av, T0 + HOUR), Err(Error::UnexpectedValue));
 }
 
 #[test]
