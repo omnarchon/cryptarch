@@ -47,6 +47,9 @@ pub enum Purpose {
     /// A key-transparency log's signed tree head (SPEC §27). Body:
     /// `TreeHeadTBS`. Only hybrid keys may sign for it.
     TransparencyTreeHead,
+    /// A sealed-sender recipient key (§29.5). Body: `id || EncodeEC(X) ||
+    /// EncodeKEM(K)`. Hybrid identities only.
+    SealedSenderKey,
 }
 
 impl Purpose {
@@ -58,6 +61,7 @@ impl Purpose {
             Purpose::IdentityUpgrade => b"pqratchet_v2_IdentityUpgrade",
             Purpose::Initiator => b"pqratchet_v2_Initiator",
             Purpose::TransparencyTreeHead => b"pqratchet_v2_TransparencyTreeHead",
+            Purpose::SealedSenderKey => b"pqratchet_v2_SealedSenderKey",
         }
     }
 

@@ -61,6 +61,8 @@
 //! | [`wire`] | Versioned, strictly parsed byte formats | SPEC §13, §22 |
 //! | [`storage`] | Encrypted export / import of saved state | SPEC §17 |
 //! | [`safety`] | 60-digit safety numbers | SPEC §16 |
+//! | [`padding`] | Padding to size buckets, cover messages | SPEC §29 |
+//! | [`sealed`] | Sealed-sender envelopes: hide who sent a message from the server | SPEC §29 |
 //!
 //! ## Cargo features
 //!
@@ -80,8 +82,10 @@
 //!   an [`Error`] without changing any state; errors never contain secret
 //!   values.
 //! * Not wire-compatible with Signal. What this protects against, and what
-//!   it does not (metadata, rollback of saved state, a compromised device),
-//!   is in `docs/THREAT_MODEL.md`.
+//!   it does not (rollback of saved state, a compromised device), is in
+//!   `docs/THREAT_MODEL.md`; what metadata stays visible, and what the
+//!   [`padding`] and [`sealed`] building blocks hide, is in
+//!   `docs/METADATA.md`.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -93,21 +97,24 @@ mod codec;
 mod error;
 pub mod handshake;
 pub mod keys;
+pub mod padding;
 #[cfg(feature = "experimental-spqr")]
 #[cfg_attr(docsrs, doc(cfg(feature = "experimental-spqr")))]
 pub mod pq_ratchet;
 pub mod primitives;
 pub mod ratchet;
 pub mod safety;
+pub mod sealed;
 pub mod session;
 pub mod storage;
 pub mod wire;
 
 pub use error::{Error, Result};
 pub use keys::{IdentityKey, IdentityKeyPair};
+pub use padding::Padding;
 pub use primitives::SharedSecret;
 pub use safety::SafetyNumber;
-pub use session::Session;
+pub use session::{Received, Session};
 pub use storage::StorageKey;
 
 /// Compiles and runs the README example as a doctest.

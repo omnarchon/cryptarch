@@ -112,8 +112,8 @@ jobs:
       # Two minutes per target on every PR; longer runs belong in a nightly job.
       - run: |
           cd fuzz
-          mkdir -p corpus/pq_session_decrypt corpus/kt_decode
-          for t in wire_decode session_decrypt session_accept storage_import pq_session_decrypt kt_decode; do
+          mkdir -p corpus/pq_session_decrypt corpus/kt_decode corpus/sealed_open
+          for t in wire_decode session_decrypt session_accept storage_import pq_session_decrypt kt_decode sealed_open; do
             cargo +nightly fuzz run "$t" "corpus/$t" -- -max_total_time=120 -max_len=16384
           done
 

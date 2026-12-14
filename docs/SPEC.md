@@ -1293,3 +1293,164 @@ user per year of monitoring, which is why the format is a prototype.
 commitment, `empty[256]`, a 3-leaf log root, a 2-leaf prefix root and a
 `TreeHeadTBS`. `kt/vectors/check_vectors.py` recomputes them from this
 section with Python's `hashlib`, and CI runs it.
+
+## 29. Less metadata: padding, cover messages, sealed sender (v2, roadmap Phase 6)
+
+Module `padding`; what this hides and what it does not is in
+`docs/METADATA.md`.
+
+### 29.1 Framing
+
+A padded session encrypts, in place of the plaintext `P`,
+
+```text
+F = type (1) || P || 0x80 || 0x00 * k
+```
+
+with `type = 0x00` for a message and `0x01` for a cover message (§29.3).
+The `0x80 00…` tail is ISO/IEC 7816-4 padding (as in Signal). `|F|` is
+chosen by the **sender's** policy (`Padding`), capped at
+`wire::MAX_FRAMED_LEN = MAX_PLAINTEXT_LEN + 2` but never below `|P| + 2`;
+so `wire::MAX_CIPHERTEXT_LEN` grew by two bytes.
+
+Policies:
+
+* `Padme { min_len }` (default, `min_len = 256`): `|F| = Padmé(max(|P| + 2,
+  min_len))`, where `Padmé(L)` with `E = ⌊log2 L⌋`, `S = ⌊log2 E⌋ + 1`
+  clears the low `E − S` bits of `L` after rounding up (PURBs, PETS 2019,
+  Algorithm 1). Overhead ≤ 12 %; leaks `O(log log L)` bits.
+* `Block(n)`: round `|P| + 2` up to a multiple of `n` (0 and 1: exact).
+* `Off`: `|F| = |P| + 2` (only meaningful for a responder, §29.2).
+
+The receiver finds the last non-zero byte of `F` (a scan over the whole
+buffer with no data-dependent exit), requires it to be `0x80` at index ≥ 1
+and `type` to be known, else `Malformed`. This runs inside the ratchet's
+decrypt, after the AEAD succeeds and **before** anything is committed
+(`decrypt_checked`), so a badly framed message leaves the session
+unchanged like any other failure.
+
+### 29.2 Negotiation
+
+Prekey-message flag **bit 3** (`0x08`, both wire versions) says the session
+is padded. Alice sets it unless her `SessionOptions::padding` is `Off`; Bob
+follows the flag and pads his own messages with his own policy. The flag is
+bound to the session twice: the session AD becomes `AD || label ||
+"_Padded"`, and in v2 the flags byte is in the transcript hash `TH`
+(§26.3). Flipping it in transit makes the first message fail (`Decrypt`)
+and `accept` changes nothing. A session without the flag is byte for byte
+the 0.1 format (every regression vector still passes with `Padding::Off`).
+
+**Default and compatibility.** A peer on 0.1.0-alpha does not know bit 3
+and would refuse a padded prekey message (`Malformed`, on its side only:
+the initiator would never find out). Every 0.1 peer has a classic identity,
+so by default (`SessionOptions::padding = None`) only version-2 sessions (a
+hybrid identity on either side, which a 0.1 peer cannot read anyway) are
+padded; classic-to-classic sessions stay in the 0.1 format.
+`Some(policy)` pads every session, `Some(Padding::Off)` none.
+`require_padding` makes either side refuse an unpadded session
+(`NotPadded`; the responder checks before touching any prekey).
+
+### 29.3 Cover messages
+
+`Session::encrypt_cover(len)` frames `len` zero bytes with `type = 0x01`
+and pads them with the session's policy, then encrypts like any message: it
+uses a message key and moves the ratchet on. The receiver's
+`decrypt_received` returns `Received::Cover`; `decrypt` returns an empty
+plaintext. A cover prekey message can start a session
+(`accept_received`). Unpadded sessions refuse (`NotPadded`). When to send
+cover messages is the application's policy (`docs/METADATA.md`).
+
+### 29.4 Storage
+
+A padded session is saved as state version **5**: `5 || inner version (1–4)
+|| policy tag (0 Off, 1 Block, 2 Padmé) || parameter u32 || the inner
+version's layout`. Unpadded sessions keep versions 1–4 unchanged. The
+pending initial message's padded flag must agree with the state
+(`Malformed` otherwise).
+
+### Sealed sender
+
+Module `sealed`. Hides the sender (and the whole wire message, including
+the ratchet header) from the server. Version 2 wire format only.
+
+### 29.5 Recipient keys
+
+A recipient key is an X25519 key `X_R` and an ML-KEM-768 key `K_R` with a
+32-bit id, signed by a **hybrid** identity with purpose `SealedSenderKey`
+(context `pqratchet_v2_SealedSenderKey`, body `id || not_after ||
+EncodeEC(X_R) || EncodeKEM(K_R)`; the composite signature covers `Enc(IK)`
+too, §26.1). `not_after` is a 64-bit Unix time in seconds.
+Classic identities cannot make one (`InvalidKey`), and a classic identity
+never verifies one. Wire kind `0x07`:
+
+| Field | Size |
+|-------|------|
+| version 2, kind 0x07 | 2 |
+| id | 4 |
+| `not_after` | 8 |
+| `X_R` (canonical) | 32 |
+| `K_R` | 1184 |
+| composite signature | 3373 |
+
+Total 4,603 bytes. `RecipientKey::verify(owner, now)` checks the signature
+and refuses a key with `now > not_after` (`KeyExpired`), so a server cannot
+keep serving a rotated-out (possibly leaked) key; it returns a `SealingKey`
+bound to `owner`. `seal` does not look at the clock; senders re-verify a
+fresh key before `not_after`.
+
+### 29.6 Envelope
+
+```text
+H   = 02 || 06 || id (4) || E (32) || CT (1088)
+ss  = ML-KEM-768.Encaps(K_R) → (CT, ss_KEM);  ss_DH = X25519(e, X_R)
+k, n = HKDF-SHA-256(salt = none, ikm = ss_KEM || ss_DH,
+                    info = "pqratchet_v2_SealedSender_X25519_ML-KEM-768"
+                           || SenderId(IK_R) || X_R || SHA-256(K_R) || H)   → 32 + 12 bytes
+C   = ChaCha20-Poly1305(k, n, aad = H, F)
+envelope = H || len(C) u32 || C
+```
+
+`F` is framed as in §29.1 with `type 0x00` and content `SenderId(IK_S) ||
+M`, or `type 0x01` and `SenderId::LEN + len` zero bytes for a cover
+envelope. `SenderId(IK) = SHA-256("pqratchet_v2_SenderId" || Enc(IK))`.
+`e` is fresh per envelope, so the zero-free nonce is never reused under a
+key. All-zero `ss_DH` is refused (`NonContributoryDh`). The combiner is the
+same "concatenate both secrets, bind every public value" construction as
+PQXDH and X-Wing; the info binds the recipient's identity and both
+recipient keys, and `H` binds `E` and `CT`.
+
+`open` refuses another key id (`UnknownPreKey`), a non-canonical `E`
+(`InvalidKey`), trailing bytes (`Malformed`), any change (`Decrypt`) and bad
+framing (`Malformed`). It keeps no state, so replays of an envelope are
+caught only by the inner session (`DuplicateMessage`).
+
+Overhead before padding: `|H| + 4 + 16 + 32 + 2 = 1180` bytes
+(`ENVELOPE_OVERHEAD`). A padded short message of 318 bytes is sealed into
+1,498 bytes; a padded v2 prekey message of 3,916 bytes into 5,114.
+
+### 29.7 Sender authentication
+
+The envelope does not authenticate the sender: anyone can seal anything and
+name anyone. The content does: `Session::decrypt_sealed` refuses
+(`SenderMismatch`, before decrypting) a sender id that is not the session
+peer's, and `Session::accept_sealed` always refuses a prekey message whose
+identity does not match the envelope's sender id (the lower-level
+`SessionOptions::expected_sender` does the same for `accept_with_options`).
+A message then decrypts only if it came from the session peer (AD binds
+both identities). Plain `accept` / `decrypt` do not know the envelope's
+claim and must not be used on envelope contents. Signal adds a
+static-static DH and server-issued sender certificates at the envelope
+layer; we leave certificates and delivery tokens to the application
+(`docs/METADATA.md`) and rely on the session layer for authentication.
+
+### 29.8 Open questions for review
+
+1. ML-KEM-768 for envelopes (NIST level 3) while PQXDH uses 1024: chosen
+   for size (1,088 vs 1,568 bytes per message). Revisit if reviewers want
+   one parameter set throughout.
+2. Whether to add a static-static key agreement (as Signal's sealed sender
+   v1 does) so the envelope itself authenticates the sender. It would need
+   a PQ-safe static KEM for both sides and doubles the KEM cost.
+3. No ProVerif model of the envelope yet; it belongs in Phase 2.
+4. Whether the default 256-byte floor is right for apps with mostly very
+   short messages, or a larger floor (e.g. 512) is better.

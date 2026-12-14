@@ -59,3 +59,10 @@ path = "fuzz_targets/kt_decode.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "sealed_open"
+path = "fuzz_targets/sealed_open.rs"
+test = false
+doc = false
+bench = false
