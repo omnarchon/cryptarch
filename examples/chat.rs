@@ -55,6 +55,8 @@ const BUNDLE: u8 = 2; // payload: wire-encoded prekey bundle
 const MSG: u8 = 3; // payload: wire-encoded message
 // v2 prekey messages add up to ~7 KB of handshake data (SPEC §26.5).
 const MAX_FRAME: usize = wire::MAX_CIPHERTEXT_LEN + 16384;
+/// How long the listener waits for a new connection's HELLO.
+const HELLO_TIMEOUT: core::time::Duration = core::time::Duration::from_secs(10);
 
 fn send_frame(s: &mut TcpStream, kind: u8, payload: &[u8]) -> io::Result<()> {
     let mut buf = Vec::with_capacity(5 + payload.len());
@@ -255,15 +257,33 @@ impl Chat<'_> {
                 let Some(prekeys) = self.prekeys.as_deref_mut() else {
                     return Err("unexpected prekey message".into());
                 };
-                let incoming = wire::decode_incoming(bytes)?;
-                let Some(initial) = incoming.initial() else {
-                    return Err("message for a session we do not have".into());
+                // Anything wrong with a prekey message (corrupted on the way,
+                // forged, or for a session we do not have) is refused like any
+                // other bad message: it must not end the connection, or one
+                // flipped bit on the network would drop the chat.
+                let initial = match wire::decode_incoming(bytes) {
+                    Ok(incoming) => incoming.initial().cloned(),
+                    Err(e) => {
+                        println!("* refused an incoming message: {e}");
+                        return Ok(());
+                    }
+                };
+                let Some(initial) = initial else {
+                    println!("* refused an incoming message: not for a session we have");
+                    return Ok(());
                 };
                 if initial.identity != self.peer {
-                    return Err("prekey message from a different identity than announced".into());
+                    println!("* refused a prekey message from a different identity than announced");
+                    return Ok(());
                 }
                 let restarted = self.session.is_some();
-                let (s, t) = Session::accept(self.me, &mut prekeys.secrets, bytes, &mut rng())?;
+                let (s, t) = match Session::accept(self.me, &mut prekeys.secrets, bytes, &mut rng()) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        println!("* refused an incoming prekey message: {e}");
+                        return Ok(());
+                    }
+                };
                 prekeys.save(self.store)?;
                 println!("* {} session accepted ({})", if restarted { "NEW" } else { "new" }, describe(&s));
                 if restarted {
@@ -384,13 +404,15 @@ fn listen(store: &Store, addr: &str) -> BoxResult<()> {
             }
             _ => continue,
         };
-        let (k, hello) = read_frame(&mut stream)?;
-        let peer = match (k, <[u8; 32]>::try_from(hello.as_slice())) {
-            (HELLO, Ok(b)) => IdentityKey::from_bytes(&b)?,
-            _ => continue,
+        // A connection that closes early, sends garbage or stays silent is
+        // dropped; it must not stop the listener or block it for good.
+        let peer = match greet(&mut stream, &me, store, &mut prekeys) {
+            Ok(peer) => peer,
+            Err(e) => {
+                println!("* dropped a connection before it said hello: {e}");
+                continue;
+            }
         };
-        send_frame(&mut stream, HELLO, &me.public().to_bytes())?;
-        send_frame(&mut stream, BUNDLE, &prekeys.fresh_bundle(store, &me)?)?;
         let session = store.load_session(&peer)?;
         let chat = Chat { store, me: &me, peer, session, bundle: None, prekeys: Some(&mut prekeys), pq: false };
         conn += 1;
@@ -402,6 +424,22 @@ fn listen(store: &Store, addr: &str) -> BoxResult<()> {
         println!("* waiting for the next connection on {addr} (/quit to stop)");
     }
     Ok(())
+}
+
+/// Listener side of the opening: read the peer's HELLO (with a timeout),
+/// answer with ours and a fresh prekey bundle. Returns the peer's identity.
+fn greet(stream: &mut TcpStream, me: &IdentityKeyPair, store: &Store, prekeys: &mut Prekeys) -> BoxResult<IdentityKey> {
+    stream.set_read_timeout(Some(HELLO_TIMEOUT))?;
+    let (k, hello) = read_frame(stream)?;
+    stream.set_read_timeout(None)?;
+    if k != HELLO {
+        return Err("expected hello".into());
+    }
+    // Enc(IK): 33 bytes for a classic identity, 1985 for a hybrid one.
+    let peer = IdentityKey::from_bytes(&hello)?;
+    send_frame(stream, HELLO, &me.public().to_bytes())?;
+    send_frame(stream, BUNDLE, &prekeys.fresh_bundle(store, me)?)?;
+    Ok(peer)
 }
 
 #[cfg(feature = "experimental-spqr")]
@@ -427,10 +465,11 @@ fn connect(store: &Store, addr: &str, pq: bool) -> BoxResult<()> {
     let mut stream = TcpStream::connect(addr)?;
     send_frame(&mut stream, HELLO, &me.public().to_bytes())?;
     let (k, hello) = read_frame(&mut stream)?;
-    let peer = match (k, <[u8; 32]>::try_from(hello.as_slice())) {
-        (HELLO, Ok(b)) => IdentityKey::from_bytes(&b)?,
-        _ => return Err("expected hello".into()),
-    };
+    if k != HELLO {
+        return Err("expected hello".into());
+    }
+    // Enc(IK): 33 bytes for a classic identity, 1985 for a hybrid one.
+    let peer = IdentityKey::from_bytes(&hello)?;
     let (k, bundle) = read_frame(&mut stream)?;
     if k != BUNDLE {
         return Err("expected bundle".into());
