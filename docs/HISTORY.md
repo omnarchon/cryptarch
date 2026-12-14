@@ -57,12 +57,13 @@ These were set in the original plan and carried into the v2 roadmap.
    instead of its code.
 7. **Prove it fails safely, not just that it works.** Known-answer test
    vectors, fuzzing, timing checks, memory-wiping checks, formal proofs.
-8. **Nothing is committed, pushed or merged without your go-ahead.**
+8. **Nothing is committed, pushed or merged without the project owner's
+   go-ahead.**
 
 ### The review loop used for every phase
 
-From the security review onward, each piece of work went through the same
-loop:
+From the Phase 1 work onward (PR 2 and PRs 5 to 9), pieces of work went
+through the same loop:
 
 1. **Build** the phase on its own branch and open a pull request.
 2. **Independent adversarial review.** A separate reviewer reads the code
@@ -77,8 +78,9 @@ loop:
 The loop was not followed perfectly on 14 December, and it's worth being
 honest about that: PR 7 was merged before its re-review finished (the
 re-review came afterwards and found the fixes held), and PR 9's last small
-fix commit was merged without another review. Earlier PRs (1, 3 and 4) have
-no written review on record.
+fix commit was merged without another review. PRs 1, 3 and 4 have no
+written review on record, and PR 2's review exists only in the project's
+working files (none of it is on GitHub).
 
 Since 14 December, GitHub Actions has been blocked by billing, so merges
 rely on checks run **locally**. Those local runs covered format, lint, tests
@@ -107,7 +109,7 @@ How a message gets its key in v1, in plain terms:
 
 | Milestone | What was built | Snapshot |
 |---|---|---|
-| M0 | Foundations: thin wrappers around X25519, ML-KEM, ChaCha20-Poly1305, HKDF, Ed25519, checked against official test vectors (RFCs, NIST, Wycheproof) | `pqratchet-m1.zip` |
+| M0 | Foundations: thin wrappers around X25519, ML-KEM, ChaCha20-Poly1305, HKDF, Ed25519, checked against official test vectors (RFCs, NIST, Wycheproof) | No separate snapshot; included in `pqratchet-m1.zip` |
 | M1 | PQXDH handshake | `pqratchet-m1.zip` (7 Dec) |
 | M2 | Double Ratchet, with handling for lost, late and out-of-order messages | `pqratchet-m2.zip` (8 Dec) |
 | M3 | Sessions, versioned wire format, encrypted storage, safety numbers, a two-terminal chat demo, first fuzzers | `pqratchet-m3.zip` (8 Dec) |
@@ -135,7 +137,8 @@ proof-of-concept attacks in a separate crate. The fixes are listed under "Securi
   - **F2 (low):** some deleted keys were left behind in freed memory. Fixed,
     plus a new `leak-checks` tool that scans freed memory in CI.
   - **F3 (low):** forged messages cost the receiver about 500× more work
-    than they should. Reduced (the worst case roughly halved); the rest is
+    than they should. Reduced (about half for classic sessions, about a quarter for
+    post-quantum ones); the rest is
     inherent to the design.
 
 ### 5.2 Formal proofs, version 1 ([PR 1](https://github.com/kya-chahiye/pqratchet/pull/1), merged 11 December)
@@ -153,7 +156,8 @@ thought of. Results: [formal/README.md](../formal/README.md).
   value of the post-quantum ratchet.
 - ProVerif reproduced F1 on the old code (the model included that detail on
   purpose) and proved the fix.
-- The proofs run in CI (`.github/workflows/proverif.yml`).
+- The proofs are wired into CI (`.github/workflows/proverif.yml`), which is
+  currently paused (see issue 11).
 
 ### 5.3 Full test battery ([PR 3](https://github.com/kya-chahiye/pqratchet/pull/3) and [PR 4](https://github.com/kya-chahiye/pqratchet/pull/4), merged to main 14 December)
 
@@ -165,9 +169,9 @@ thought of. Results: [formal/README.md](../formal/README.md).
   and OpenSSL.
 - **Bad-network harness** for the chat demo, plus fixes it surfaced.
 - **Miri** (checks for undefined behaviour): a partial run, no problems
-  found. **dudect** (timing-leak checks): no leaks found; one check
-  (`kdf_rk`) landed just above the project's own noise threshold in this
-  run and is worth re-running. (Logs are in the project's working files.)
+  found. **dudect** (timing-leak checks): no leaks found. The highest
+  reading was `kdf_rk` (|t| ≈ 3.3, still under the project's "no leak" line
+  of 5); it is worth re-running. (Logs are in the project's working files.)
 
 ## 6. Version 2: the roadmap (written 10 December)
 
@@ -191,7 +195,7 @@ final protocol instead of two); use **ML-DSA-65**; build groups on
 | 1 | Hybrid identities | ✅ Merged ([PR 2](https://github.com/kya-chahiye/pqratchet/pull/2), 12 Dec) |
 | 2 | Machine-checked proofs | ✅ Merged ([PR 9](https://github.com/kya-chahiye/pqratchet/pull/9), 14 Dec) |
 | 3 | Outside audit (Audit A), then 1.0 | ⏳ Not started; auditor requests not yet sent ([issue 12](https://github.com/kya-chahiye/pqratchet/issues/12)) |
-| 4 | Key transparency | 🔄 Open ([PR 5](https://github.com/kya-chahiye/pqratchet/pull/5)): two review rounds fixed, third round under way |
+| 4 | Key transparency | 🔄 Open ([PR 5](https://github.com/kya-chahiye/pqratchet/pull/5)): two review rounds fixed, third round under way (only the first review is on GitHub) |
 | 5 | Post-quantum group chats on MLS | 🔄 Open ([PR 6](https://github.com/kya-chahiye/pqratchet/pull/6)): three review rounds; highs fixed, two medium items open |
 | 6 | Less metadata | ✅ Merged ([PR 7](https://github.com/kya-chahiye/pqratchet/pull/7), 14 Dec) |
 | 7 | Bindings for Swift, Kotlin, C, WebAssembly | 🔄 Open ([PR 8](https://github.com/kya-chahiye/pqratchet/pull/8)): three review rounds, passed |
@@ -204,7 +208,7 @@ Signal's. A future quantum computer could forge it and impersonate you
 takes years too, so the switch has to start well before that day.
 
 **What was built** ([PR 2](https://github.com/kya-chahiye/pqratchet/pull/2), opened 10 Dec, merged 12 Dec; design in
-[SPEC §26](SPEC.md)):
+[SPEC §26](SPEC.md#26-hybrid-identities-v2-roadmap-phase-1)):
 
 - Every identity is now **Ed25519 + ML-DSA-65**. A signature counts only if
   **both** halves verify (the RFC 10073 construction), so a forger must
@@ -282,8 +286,9 @@ time. "Verified by log" is shown separately from "verified in person".
 
 **Review:** the Merkle-tree code (the hash structure that makes the log
 tamper-evident) was found correct. Two rounds of findings have been fixed
-(latest commit `cdfa33d`). A third look at those fixes has started; its
-result is not on GitHub yet. Note also that, unlike the KEYTRANS draft, the
+(latest commit `cdfa33d`). Only the first review is on GitHub; the second
+round and a third look at its fixes exist only in the project's working
+files so far. Note also that, unlike the KEYTRANS draft, the
 log doesn't hide which names it contains (no VRF), a documented deviation. A design question remains open: monitoring cost currently grows
 forever (about 26 MB per user per year), so the KT wire format is a
 prototype until that is decided ([issue 22](https://github.com/kya-chahiye/pqratchet/issues/22)).
@@ -305,9 +310,9 @@ a 1,000-member group (of which 8 actually join and exchange messages).
 freeze a group forever, plus credentials that never expired, among others.
 Round 2 confirmed most fixes and found new issues around credential expiry.
 Round 3 confirmed those fixes. The high findings are fixed. Two medium
-issues remain, both about a *member* sabotaging a group: an insider can
-still freeze a group with junk commits, and the in-memory test server trusts
-a self-declared sender id. The reviewer's verdict was "merge once CI runs
+issues remain: a *member* can still freeze a group with junk commits, and an
+*outsider* can pass the in-memory test server's member check by claiming a
+member's (non-secret) device id. The reviewer's verdict was "merge once CI runs
 green". Remaining items are issues 25 to 28.
 
 ### Phase 6: less metadata ✅
@@ -347,8 +352,9 @@ all on top of one shared facade. Memory and size budgets are checked in CI.
 **Review (three rounds):** the first review found a serious one: restoring
 an old backup of a conversation could reuse a key and expose messages. That
 and the other eleven findings were fixed (one, a leftover plaintext copy in
-Swift/Kotlin, only as far as possible; that is issue 33). A remaining gap
-was closed in the second round, and the third round found it **ready to
+Swift/Kotlin, only as far as possible; that is issue 33). The second round
+found one remaining gap (an old backup from an *earlier* session with the
+same contact still got through). It was fixed, and the third round found it **ready to
 merge from a security standpoint**. Its one new low item (N6) was fixed
 afterwards in commit `f82b502`, which has not been reviewed yet. Note that the
 core issue behind the backup problem is tracked for the main library too
@@ -395,7 +401,8 @@ core issue behind the backup problem is tracked for the main library too
 ### A note on pace
 
 The v2 roadmap estimated about a year of part-time work (Q1 to Q4 2027).
-The code for every phase was written between 10 and 14 December. That
+The code for Phases 1, 2, 4, 5, 6 and 7 was written between 10 and 14
+December. That
 speed is useful, but it also means this code has had very little real-world
 use or outside scrutiny. The in-house reviews, tests and proofs reduce risk;
 they don't replace the outside audit and time in the field.
