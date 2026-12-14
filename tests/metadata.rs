@@ -9,6 +9,10 @@ use pqratchet::session::SessionOptions;
 use pqratchet::wire::{self, Kind};
 use pqratchet::{Error, IdentityKeyPair, Padding, Received, Session, StorageKey};
 
+/// Unix times used for recipient key expiry.
+const NOW: u64 = 1_800_000_000;
+const NOT_AFTER: u64 = NOW + 7 * 24 * 3600;
+
 fn rng() -> rand_core::UnwrapErr<getrandom::SysRng> {
     rand_core::UnwrapErr(getrandom::SysRng)
 }
@@ -51,8 +55,8 @@ fn ids(hybrid_ids: bool) -> (IdentityKeyPair, Bob) {
 /// replies, Alice reads the reply.
 fn pair(hybrid_ids: bool, pq: bool, alice_padding: Padding, bob_padding: Padding) -> (Session, Session) {
     let (alice_id, mut b) = ids(hybrid_ids);
-    let a_opts = SessionOptions { triple_ratchet: pq, padding: alice_padding, ..SessionOptions::default() };
-    let b_opts = SessionOptions { padding: bob_padding, ..SessionOptions::default() };
+    let a_opts = SessionOptions { triple_ratchet: pq, padding: Some(alice_padding), ..SessionOptions::default() };
+    let b_opts = SessionOptions { padding: Some(bob_padding), ..SessionOptions::default() };
     let (mut a, first) =
         Session::initiate_with_options(&alice_id, &b.upload.next_bundle(), b"hello", &a_opts, &mut rng())
             .expect("init");
@@ -154,7 +158,7 @@ fn the_padding_flag_cannot_be_flipped() {
     for (h, pq) in kinds() {
         for padding in [Padding::default(), Padding::Off] {
             let (alice_id, mut b) = ids(h);
-            let opts = SessionOptions { triple_ratchet: pq, padding, ..SessionOptions::default() };
+            let opts = SessionOptions { triple_ratchet: pq, padding: Some(padding), ..SessionOptions::default() };
             let (_, first) =
                 Session::initiate_with_options(&alice_id, &b.upload.next_bundle(), b"x", &opts, &mut rng())
                     .expect("init");
@@ -176,7 +180,8 @@ fn padded_sessions_save_and_restore() {
     let key = StorageKey::generate(&mut rng());
     for (h, pq) in kinds() {
         let (alice_id, mut b) = ids(h);
-        let opts = SessionOptions { triple_ratchet: pq, padding: Padding::Block(64), ..SessionOptions::default() };
+        let opts =
+            SessionOptions { triple_ratchet: pq, padding: Some(Padding::Block(64)), ..SessionOptions::default() };
         let (a, first) =
             Session::initiate_with_options(&alice_id, &b.upload.next_bundle(), b"one", &opts, &mut rng()).expect("i");
         // Alice saved while still awaiting a reply (pending prekey message).
@@ -255,12 +260,12 @@ struct Recipient {
 
 fn recipient(id: u32) -> Recipient {
     let bob = bob_with(hybrid());
-    let (keys, public) = RecipientKeyPair::generate(&bob.id, id, &mut rng()).expect("generate");
+    let (keys, public) = RecipientKeyPair::generate(&bob.id, id, NOT_AFTER, &mut rng()).expect("generate");
     Recipient { published: public.to_bytes(), bob, keys }
 }
 
 fn sealing_key(r: &Recipient) -> SealingKey {
-    RecipientKey::from_bytes(&r.published).expect("parse").verify(r.bob.id.public()).expect("verify")
+    RecipientKey::from_bytes(&r.published).expect("parse").verify(r.bob.id.public(), NOW).expect("verify")
 }
 
 fn open_message(keys: &RecipientKeyPair, env: &[u8]) -> sealed::SealedMessage {
@@ -277,8 +282,8 @@ fn a_whole_conversation_through_sealed_envelopes() {
     let to_bob = sealing_key(&r);
     assert_eq!(to_bob.id(), 7);
     // Bob seals his replies to Alice's recipient key.
-    let (alice_keys, alice_pub) = RecipientKeyPair::generate(&alice_id, 1, &mut rng()).expect("gen");
-    let to_alice = alice_pub.verify(alice_id.public()).expect("verify");
+    let (alice_keys, alice_pub) = RecipientKeyPair::generate(&alice_id, 1, NOT_AFTER, &mut rng()).expect("gen");
+    let to_alice = alice_pub.verify(alice_id.public(), NOW).expect("verify");
 
     let (mut a, first) = Session::initiate(&alice_id, &r.bob.upload.next_bundle(), b"hi", &mut rng()).expect("init");
     let env = sealed::seal(&to_bob, alice_id.public(), &first, Padding::default(), &mut rng()).expect("seal");
@@ -289,10 +294,9 @@ fn a_whole_conversation_through_sealed_envelopes() {
     let m = open_message(&r.keys, &env);
     assert_eq!(m.sender, SenderId::of(alice_id.public()));
     assert!(m.sender.matches(alice_id.public()));
-    let opts = SessionOptions { expected_sender: Some(m.sender), ..SessionOptions::default() };
     let (mut b, t) =
-        Session::accept_with_options(&r.bob.id, &mut r.bob.prekeys, &m.message, &opts, &mut rng()).expect("accept");
-    assert_eq!(t, b"hi");
+        Session::accept_sealed(&r.bob.id, &mut r.bob.prekeys, &m, &SessionOptions::default(), &mut rng()).expect("acc");
+    assert_eq!(t, Received::Message(b"hi".to_vec()));
 
     for i in 0..10u8 {
         let reply = b.encrypt(&[i; 3]).expect("enc");
@@ -318,6 +322,18 @@ fn a_false_sender_claim_is_refused() {
     let (_, evil) = Session::initiate(&mallory_id, &r.bob.upload.next_bundle(), b"I am Alice", &mut rng()).expect("i");
     let env = sealed::seal(&to_bob, alice_id.public(), &evil, Padding::default(), &mut rng()).expect("seal");
     let m = open_message(&r.keys, &env);
+    assert_eq!(
+        Session::accept_sealed(&r.bob.id, &mut r.bob.prekeys, &m, &SessionOptions::default(), &mut rng()).err(),
+        Some(Error::SenderMismatch)
+    );
+    // `accept_sealed` checks even if the options name someone else.
+    let lying =
+        SessionOptions { expected_sender: Some(SenderId::of(mallory_id.public())), ..SessionOptions::default() };
+    assert_eq!(
+        Session::accept_sealed(&r.bob.id, &mut r.bob.prekeys, &m, &lying, &mut rng()).err(),
+        Some(Error::SenderMismatch)
+    );
+    // The lower-level option does the same check.
     let opts = SessionOptions { expected_sender: Some(m.sender), ..SessionOptions::default() };
     assert_eq!(
         Session::accept_with_options(&r.bob.id, &mut r.bob.prekeys, &m.message, &opts, &mut rng()).err(),
@@ -327,9 +343,8 @@ fn a_false_sender_claim_is_refused() {
     // The real one goes through.
     let env = sealed::seal(&to_bob, alice_id.public(), &first, Padding::default(), &mut rng()).expect("seal");
     let m = open_message(&r.keys, &env);
-    let opts = SessionOptions { expected_sender: Some(m.sender), ..SessionOptions::default() };
     let (mut b, _) =
-        Session::accept_with_options(&r.bob.id, &mut r.bob.prekeys, &m.message, &opts, &mut rng()).expect("accept");
+        Session::accept_sealed(&r.bob.id, &mut r.bob.prekeys, &m, &SessionOptions::default(), &mut rng()).expect("acc");
 
     // A genuine message of Alice's, sealed naming Mallory: refused, and the
     // session is untouched, so the correctly labelled copy still decrypts.
@@ -412,14 +427,14 @@ fn recipient_keys_are_signed_by_a_hybrid_identity() {
     assert_eq!(key.to_bytes(), r.published);
     assert_eq!(wire::kind(&r.published), Ok(Kind::RecipientKey));
     // Someone else's identity: refused.
-    assert_eq!(key.verify(hybrid().public()).err(), Some(Error::InvalidSignature));
-    assert_eq!(key.verify(classic().public()).err(), Some(Error::InvalidSignature));
+    assert_eq!(key.verify(hybrid().public(), NOW).err(), Some(Error::InvalidSignature));
+    assert_eq!(key.verify(classic().public(), NOW).err(), Some(Error::InvalidSignature));
     // The id, either key, or the signature changed: refused.
     for pos in [2usize, 5, 6, 37, 38, 1000, 1221, 1222, sealed::RECIPIENT_KEY_LEN - 1] {
         let mut t = r.published.clone();
         t[pos] ^= 0x01;
         if let Ok(k) = RecipientKey::from_bytes(&t) {
-            assert_eq!(k.verify(r.bob.id.public()).err(), Some(Error::InvalidSignature), "byte {pos}");
+            assert_eq!(k.verify(r.bob.id.public(), NOW).err(), Some(Error::InvalidSignature), "byte {pos}");
         }
     }
     let mut t = r.published.clone();
@@ -427,7 +442,7 @@ fn recipient_keys_are_signed_by_a_hybrid_identity() {
     assert_eq!(RecipientKey::from_bytes(&t), Err(Error::Malformed));
     assert!(RecipientKey::from_bytes(&r.published[..100]).is_err());
     // Classic identities cannot make one.
-    assert_eq!(RecipientKeyPair::generate(&classic(), 1, &mut rng()).err(), Some(Error::InvalidKey));
+    assert_eq!(RecipientKeyPair::generate(&classic(), 1, NOT_AFTER, &mut rng()).err(), Some(Error::InvalidKey));
 }
 
 #[test]
@@ -457,7 +472,7 @@ fn recipient_keys_save_and_restore() {
 #[test]
 fn sizes() {
     assert_eq!(sealed::ENVELOPE_OVERHEAD, 1180);
-    assert_eq!(sealed::RECIPIENT_KEY_LEN, 4595);
+    assert_eq!(sealed::RECIPIENT_KEY_LEN, 4603);
     let alice_id = hybrid();
     let mut r = recipient(1);
     let to_bob = sealing_key(&r);
@@ -477,4 +492,71 @@ fn sizes() {
     );
     assert_eq!((m.len(), env.len()), (318, 1498));
     assert_eq!(first.len(), 3660 + 256, "SPEC §26.5 size with a 256-byte padded body");
+}
+
+// =====================================================================
+// Review follow-ups (PR 7)
+// =====================================================================
+
+/// H2: by default only version-2 sessions are padded, so a classic
+/// initiator still reaches a 0.1.0-alpha (classic) responder.
+#[test]
+fn default_pads_only_v2_sessions() {
+    let (a_id, mut b) = ids(false);
+    let (a, first) = Session::initiate(&a_id, &b.upload.next_bundle(), b"x", &mut rng()).expect("init");
+    assert_eq!(a.padding(), None, "classic to classic: 0.1 format");
+    assert_eq!(first[2] & 0x08, 0);
+    let (s, _) = Session::accept(&b.id, &mut b.prekeys, &first, &mut rng()).expect("accept");
+    assert_eq!(s.padding(), None);
+    // Any hybrid identity on either side: padded.
+    for (alice, mut bob) in [(hybrid(), bob_with(classic())), (classic(), bob_with(hybrid())), ids(true)] {
+        let (a, _) = Session::initiate(&alice, &bob.upload.next_bundle(), b"x", &mut rng()).expect("init");
+        assert_eq!(a.padding(), Some(Padding::default()));
+    }
+    // An explicit policy pads classic sessions too.
+    let opts = SessionOptions { padding: Some(Padding::default()), ..SessionOptions::default() };
+    let (a, _) = Session::initiate_with_options(&a_id, &b.upload.next_bundle(), b"x", &opts, &mut rng()).expect("i");
+    assert_eq!(a.padding(), Some(Padding::default()));
+}
+
+/// M1: `require_padding` on either side refuses an unpadded session.
+#[test]
+fn require_padding_refuses_unpadded_sessions() {
+    let require = SessionOptions { require_padding: true, ..SessionOptions::default() };
+    // Initiator: classic default would be unpadded.
+    let (a_id, mut b) = ids(false);
+    assert_eq!(
+        Session::initiate_with_options(&a_id, &b.upload.next_bundle(), b"x", &require, &mut rng()).err(),
+        Some(Error::NotPadded)
+    );
+    // Responder: refuses Alice's `Padding::Off` before using any prekey.
+    let (a_id, mut b) = ids(true);
+    let off = SessionOptions { padding: Some(Padding::Off), ..SessionOptions::default() };
+    let (_, first) = Session::initiate_with_options(&a_id, &b.upload.next_bundle(), b"x", &off, &mut rng()).expect("i");
+    assert_eq!(
+        Session::accept_with_options(&b.id, &mut b.prekeys, &first, &require, &mut rng()).err(),
+        Some(Error::NotPadded)
+    );
+    Session::accept(&b.id, &mut b.prekeys, &first, &mut rng()).expect("prekeys unchanged");
+    // A padded session passes.
+    let (_, first) = Session::initiate(&a_id, &b.upload.next_bundle(), b"x", &mut rng()).expect("init");
+    Session::accept_with_options(&b.id, &mut b.prekeys, &first, &require, &mut rng()).expect("accept");
+}
+
+/// M2: recipient keys carry a signed expiry.
+#[test]
+fn recipient_keys_expire() {
+    let r = recipient(2);
+    let key = RecipientKey::from_bytes(&r.published).expect("parse");
+    assert_eq!(key.not_after, NOT_AFTER);
+    assert_eq!(key.verify(r.bob.id.public(), NOT_AFTER).expect("last second").not_after(), NOT_AFTER);
+    assert_eq!(key.verify(r.bob.id.public(), NOT_AFTER + 1).err(), Some(Error::KeyExpired));
+    // The time is signed: extending it breaks the signature.
+    let mut later = key.clone();
+    later.not_after = u64::MAX;
+    assert_eq!(later.verify(r.bob.id.public(), NOW).err(), Some(Error::InvalidSignature));
+    let mut bytes = r.published.clone();
+    bytes[6] ^= 0x01; // high byte of not_after
+    let k = RecipientKey::from_bytes(&bytes).expect("parse");
+    assert_eq!(k.verify(r.bob.id.public(), NOW).err(), Some(Error::InvalidSignature));
 }

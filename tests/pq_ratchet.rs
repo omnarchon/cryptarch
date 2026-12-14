@@ -44,7 +44,7 @@ fn established() -> (Session, Session) {
 
 /// The Triple Ratchet options with a given padding policy.
 fn pq_options(padding: Padding) -> SessionOptions {
-    SessionOptions { triple_ratchet: true, padding, ..SessionOptions::default() }
+    SessionOptions { triple_ratchet: true, padding: Some(padding), ..SessionOptions::default() }
 }
 
 fn established_with(padding: Padding) -> (Session, Session) {

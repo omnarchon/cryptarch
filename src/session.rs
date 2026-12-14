@@ -120,16 +120,29 @@ pub struct SessionOptions {
     /// A published upgrade of the pinned (classic) identity, if the
     /// contact has migrated (SPEC §26.6).
     pub peer_upgrade: Option<IdentityUpgrade>,
-    /// How this side pads the messages it sends (SPEC §29). Default:
-    /// [`Padding::Padme`] with a 256-byte floor.
+    /// How this side pads the messages it sends (SPEC §29.2).
     ///
     /// The initiator's choice also decides whether the session is padded
-    /// at all: [`Padding::Off`] starts an unpadded session, readable by
-    /// peers on 0.1.0-alpha, that cannot send cover messages. A responder
-    /// follows whatever the prekey message says and uses this policy for
-    /// its own messages ([`Padding::Off`] then means framing without extra
-    /// bytes).
-    pub padding: Padding,
+    /// at all:
+    ///
+    /// * `None` (the default): pad version-2 sessions (a hybrid identity
+    ///   on either side) with [`Padding::default`], and leave version-1
+    ///   sessions (two classic identities) unpadded, because a peer still
+    ///   on 0.1.0-alpha has a classic identity and cannot read padded
+    ///   messages.
+    /// * `Some(Padding::Off)`: never pad. The session cannot send cover
+    ///   messages.
+    /// * `Some(policy)`: always pad with `policy`, also toward classic
+    ///   identities (only if you know the peer runs this version or later).
+    ///
+    /// A responder follows whatever the prekey message says and pads its
+    /// own messages with `policy`, or [`Padding::default`] for `None`
+    /// (`Some(Padding::Off)` then means framing without extra bytes).
+    pub padding: Option<Padding>,
+    /// Refuse to run an unpadded session ([`Error::NotPadded`]): on the
+    /// initiator's side if `padding` would leave it unpadded, on the
+    /// responder's side for a prekey message without the padding flag.
+    pub require_padding: bool,
     /// Responder only: the sender named by the sealed-sender envelope this
     /// prekey message came in ([`crate::sealed`]). If set, a prekey message
     /// from any other identity is refused with [`Error::SenderMismatch`].
@@ -328,7 +341,14 @@ impl Session {
             return Err(Error::Malformed);
         }
         let identity_check = check_pin(options, &bundle.identity)?;
-        let padding = if options.padding.is_off() { None } else { Some(options.padding) };
+        let padding = match options.padding {
+            None if handshake::protocol_version(local.public(), &bundle.identity) == 2 => Some(Padding::default()),
+            None | Some(Padding::Off) => None,
+            Some(p) => Some(p),
+        };
+        if options.require_padding && padding.is_none() {
+            return Err(Error::NotPadded);
+        }
         let hs = handshake::HandshakeOptions {
             triple_ratchet: options.triple_ratchet,
             sign_initiator: options.sign_initiator,
@@ -521,6 +541,9 @@ impl Session {
         }
         let identity_check = check_pin(options, &initial.identity)?;
         let padded = initial.padded;
+        if options.require_padding && !padded {
+            return Err(Error::NotPadded);
+        }
         if options.require_initiator_signature && initial.initiator_signature.is_none() {
             return Err(Error::InvalidSignature);
         }
@@ -576,9 +599,30 @@ impl Session {
             pending: None,
             version,
             identity_check,
-            padding: if padded { Some(options.padding) } else { None },
+            padding: if padded { Some(options.padding.unwrap_or_default()) } else { None },
         };
         Ok((session, plaintext))
+    }
+
+    /// Start a session from a prekey message that came out of a
+    /// sealed-sender envelope ([`crate::sealed::open`]). Always checks that
+    /// the identity in the prekey message is the sender the envelope named
+    /// ([`Error::SenderMismatch`] otherwise), whatever
+    /// `options.expected_sender` says. Use this, not [`Self::accept`], for
+    /// sealed messages: plain `accept` does not know the envelope's claim.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::accept_received`].
+    pub fn accept_sealed<R: CryptoRng + ?Sized>(
+        local: &IdentityKeyPair,
+        prekeys: &mut PreKeySecrets,
+        sealed: &SealedMessage,
+        options: &SessionOptions,
+        rng: &mut R,
+    ) -> Result<(Self, Received)> {
+        let options = SessionOptions { expected_sender: Some(sealed.sender), ..options.clone() };
+        Self::accept_received(local, prekeys, &sealed.message, &options, rng)
     }
 
     /// Encrypt a message; returns wire bytes. Plaintexts over
@@ -648,6 +692,10 @@ impl Session {
 
     /// Decrypt wire bytes from the peer. All-or-nothing: on any error the
     /// session is unchanged.
+    ///
+    /// A cover message ([`Self::encrypt_cover`]) decrypts to an empty
+    /// plaintext, which looks like a real empty message: if the peer may
+    /// send cover traffic, call [`Self::decrypt_received`] instead.
     ///
     /// Accepts ordinary messages, and (on Bob's side) prekey messages that
     /// belong to *this* session. A prekey message from a different handshake

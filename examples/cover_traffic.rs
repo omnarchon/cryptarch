@@ -23,12 +23,13 @@ const COVER_LEN: usize = 40;
 
 fn main() -> Result<(), pqratchet::Error> {
     let mut rng = rand_core::UnwrapErr(getrandom::SysRng);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
 
     let alice_id = IdentityKeyPair::generate(&mut rng);
     let bob_id = IdentityKeyPair::generate(&mut rng);
     let (mut server, mut bob_prekeys) = PreKeySecrets::generate(&bob_id, PreKeyOptions::default(), &mut rng);
-    let (bob_keys, bob_published) = RecipientKeyPair::generate(&bob_id, 1, &mut rng)?;
-    let to_bob = bob_published.verify(bob_id.public())?;
+    let (bob_keys, bob_published) = RecipientKeyPair::generate(&bob_id, 1, now + 7 * 24 * 3600, &mut rng)?;
+    let to_bob = bob_published.verify(bob_id.public(), now)?;
 
     let (mut alice, first) = Session::initiate(&alice_id, &server.next_bundle(), b"Hi Bob", &mut rng)?;
     // Alice's first (prekey) message waits for the first tick.
@@ -65,8 +66,9 @@ fn main() -> Result<(), pqratchet::Error> {
         let received = match &mut bob {
             Some(s) => s.decrypt_sealed(&m, &mut rng)?,
             None => {
-                let options = SessionOptions { expected_sender: Some(m.sender), ..SessionOptions::default() };
-                let (s, r) = Session::accept_received(&bob_id, &mut bob_prekeys, &m.message, &options, &mut rng)?;
+                // `accept_sealed` checks the prekey message is from the sender the envelope names.
+                let (s, r) =
+                    Session::accept_sealed(&bob_id, &mut bob_prekeys, &m, &SessionOptions::default(), &mut rng)?;
                 bob = Some(s);
                 r
             }

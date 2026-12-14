@@ -1096,9 +1096,15 @@ bound to the session twice: the session AD becomes `AD || label ||
 and `accept` changes nothing. A session without the flag is byte for byte
 the 0.1 format (every regression vector still passes with `Padding::Off`).
 
-**Compatibility.** Padding is on by default, so a new initiator talking to a
-peer still on 0.1.0-alpha gets `Malformed` from that peer (it does not know
-bit 3). Apps that must talk to 0.1 peers set `Padding::Off`.
+**Default and compatibility.** A peer on 0.1.0-alpha does not know bit 3
+and would refuse a padded prekey message (`Malformed`, on its side only:
+the initiator would never find out). Every 0.1 peer has a classic identity,
+so by default (`SessionOptions::padding = None`) only version-2 sessions (a
+hybrid identity on either side, which a 0.1 peer cannot read anyway) are
+padded; classic-to-classic sessions stay in the 0.1 format.
+`Some(policy)` pads every session, `Some(Padding::Off)` none.
+`require_padding` makes either side refuse an unpadded session
+(`NotPadded`; the responder checks before touching any prekey).
 
 ### 29.3 Cover messages
 
@@ -1127,8 +1133,9 @@ the ratchet header) from the server. Version 2 wire format only.
 
 A recipient key is an X25519 key `X_R` and an ML-KEM-768 key `K_R` with a
 32-bit id, signed by a **hybrid** identity with purpose `SealedSenderKey`
-(context `pqratchet_v2_SealedSenderKey`, body `id || EncodeEC(X_R) ||
-EncodeKEM(K_R)`; the composite signature covers `Enc(IK)` too, §26.1).
+(context `pqratchet_v2_SealedSenderKey`, body `id || not_after ||
+EncodeEC(X_R) || EncodeKEM(K_R)`; the composite signature covers `Enc(IK)`
+too, §26.1). `not_after` is a 64-bit Unix time in seconds.
 Classic identities cannot make one (`InvalidKey`), and a classic identity
 never verifies one. Wire kind `0x07`:
 
@@ -1136,12 +1143,16 @@ never verifies one. Wire kind `0x07`:
 |-------|------|
 | version 2, kind 0x07 | 2 |
 | id | 4 |
+| `not_after` | 8 |
 | `X_R` (canonical) | 32 |
 | `K_R` | 1184 |
 | composite signature | 3373 |
 
-Total 4,595 bytes. `RecipientKey::verify(owner)` checks the signature and
-returns a `SealingKey` bound to `owner`.
+Total 4,603 bytes. `RecipientKey::verify(owner, now)` checks the signature
+and refuses a key with `now > not_after` (`KeyExpired`), so a server cannot
+keep serving a rotated-out (possibly leaked) key; it returns a `SealingKey`
+bound to `owner`. `seal` does not look at the clock; senders re-verify a
+fresh key before `not_after`.
 
 ### 29.6 Envelope
 
@@ -1178,9 +1189,12 @@ Overhead before padding: `|H| + 4 + 16 + 32 + 2 = 1180` bytes
 The envelope does not authenticate the sender: anyone can seal anything and
 name anyone. The content does: `Session::decrypt_sealed` refuses
 (`SenderMismatch`, before decrypting) a sender id that is not the session
-peer's, and `accept` with `SessionOptions::expected_sender` refuses a
-prekey message whose identity does not match. A message then decrypts only
-if it came from the session peer (AD binds both identities). Signal adds a
+peer's, and `Session::accept_sealed` always refuses a prekey message whose
+identity does not match the envelope's sender id (the lower-level
+`SessionOptions::expected_sender` does the same for `accept_with_options`).
+A message then decrypts only if it came from the session peer (AD binds
+both identities). Plain `accept` / `decrypt` do not know the envelope's
+claim and must not be used on envelope contents. Signal adds a
 static-static DH and server-issued sender certificates at the envelope
 layer; we leave certificates and delivery tokens to the application
 (`docs/METADATA.md`) and rely on the session layer for authentication.

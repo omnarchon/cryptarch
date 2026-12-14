@@ -25,24 +25,28 @@
 //! let bob_id = IdentityKeyPair::generate(&mut rng);
 //! let (mut server, mut bob_prekeys) = PreKeySecrets::generate(&bob_id, PreKeyOptions::default(), &mut rng);
 //!
+//! // Times are Unix seconds, from the app's clock.
+//! let now: u64 = 1_800_000_000;
+//! let week = 7 * 24 * 3600;
+//!
 //! // Bob publishes a recipient key next to his prekeys and keeps the secret half.
-//! let (bob_sealed, published) = sealed::RecipientKeyPair::generate(&bob_id, 1, &mut rng)?;
+//! let (bob_sealed, published) = sealed::RecipientKeyPair::generate(&bob_id, 1, now + week, &mut rng)?;
 //! let published = published.to_bytes();
 //!
-//! // Alice checks it is signed by the Bob she knows, then seals to it.
-//! let bob_key = sealed::RecipientKey::from_bytes(&published)?.verify(bob_id.public())?;
+//! // Alice checks it is signed by the Bob she knows and not expired, then seals to it.
+//! let bob_key = sealed::RecipientKey::from_bytes(&published)?.verify(bob_id.public(), now)?;
 //! let (mut alice, first) = Session::initiate(&alice_id, &server.next_bundle(), b"hi Bob", &mut rng)?;
 //! let envelope = sealed::seal(&bob_key, alice_id.public(), &first, Padding::default(), &mut rng)?;
 //!
 //! // The server routes on the recipient key id only.
 //! assert_eq!(sealed::key_id(&envelope)?, bob_sealed.id());
 //!
-//! // Bob opens it and learns who it is from, then starts the session as usual,
-//! // telling `accept` to check that the prekey message is really from them.
+//! // Bob opens it and learns who it claims to be from. `accept_sealed`
+//! // checks that the prekey message inside really is from that sender.
 //! let sealed::Opened::Message(m) = sealed::open(&bob_sealed, &envelope)? else { unreachable!() };
-//! let options = SessionOptions { expected_sender: Some(m.sender), ..SessionOptions::default() };
-//! let (mut bob, text) = Session::accept_with_options(&bob_id, &mut bob_prekeys, &m.message, &options, &mut rng)?;
-//! assert_eq!(text, b"hi Bob");
+//! let (mut bob, text) =
+//!     Session::accept_sealed(&bob_id, &mut bob_prekeys, &m, &SessionOptions::default(), &mut rng)?;
+//! assert_eq!(text, pqratchet::Received::Message(b"hi Bob".to_vec()));
 //! # Ok::<(), pqratchet::Error>(())
 //! ```
 //!
@@ -50,16 +54,21 @@
 //! can seal anything to Bob and name any sender. What a sender cannot fake
 //! is the *content*: Bob decrypts it with the session of the named sender
 //! ([`crate::Session::decrypt_sealed`]), or starts a session with
-//! [`crate::session::SessionOptions::expected_sender`] set, and both refuse
+//! [`crate::Session::accept_sealed`], and both refuse
 //! ([`Error::SenderMismatch`]) a sender id that is not that session's peer.
+//! **Never pass the content of an envelope to plain `Session::accept` or
+//! `Session::decrypt`**: they do not know what the envelope claimed, so a
+//! sender could file their own session under someone else's name.
 //! Abuse control (who may send sealed messages to whom, rate limits) needs
 //! the server and is the application's job: see `docs/METADATA.md`.
 //!
 //! **Rotation.** Anyone who later steals a [`RecipientKeyPair`] and recorded
 //! the envelopes sent to it learns who sent them (not what they said, which
-//! the session protects). Rotate recipient keys (for example weekly), give
-//! each a new id, keep the old one only until envelopes in flight have
-//! arrived, then drop it.
+//! the session protects). Every recipient key carries a signed `not_after`
+//! time, and [`RecipientKey::verify`] refuses an expired one
+//! ([`Error::KeyExpired`]), so a server cannot keep handing out an old key.
+//! Rotate recipient keys (for example weekly), give each a new id, keep the
+//! old secret only until envelopes in flight have arrived, then drop it.
 
 use alloc::vec::Vec;
 use core::fmt;
@@ -101,7 +110,7 @@ const HEADER_LEN: usize = 2 + 4 + 32 + mlkem768::CIPHERTEXT_LEN;
 pub const ENVELOPE_OVERHEAD: usize = HEADER_LEN + 4 + TAG_LEN + SenderId::LEN + padding::FRAME_OVERHEAD;
 
 /// Length of an encoded [`RecipientKey`].
-pub const RECIPIENT_KEY_LEN: usize = 2 + 4 + 32 + mlkem768::ENCAPSULATION_KEY_LEN + composite::SIGNATURE_LEN;
+pub const RECIPIENT_KEY_LEN: usize = 2 + 4 + 8 + 32 + mlkem768::ENCAPSULATION_KEY_LEN + composite::SIGNATURE_LEN;
 
 /// Version of the saved [`RecipientKeyPair`] state.
 const STATE_VERSION: u8 = 1;
@@ -129,7 +138,10 @@ impl SenderId {
         self.0.ct_eq(&Self::of(identity).0).into()
     }
 
-    /// The 32 bytes, for example as a lookup key for the contact.
+    /// The 32 bytes. Do not use an id from an envelope to look up or file
+    /// a contact before [`crate::Session::accept_sealed`] or
+    /// [`crate::Session::decrypt_sealed`] has confirmed it: until then it
+    /// is only a claim.
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
@@ -140,11 +152,12 @@ impl SenderId {
     }
 }
 
-/// The body a recipient key's signature covers: `id (4) || EncodeEC(X) ||
-/// EncodeKEM(K)`.
-fn signed_body(id: u32, x25519: &dh::PublicKey, mlkem: &mlkem768::EncapsulationKey) -> Vec<u8> {
-    let mut body = Vec::with_capacity(4 + 33 + 1 + mlkem768::ENCAPSULATION_KEY_LEN);
+/// The body a recipient key's signature covers: `id (4) || not_after (8)
+/// || EncodeEC(X) || EncodeKEM(K)`.
+fn signed_body(id: u32, not_after: u64, x25519: &dh::PublicKey, mlkem: &mlkem768::EncapsulationKey) -> Vec<u8> {
+    let mut body = Vec::with_capacity(4 + 8 + 33 + 1 + mlkem768::ENCAPSULATION_KEY_LEN);
     codec::put_u32(&mut body, id);
+    codec::put_u64(&mut body, not_after);
     body.extend_from_slice(&x25519.encode());
     body.push(mlkem768::KEY_TYPE_ID);
     body.extend_from_slice(&mlkem.to_bytes());
@@ -158,6 +171,9 @@ pub struct RecipientKey {
     /// The recipient's id for this key (they may hold several while
     /// rotating). Visible to the server in every envelope.
     pub id: u32,
+    /// Last moment (Unix time, seconds) at which senders may seal to this
+    /// key. Signed.
+    pub not_after: u64,
     /// X25519 public key.
     pub x25519: dh::PublicKey,
     /// ML-KEM-768 encapsulation key.
@@ -169,16 +185,27 @@ pub struct RecipientKey {
 
 impl RecipientKey {
     /// Check the signature against the recipient's identity (the one the
-    /// sender has pinned for them) and return a key to seal to.
+    /// sender has pinned for them) and that the key has not expired at
+    /// `now` (Unix time, seconds, from the sender's clock), and return a key
+    /// to seal to.
     ///
     /// # Errors
     ///
     /// [`Error::InvalidSignature`] if the signature is not `owner`'s, or
-    /// `owner` is a classic identity.
-    pub fn verify(&self, owner: &IdentityKey) -> Result<SealingKey> {
-        owner.verify(Purpose::SealedSenderKey, &signed_body(self.id, &self.x25519, &self.mlkem), &self.signature)?;
+    /// `owner` is a classic identity; [`Error::KeyExpired`] if `now` is
+    /// after `not_after`.
+    pub fn verify(&self, owner: &IdentityKey, now: u64) -> Result<SealingKey> {
+        owner.verify(
+            Purpose::SealedSenderKey,
+            &signed_body(self.id, self.not_after, &self.x25519, &self.mlkem),
+            &self.signature,
+        )?;
+        if now > self.not_after {
+            return Err(Error::KeyExpired);
+        }
         Ok(SealingKey {
             id: self.id,
+            not_after: self.not_after,
             x25519: self.x25519,
             mlkem: self.mlkem.clone(),
             mlkem_hash: hash::sha256(&[&self.mlkem.to_bytes()]),
@@ -186,11 +213,12 @@ impl RecipientKey {
         })
     }
 
-    /// `02 | 07 | id u32 | X (32) | K (1184) | signature (3373)`.
+    /// `02 | 07 | id u32 | not_after u64 | X (32) | K (1184) | signature (3373)`.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(RECIPIENT_KEY_LEN);
         out.extend_from_slice(&[wire::VERSION_2, Kind::RecipientKey as u8]);
         codec::put_u32(&mut out, self.id);
+        codec::put_u64(&mut out, self.not_after);
         out.extend_from_slice(&self.x25519.to_bytes());
         out.extend_from_slice(&self.mlkem.to_bytes());
         self.signature.write_to(&mut out);
@@ -210,11 +238,12 @@ impl RecipientKey {
             return Err(Error::Malformed);
         }
         let id = r.u32()?;
+        let not_after = r.u64()?;
         let x25519 = dh::PublicKey::from_canonical_bytes(r.array()?)?;
         let mlkem = mlkem768::EncapsulationKey::from_bytes(r.take(mlkem768::ENCAPSULATION_KEY_LEN)?)?;
         let signature = IdentitySignature::Hybrid(composite::Signature::from_slice(r.take(composite::SIGNATURE_LEN)?)?);
         r.finish()?;
-        Ok(Self { id, x25519, mlkem, signature })
+        Ok(Self { id, not_after, x25519, mlkem, signature })
     }
 }
 
@@ -224,6 +253,7 @@ impl RecipientKey {
 #[derive(Clone, Debug)]
 pub struct SealingKey {
     id: u32,
+    not_after: u64,
     x25519: dh::PublicKey,
     mlkem: mlkem768::EncapsulationKey,
     mlkem_hash: [u8; 32],
@@ -234,6 +264,12 @@ impl SealingKey {
     /// The recipient key id.
     pub fn id(&self) -> u32 {
         self.id
+    }
+
+    /// When the key expires (Unix time, seconds). Fetch a new one from the
+    /// recipient's server before then; [`seal`] does not check the time.
+    pub fn not_after(&self) -> u64 {
+        self.not_after
     }
 }
 
@@ -257,8 +293,9 @@ impl fmt::Debug for RecipientKeyPair {
 }
 
 impl RecipientKeyPair {
-    /// A new recipient key with id `id`, signed by `identity`. Returns the
-    /// secret half to keep and the [`RecipientKey`] to publish.
+    /// A new recipient key with id `id`, valid until `not_after` (Unix
+    /// time, seconds), signed by `identity`. Returns the secret half to
+    /// keep and the [`RecipientKey`] to publish.
     ///
     /// # Errors
     ///
@@ -267,6 +304,7 @@ impl RecipientKeyPair {
     pub fn generate<R: CryptoRng + ?Sized>(
         identity: &IdentityKeyPair,
         id: u32,
+        not_after: u64,
         rng: &mut R,
     ) -> Result<(Self, RecipientKey)> {
         if !identity.is_hybrid() {
@@ -276,9 +314,10 @@ impl RecipientKeyPair {
         let mlkem = mlkem768::DecapsulationKey::generate(rng);
         let x25519_public = x25519.public_key();
         let ek = mlkem.encapsulation_key();
-        let signature = identity.sign_for(Purpose::SealedSenderKey, &signed_body(id, &x25519_public, &ek), rng)?;
+        let signature =
+            identity.sign_for(Purpose::SealedSenderKey, &signed_body(id, not_after, &x25519_public, &ek), rng)?;
         let pair = Self::from_parts(id, SenderId::of(identity.public()), x25519, mlkem);
-        Ok((pair, RecipientKey { id, x25519: x25519_public, mlkem: ek, signature }))
+        Ok((pair, RecipientKey { id, not_after, x25519: x25519_public, mlkem: ek, signature }))
     }
 
     fn from_parts(id: u32, owner: SenderId, x25519: dh::PrivateKey, mlkem: mlkem768::DecapsulationKey) -> Self {
@@ -443,8 +482,8 @@ pub enum Opened {
 
 /// A message taken out of a sealed-sender envelope. `sender` is only a
 /// *claim* until the message decrypts in that sender's session
-/// ([`crate::Session::decrypt_sealed`], or `accept` with
-/// [`crate::session::SessionOptions::expected_sender`]).
+/// ([`crate::Session::decrypt_sealed`] or
+/// [`crate::Session::accept_sealed`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SealedMessage {
     /// Who the envelope says sent it.

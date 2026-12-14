@@ -346,7 +346,7 @@ fn session_wire_regression_vector() {
     let bundle_bytes = wire::encode_bundle(&upload.next_bundle());
     let bundle = wire::decode_bundle(&bundle_bytes).expect("bundle");
     // `Padding::Off`: the 0.1 format, so the vector is unchanged since M3.
-    let unpadded = SessionOptions { padding: Padding::Off, ..SessionOptions::default() };
+    let unpadded = SessionOptions { padding: Some(Padding::Off), ..SessionOptions::default() };
     let (mut a, m0) = Session::initiate_with_options(&alice, &bundle, b"m0", &unpadded, &mut r).expect("initiate");
     let (mut b, _) = Session::accept(&bob, &mut secrets, &m0, &mut r).expect("accept");
     let m1 = b.encrypt(b"m1").expect("enc");

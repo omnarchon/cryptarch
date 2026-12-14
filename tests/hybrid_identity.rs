@@ -779,7 +779,7 @@ fn v2_wire_layouts_and_strict_parsing() {
 
         for sign_initiator in [false, true] {
             // Unpadded, so the body is exactly the 3-byte plaintext.
-            let opts = SessionOptions { sign_initiator, padding: Padding::Off, ..SessionOptions::default() };
+            let opts = SessionOptions { sign_initiator, padding: Some(Padding::Off), ..SessionOptions::default() };
             let (_, first) = Session::initiate_with_options(&alice, &bundle, b"abc", &opts, &mut rng()).expect("init");
             let fixed = 2
                 + 1
@@ -830,7 +830,7 @@ fn sizes() {
     let mut cbob = bob_with(classic());
     let calice = classic();
     let len = |a: &IdentityKeyPair, b: &mut Bob, sign_initiator: bool| {
-        let opts = SessionOptions { sign_initiator, padding: Padding::Off, ..SessionOptions::default() };
+        let opts = SessionOptions { sign_initiator, padding: Some(Padding::Off), ..SessionOptions::default() };
         Session::initiate_with_options(a, &b.upload.next_bundle(), b"", &opts, &mut rng()).expect("init").1.len()
     };
     let v1 = len(&calice, &mut cbob, false);

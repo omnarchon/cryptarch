@@ -16,9 +16,10 @@ plainly what each one hides and what is still visible.
 | Who can see it | Without Phase 6 | With padding | With sealed sender too | Still needs the app or server |
 |---|---|---|---|---|
 | Exact length of each message | Server, network | Only the size bucket | Only the size bucket | |
-| Prekey message vs. ordinary message | Server, network | Server, network | Only the size bucket (prekey messages are larger) | |
-| Sender's identity key, in prekey messages | Server, network | Server, network | Recipient only | |
-| Ratchet header (links messages to one conversation, counts messages per turn) | Server, network | Server, network | Recipient only | |
+| Prekey message vs. ordinary message | Server, network | Server, network | Only the size bucket (prekey messages are larger) | A large `Padding::Block` for envelopes |
+| Sender's identity key, in prekey messages | Server, network | Server, network | Recipient only, but its **type** shows in the envelope size (see below) | A large `Padding::Block` for envelopes |
+| Whether the initiator signed the handshake | Server, network | Server, network | Envelope size (see below) | A large `Padding::Block` for envelopes |
+| Ratchet header (links messages to one conversation, counts messages per turn) | Server, network | Server, network | Recipient only; with the Triple Ratchet, whether a message carries an ML-KEM chunk still shows in its size | A large `Padding::Block` for envelopes |
 | Who sent a message, from the message bytes | Server | Server | Recipient only | |
 | Who sent a message, from the connection (account, IP address, push token) | Server, network | Server, network | Server, network | Anonymous delivery, Tor or a mixnet |
 | Who receives a message | Server | Server | Server (recipient key id) | Private information retrieval, mixnets |
@@ -30,7 +31,7 @@ plainly what each one hides and what is still visible.
 "Network" means anyone on the path between a device and the server, if the
 app does not also use TLS; with TLS it is the server alone.
 
-## 1. Padding (on by default)
+## 1. Padding (on by default for hybrid identities)
 
 `SessionOptions::padding`, module `padding`, SPEC §29.
 
@@ -46,8 +47,12 @@ as Signal does with 160 bytes.
   handshake (flag bit 3 and the session AD), and saved with the session.
 * Each side chooses its own bucket policy; the receiver never needs to know
   it.
-* `Padding::Off` on the initiator's side gives an unpadded session in the
-  0.1 format, which a peer still on 0.1.0-alpha can read.
+* By default (`padding: None`) sessions with a hybrid identity on either
+  side are padded, and classic-to-classic sessions are not, because a peer
+  still on 0.1.0-alpha has a classic identity and would refuse padded
+  messages. `Some(policy)` pads every session; `Some(Padding::Off)` none.
+* `require_padding: true` makes either side refuse an unpadded session
+  (`Error::NotPadded`), so a responder can insist on it.
 
 **Still visible:** which bucket a message falls into. A 300 KB photo is
 still obviously not a "hi". Large attachments should be encrypted
@@ -71,6 +76,24 @@ named sender's session with `Session::decrypt_sealed`, or to `accept` with
 `SessionOptions::expected_sender`. Both refuse a sender id that does not
 match the session (`Error::SenderMismatch`), so a false claim never
 decrypts.
+
+**Envelope sizes still say something.** With the default `Padding::Padme`,
+the envelope is padded only to the next Padmé bucket, so these differences
+survive (measured):
+
+* A sealed first (prekey) message is about 3.2 KB from a classic sender,
+  5.1 KB from a hybrid sender and 8.6 KB with an initiator signature: the
+  size reveals the sender's identity type and whether they signed.
+  Whether a one-time prekey was used is hidden.
+* With the Triple Ratchet, the same short message seals to 1,514 or 1,546
+  bytes depending on whether it carries an ML-KEM chunk.
+* The 256-byte Padmé floor never matters for envelopes: the smallest
+  sealed content (sender id plus a padded session message) is 352 bytes.
+
+An app that wants envelopes to say nothing beyond "small" or "large" can
+seal with `Padding::Block(n)` for a large `n` (for example 1,024 for
+ordinary messages and 10,240 so every prekey message lands in one class),
+at a matching cost in bandwidth.
 
 **Costs.** An envelope adds 1,180 bytes before padding (an ML-KEM-768
 ciphertext is 1,088 of them). A short padded message grows from 318 to

@@ -125,7 +125,7 @@ fn prekey_message_layout_and_flags() {
     let (mut up, _) =
         PreKeySecrets::generate(&bob, PreKeyOptions { one_time_prekeys: 1, kem_one_time_prekeys: 1 }, &mut rng());
     // Unpadded (the 0.1 layout), so the body is exactly the 3-byte plaintext.
-    let unpadded = SessionOptions { padding: Padding::Off, ..SessionOptions::default() };
+    let unpadded = SessionOptions { padding: Some(Padding::Off), ..SessionOptions::default() };
     for has_opk in [true, false] {
         let (_, bytes) =
             Session::initiate_with_options(&alice, &up.next_bundle(), b"abc", &unpadded, &mut rng()).expect("init");
