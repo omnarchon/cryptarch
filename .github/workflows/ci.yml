@@ -92,15 +92,14 @@ jobs:
   kani:
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    env:
-      RUSTFLAGS: ""
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       # Bounded proofs of the parsing core (src/verification.rs, SPEC §26.9).
       - run: cargo install --locked kani-verifier --version 0.68.0
-      - run: cargo kani setup
-      - run: cargo kani
+      # Kani passes its own rustc flags; an empty or -D warnings RUSTFLAGS breaks it.
+      - run: env -u RUSTFLAGS cargo kani setup
+      - run: env -u RUSTFLAGS cargo kani
 
   fuzz-short:
     runs-on: ubuntu-latest
