@@ -213,7 +213,8 @@ lemma auth_bob_signed_if_ed25519_holds:
    Alice never sent. */
 lemma neg_auth_bob_signed_both_leaked: exists-trace
   "Ex A B ek th sk #i. BobAccept('signed', A, B, ek, th, sk) @ i
-     & not (Ex #j. AliceInit('signed', A, B, ek, th, sk) @ j)"
+     & not (Ex #j. AliceInit('signed', A, B, ek, th, sk) @ j)
+     & not (Ex C #g. Graft(A, C) @ g)"
 
 /* Not injective: with no one-time prekey, Bob accepts a replay of the same
    prekey message twice (SPEC §8, as in Signal). The application's

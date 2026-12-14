@@ -103,7 +103,7 @@ Each scenario breaks the named primitives from the start, for every party. "Ed25
 - (a) Except Bob's reply to an *unsigned* initiator: the attacker who impersonates Alice reads the reply meant for her. Same cause as (b).
 - (b) Expected: without the initiator signature Bob authenticates Alice only through DH1 (SPEC §26.3–§26.4), the deniability trade-off. (c) With REQSIG Bob never accepts an unsigned message, and every property holds under an active quantum attacker.
 - (d) True here because ML-KEM still holds. With Ed25519/X25519 **and** ML-KEM broken Q7 is false even though ML-DSA holds: the attacker replays Bob's genuine signed prekeys, computes SK and answers as Bob.
-- Every event carries the Triple Ratchet bit as well, so Q5–Q7 also prove agreement on the session kind (no PQ downgrade) in v2.
+- Every event carries the Triple Ratchet bit as well, so Q5–Q7 also prove agreement on the session kind (no PQ downgrade) in v2. The padded-session bit (`0x08`, Phase 6) is in the same flags byte and so in TH, but it is not in either model yet: no downgrade of padding is not machine-checked.
 - **TH in the AD is not needed.** TH is in the KDF info, so SK binds the whole transcript, and Q5/Q7 prove agreement on TH and SK. Adding TH to the AD would add nothing these proofs can see.
 
 **Identity upgrade (`identity_upgrade.pvm`, SPEC §26.6).** Alice re-pins Bob's classic key to a hybrid key only if Bob made that upgrade: proven with nothing broken and with ML-DSA broken; fails with Ed25519 broken (the documented limit: upgrade before quantum computers arrive). Nobody can graft another user's ML-DSA key onto Bob's Ed25519 key, even with Ed25519 broken: proven in all three.
@@ -134,7 +134,7 @@ Scope: the handshake only. REQSIG, the Triple Ratchet bit and the identity upgra
 | `replay_without_opk`: with nothing revealed, Bob accepts the same signed message twice (no one-time prekey; the `handshake_id` cache is the defence) | ✅ trace |
 | `auth_alice`: Alice's confirmed session ⇒ Bob accepted the same one, under the same condition as `secrecy_alice` | ✅ |
 
-Both tools agree on every property they share, including that Alice's view of Bob needs ML-KEM or X25519 (`auth_alice`'s condition does not mention ML-DSA). Tamarin's per-key conditions are finer than ProVerif's scenarios; for example the unsigned lemma tolerates every leak except Alice's X25519 identity key and Bob's signed prekey (the latter is key-compromise impersonation, as in X3DH).
+Both tools agree on every property they share, including that Alice's view of Bob needs ML-KEM or X25519: in `auth_alice`'s condition ML-DSA appears only together with Bob's Ed25519 key (both halves leaked, so the attacker can sign its own KEM prekey), never on its own. Tamarin's per-key conditions are finer than ProVerif's scenarios; for example the unsigned lemma tolerates every leak except Alice's X25519 identity key and Bob's signed prekey (the latter is key-compromise impersonation, as in X3DH).
 
 ### Kani, Rust parsing core (`src/verification.rs`)
 
