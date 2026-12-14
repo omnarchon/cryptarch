@@ -15,9 +15,11 @@ All notable changes are listed here. The format follows
   adapter and a browser demo. A separate Cargo workspace: the core crate
   is unchanged.
 - **Safe restores:** saved sessions and prekey stores carry an
-  authenticated save counter; `import_encrypted(key, blob, min_generation)`
-  refuses an older blob (`StaleState`), which would otherwise reuse message
-  keys and nonces. Rotation deletes signed and last-resort prekeys older
+  authenticated save marker (a random id fixed at creation and a save
+  counter); `import_encrypted(key, blob, last_save_marker)` refuses an
+  older blob, or a blob of an earlier session with the same contact
+  (`StaleState`), which would otherwise reuse message keys and nonces.
+  `decrypt` and `accept_session` return no plaintext for cover messages. Rotation deletes signed and last-resort prekeys older
   than one rotation. Secret buffers are wiped across the UniFFI and Wasm
   boundaries.
 - **Budgets in CI:** a full hybrid handshake plus post-quantum-ratchet

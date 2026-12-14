@@ -12,10 +12,12 @@
 // files likely hold the wrapping key too, and script running in the page
 // can still *use* the key, so it is no defence against XSS.
 //
-// Save counters: `Session` and `PreKeyStore` blobs carry a generation that
-// `load` checks against `minGeneration`. Anything stored here is restored
-// together with the blobs when a whole profile is restored, so keep the
-// newest generation somewhere that is not (for example, your server).
+// Save markers: `Session` and `PreKeyStore` blobs carry a save marker (a
+// random id and a counter) that `load` checks against the marker you pass.
+// `save` returns the new marker; record it. Anything stored here is
+// restored together with the blobs when a whole profile is restored, so
+// this adapter cannot keep the markers itself: keep them somewhere that is
+// not rolled back with the profile (for example, your server).
 
 const BLOBS = "blobs";
 const KEYS = "keys";
@@ -125,20 +127,29 @@ export class PqIndexedDbStore {
     return this._readStorageKey();
   }
 
-  /** Save an Identity, PreKeyStore or Session under `name`. */
+  /**
+   * Save an Identity, PreKeyStore or Session under `name`. Returns the
+   * object's save marker (a Uint8Array; `undefined` for an Identity):
+   * record it where restores cannot roll it back, and pass it to `load`.
+   */
   async save(name, object, storageKey) {
-    await this.put(name, object.exportEncrypted(storageKey));
+    const blob = object.exportEncrypted(storageKey);
+    const marker = typeof object.saveMarker === "function" ? object.saveMarker() : undefined;
+    await this.put(name, blob);
+    return marker;
   }
 
   /**
    * Load an object saved with `save`: pass its class (Identity,
    * PreKeyStore or Session). Returns `undefined` if nothing is saved.
-   * For sessions and prekey stores, `minGeneration` is the newest save
-   * counter you recorded (see the note at the top); an older blob throws
-   * a PqError with kind "StaleState".
+   * For sessions and prekey stores, `lastSaveMarker` is required: the
+   * marker the last `save` returned (see the note at the top), or `null`
+   * if you have none. An older blob, or one of another session or store,
+   * throws a PqError with kind "StaleState". Leaving it out throws a
+   * PqError with kind "InvalidArgument" rather than skipping the check.
    */
-  async load(name, cls, storageKey, minGeneration = 0) {
+  async load(name, cls, storageKey, lastSaveMarker) {
     const blob = await this.get(name);
-    return blob === undefined ? undefined : cls.importEncrypted(storageKey, blob, minGeneration);
+    return blob === undefined ? undefined : cls.importEncrypted(storageKey, blob, lastSaveMarker);
   }
 }

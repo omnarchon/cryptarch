@@ -11,10 +11,14 @@
  *    output PqBytes must be empty ({0} or freed), or the call fails with
  *    PQ_ERROR_INVALID_ARGUMENT instead of leaking what it held.
  *  - Every fixed-size output buffer comes with its length.
- *  - Saved sessions and prekey stores carry a save counter (*_generation).
- *    Keep the newest value where backups cannot roll it back and pass it to
- *    *_import: restoring an older blob would reuse message keys, so it fails
- *    with PQ_ERROR_STALE_STATE.
+ *  - Saved sessions and prekey stores carry a save marker (*_save_marker):
+ *    a random id fixed at creation and a counter. After each save, keep the
+ *    marker where backups cannot roll it back and pass it to *_import:
+ *    restoring an older blob, or one of an earlier session with the same
+ *    contact, would reuse message keys, so it fails with
+ *    PQ_ERROR_STALE_STATE.
+ *  - Decrypting a cover message succeeds with *out_is_cover true and no
+ *    plaintext: show nothing.
  *  - Input pointers may be NULL only when their length is 0.
  *  - On error nothing is written to the output parameters.
  */
@@ -45,6 +49,11 @@
  * Length of a safety number in digits, without the terminating NUL.
  */
 #define PQ_SAFETY_NUMBER_LEN 60
+
+/**
+ * Length of a save marker ([`pq_session_save_marker`]).
+ */
+#define PQ_SAVE_MARKER_LEN 24
 
 /**
  * Everything that can go wrong, with codes that are stable across every
@@ -141,8 +150,9 @@ enum PqError
    */
   PQ_ERROR_INVALID_ARGUMENT = 20,
   /**
-   * The saved state is older than the newest one saved (its save counter
-   * is below the minimum given). Restoring it would reuse message keys;
+   * The saved state is not the newest one saved: its save counter is
+   * below the save marker given, or it belongs to another session or
+   * store than the marker's. Restoring it would reuse message keys;
    * start a new session with this contact instead.
    */
   PQ_ERROR_STALE_STATE = 21,
@@ -232,8 +242,8 @@ typedef struct PqUpload PqUpload;
  * The private half of a user's prekeys. Lives on the user's device only;
  * save it with [`Self::export_encrypted`] after every change (creating it,
  * adding keys, rotating, and **after every [`accept_session`]**, which
- * deletes the one-time prekey it used), and keep [`Self::generation`] for
- * the next import.
+ * deletes the one-time prekey it used), and keep [`Self::save_marker`]
+ * for the next import.
  */
 typedef struct PqPreKeyStore PqPreKeyStore;
 
@@ -242,7 +252,7 @@ typedef struct PqPreKeyStore PqPreKeyStore;
  *
  * Save it with [`Self::export_encrypted`] after **every** `encrypt` and
  * `decrypt` (before sending what `encrypt` returned), overwriting the
- * previous blob, and keep [`Self::generation`] somewhere backups cannot
+ * previous blob, and keep [`Self::save_marker`] somewhere backups cannot
  * roll back.
  */
 typedef struct PqSession PqSession;
@@ -369,22 +379,26 @@ uint32_t pq_prekeys_new(const struct PqIdentity *identity,
                         struct PqPreKeyStore **out_store);
 
 /**
- * Restore prekeys saved with [`pq_prekeys_export`]. `min_generation` is
- * the [`pq_prekeys_generation`] of the newest blob saved (kept where
- * backups cannot roll it back), or 0; an older blob gives
- * `PQ_ERROR_STALE_STATE`.
+ * Restore prekeys saved with [`pq_prekeys_export`]. `last_save_marker`
+ * is the [`pq_prekeys_save_marker`] of the newest blob saved (kept where
+ * backups cannot roll it back), or NULL with length 0 if there is none;
+ * an older blob, or one of another store, gives `PQ_ERROR_STALE_STATE`.
  */
 uint32_t pq_prekeys_import(const uint8_t *key,
                            size_t key_len,
                            const uint8_t *blob,
                            size_t blob_len,
-                           uint64_t min_generation,
+                           const uint8_t *last_save_marker,
+                           size_t last_save_marker_len,
                            struct PqPreKeyStore **out_store);
 
 /**
- * The prekey store's save counter (goes up with every change).
+ * The prekey store's save marker (its id and a counter that goes up with
+ * every change), into `out_marker` of at least `PQ_SAVE_MARKER_LEN` bytes.
  */
-uint32_t pq_prekeys_generation(const struct PqPreKeyStore *store, uint64_t *out_generation);
+uint32_t pq_prekeys_save_marker(const struct PqPreKeyStore *store,
+                                uint8_t *out_marker,
+                                size_t out_marker_len);
 
 /**
  * Encrypt the private prekeys for storage. Do this after every change,
@@ -463,8 +477,9 @@ uint32_t pq_session_initiate(const struct PqIdentity *identity,
                              struct PqBytes *out_message);
 
 /**
- * Accept a session from a prekey message; returns its plaintext. Save the
- * prekey store afterwards.
+ * Accept a session from a prekey message; returns its plaintext. If the
+ * message was a cover message, `*out_is_cover` is true and `out_plaintext`
+ * stays empty. Save the session and the prekey store afterwards.
  */
 uint32_t pq_session_accept(const struct PqIdentity *identity,
                            const struct PqPreKeyStore *store,
@@ -472,7 +487,8 @@ uint32_t pq_session_accept(const struct PqIdentity *identity,
                            size_t message_len,
                            const struct PqSessionOptions *options,
                            struct PqSession **out_session,
-                           struct PqBytes *out_plaintext);
+                           struct PqBytes *out_plaintext,
+                           bool *out_is_cover);
 
 /**
  * Encrypt a message. Save the session afterwards.
@@ -483,13 +499,15 @@ uint32_t pq_session_encrypt(const struct PqSession *session,
                             struct PqBytes *out_message);
 
 /**
- * Decrypt a message. On error the session is unchanged. Save the session
- * afterwards.
+ * Decrypt a message. If it was a cover message, `*out_is_cover` is true
+ * and `out_plaintext` stays empty (show nothing). On error the session is
+ * unchanged and nothing is written. Save the session afterwards.
  */
 uint32_t pq_session_decrypt(const struct PqSession *session,
                             const uint8_t *message,
                             size_t message_len,
-                            struct PqBytes *out_plaintext);
+                            struct PqBytes *out_plaintext,
+                            bool *out_is_cover);
 
 /**
  * Encrypt a cover message that looks like a real `len`-byte message on the
@@ -498,17 +516,6 @@ uint32_t pq_session_decrypt(const struct PqSession *session,
 uint32_t pq_session_encrypt_cover(const struct PqSession *session,
                                   uint32_t len,
                                   struct PqBytes *out_message);
-
-/**
- * Decrypt a message and say whether it was a cover message: then
- * `*out_is_cover` is true and `out_plaintext` stays empty. Save the
- * session afterwards.
- */
-uint32_t pq_session_decrypt_received(const struct PqSession *session,
-                                     const uint8_t *message,
-                                     size_t message_len,
-                                     struct PqBytes *out_plaintext,
-                                     bool *out_is_cover);
 
 /**
  * Whether the session pads its messages (and can send cover messages).
@@ -524,22 +531,30 @@ uint32_t pq_session_export(const struct PqSession *session,
                            struct PqBytes *out_blob);
 
 /**
- * Restore a session saved with [`pq_session_export`]. `min_generation` is
- * the [`pq_session_generation`] of the newest blob saved for this contact,
- * kept where backups cannot roll it back. An older blob gives
+ * Restore a session saved with [`pq_session_export`]. `last_save_marker`
+ * is the [`pq_session_save_marker`] of the newest blob saved for this
+ * contact, kept where backups cannot roll it back, or NULL with length 0
+ * if there is none. An older blob, or a blob of any other session (an
+ * earlier one with this contact, or one with someone else), gives
  * `PQ_ERROR_STALE_STATE`: continuing from it would reuse message keys.
  */
 uint32_t pq_session_import(const uint8_t *key,
                            size_t key_len,
                            const uint8_t *blob,
                            size_t blob_len,
-                           uint64_t min_generation,
+                           const uint8_t *last_save_marker,
+                           size_t last_save_marker_len,
                            struct PqSession **out_session);
 
 /**
- * The session's save counter (goes up with every encrypt and decrypt).
+ * The session's save marker (its random id and a counter that goes up
+ * with every encrypt and decrypt), into `out_marker` of at least
+ * `PQ_SAVE_MARKER_LEN` bytes. Store it for this contact after each save,
+ * replacing the marker of any earlier session with them.
  */
-uint32_t pq_session_generation(const struct PqSession *session, uint64_t *out_generation);
+uint32_t pq_session_save_marker(const struct PqSession *session,
+                                uint8_t *out_marker,
+                                size_t out_marker_len);
 
 /**
  * Whether the initiator signed the handshake with its hybrid identity.

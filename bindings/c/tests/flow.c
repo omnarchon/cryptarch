@@ -43,18 +43,19 @@ int main(void) {
     /* Alice starts a session; Bob accepts it. */
     PqSession *a = NULL, *b = NULL;
     PqBytes msg = {0}, pt = {0};
+    bool cover = true;
     const char *hello = "hi Bob";
     OK(pq_session_initiate(alice, bundle, bundle_len, (const uint8_t *)hello, strlen(hello), NULL, &a, &msg));
     OK(pq_message_kind(msg.ptr, msg.len, &kind));
     CHECK(kind == PQ_MESSAGE_KIND_PRE_KEY_MESSAGE);
-    OK(pq_session_accept(bob, prekeys, msg.ptr, msg.len, NULL, &b, &pt));
-    CHECK(bytes_eq(&pt, hello));
+    OK(pq_session_accept(bob, prekeys, msg.ptr, msg.len, NULL, &b, &pt, &cover));
+    CHECK(!cover && bytes_eq(&pt, hello));
     pq_bytes_free(&pt);
     CHECK(pt.ptr == NULL && pt.len == 0);
 
     /* The same prekey message cannot start a second session. */
     PqSession *dup = NULL;
-    CHECK(pq_session_accept(bob, prekeys, msg.ptr, msg.len, NULL, &dup, &pt) == PQ_ERROR_UNKNOWN_PRE_KEY);
+    CHECK(pq_session_accept(bob, prekeys, msg.ptr, msg.len, NULL, &dup, &pt, &cover) == PQ_ERROR_UNKNOWN_PRE_KEY);
     CHECK(dup == NULL && pt.ptr == NULL);
     pq_bytes_free(&msg);
 
@@ -81,49 +82,51 @@ int main(void) {
     /* Reply, replay, forgery. */
     const char *reply = "hi Alice";
     OK(pq_session_encrypt(b, (const uint8_t *)reply, strlen(reply), &msg));
-    OK(pq_session_decrypt(a, msg.ptr, msg.len, &pt));
+    OK(pq_session_decrypt(a, msg.ptr, msg.len, &pt, &cover));
     CHECK(bytes_eq(&pt, reply));
     /* A filled PqBytes is refused as an output rather than leaked. */
     PqBytes filled = pt;
     CHECK(pq_session_encrypt(a, (const uint8_t *)"y", 1, &pt) == PQ_ERROR_INVALID_ARGUMENT);
     CHECK(pt.ptr == filled.ptr && pt.len == filled.len);
     pq_bytes_free(&pt);
-    CHECK(pq_session_decrypt(a, msg.ptr, msg.len, &pt) == PQ_ERROR_DUPLICATE_MESSAGE);
+    CHECK(pq_session_decrypt(a, msg.ptr, msg.len, &pt, &cover) == PQ_ERROR_DUPLICATE_MESSAGE);
     pq_bytes_free(&msg);
     OK(pq_session_encrypt(a, (const uint8_t *)"x", 1, &msg));
     msg.ptr[msg.len - 1] ^= 1;
-    CHECK(pq_session_decrypt(b, msg.ptr, msg.len, &pt) == PQ_ERROR_DECRYPT);
+    CHECK(pq_session_decrypt(b, msg.ptr, msg.len, &pt, &cover) == PQ_ERROR_DECRYPT);
     pq_bytes_free(&msg);
 
     /* Save and restore a session and an identity. */
     PqBytes blob = {0}, old_blob = {0};
-    uint64_t generation = 0;
+    uint8_t marker[PQ_SAVE_MARKER_LEN];
     OK(pq_session_export(a, key, sizeof key, &old_blob));
     OK(pq_session_encrypt(a, (const uint8_t *)"z", 1, &msg));
-    OK(pq_session_decrypt(b, msg.ptr, msg.len, &pt));
+    OK(pq_session_decrypt(b, msg.ptr, msg.len, &pt, &cover));
     pq_bytes_free(&msg);
     pq_bytes_free(&pt);
     OK(pq_session_export(a, key, sizeof key, &blob));
-    OK(pq_session_generation(a, &generation));
+    OK(pq_session_save_marker(a, marker, sizeof marker));
+    CHECK(pq_session_save_marker(a, marker, sizeof marker - 1) == PQ_ERROR_INVALID_LENGTH);
     PqSession *a2 = NULL;
-    OK(pq_session_import(key, sizeof key, blob.ptr, blob.len, generation, &a2));
+    OK(pq_session_import(key, sizeof key, blob.ptr, blob.len, marker, sizeof marker, &a2));
     /* An older blob would reuse message keys: refused. */
-    CHECK(pq_session_import(key, sizeof key, old_blob.ptr, old_blob.len, generation, &dup) == PQ_ERROR_STALE_STATE);
+    CHECK(pq_session_import(key, sizeof key, old_blob.ptr, old_blob.len, marker, sizeof marker, &dup) == PQ_ERROR_STALE_STATE);
     CHECK(dup == NULL);
-    CHECK(pq_session_import(key, 31, blob.ptr, blob.len, 0, &dup) == PQ_ERROR_INVALID_STORAGE_KEY);
+    CHECK(pq_session_import(key, sizeof key, blob.ptr, blob.len, marker, 5, &dup) == PQ_ERROR_INVALID_ARGUMENT);
+    CHECK(pq_session_import(key, 31, blob.ptr, blob.len, NULL, 0, &dup) == PQ_ERROR_INVALID_STORAGE_KEY);
     pq_bytes_free(&blob);
     pq_bytes_free(&old_blob);
 
     OK(pq_prekeys_export(prekeys, key, sizeof key, &blob));
-    OK(pq_prekeys_generation(prekeys, &generation));
+    OK(pq_prekeys_save_marker(prekeys, marker, sizeof marker));
     PqPreKeyStore *prekeys2 = NULL;
-    OK(pq_prekeys_import(key, sizeof key, blob.ptr, blob.len, generation, &prekeys2));
+    OK(pq_prekeys_import(key, sizeof key, blob.ptr, blob.len, marker, sizeof marker, &prekeys2));
     pq_bytes_free(&blob);
     OK(pq_prekeys_remaining(prekeys2, &left));
     CHECK(left == 2);
     pq_prekeys_free(prekeys2);
     OK(pq_session_encrypt(a2, (const uint8_t *)"restored", 8, &msg));
-    OK(pq_session_decrypt(b, msg.ptr, msg.len, &pt));
+    OK(pq_session_decrypt(b, msg.ptr, msg.len, &pt, &cover));
     CHECK(bytes_eq(&pt, "restored"));
     pq_bytes_free(&pt);
     pq_bytes_free(&msg);
@@ -145,7 +148,7 @@ int main(void) {
     PqSession *pa = NULL, *pb = NULL;
     OK(pq_upload_bundle(upload, 1, &bundle, &bundle_len));
     OK(pq_session_initiate(alice, bundle, bundle_len, (const uint8_t *)"pq", 2, &opts, &pa, &msg));
-    OK(pq_session_accept(bob, prekeys, msg.ptr, msg.len, &strict, &pb, &pt));
+    OK(pq_session_accept(bob, prekeys, msg.ptr, msg.len, &strict, &pb, &pt, &cover));
     pq_bytes_free(&msg);
     pq_bytes_free(&pt);
     bool pq = false;
@@ -153,22 +156,22 @@ int main(void) {
     CHECK(pq);
     for (int i = 0; i < 10; i++) {
         OK(pq_session_encrypt(i % 2 ? pa : pb, (const uint8_t *)"ping", 4, &msg));
-        OK(pq_session_decrypt(i % 2 ? pb : pa, msg.ptr, msg.len, &pt));
+        OK(pq_session_decrypt(i % 2 ? pb : pa, msg.ptr, msg.len, &pt, &cover));
         CHECK(bytes_eq(&pt, "ping"));
         pq_bytes_free(&msg);
         pq_bytes_free(&pt);
     }
 
     /* Cover messages look like real ones but are reported as cover. */
-    bool padded = false, cover = false;
+    bool padded = false;
     OK(pq_session_is_padded(pa, &padded));
     CHECK(padded);
     OK(pq_session_encrypt_cover(pa, 4, &msg));
-    OK(pq_session_decrypt_received(pb, msg.ptr, msg.len, &pt, &cover));
+    OK(pq_session_decrypt(pb, msg.ptr, msg.len, &pt, &cover));
     CHECK(cover && pt.ptr == NULL);
     pq_bytes_free(&msg);
     OK(pq_session_encrypt(pa, (const uint8_t *)"real", 4, &msg));
-    OK(pq_session_decrypt_received(pb, msg.ptr, msg.len, &pt, &cover));
+    OK(pq_session_decrypt(pb, msg.ptr, msg.len, &pt, &cover));
     CHECK(!cover && bytes_eq(&pt, "real"));
     pq_bytes_free(&msg);
     pq_bytes_free(&pt);

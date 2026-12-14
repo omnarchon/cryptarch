@@ -47,10 +47,15 @@ test("conversation, errors and storage", () => {
 
   const key = pq.generateStorageKey();
   assert.equal(key.length, 32);
-  const a2 = Session.importEncrypted(key, a.exportEncrypted(key), a.generation());
+  const a2 = Session.importEncrypted(key, a.exportEncrypted(key), a.saveMarker());
+  assert.equal(a.saveMarker().length, 24);
   assert.equal(dec(b.decrypt(a2.encrypt(enc("restored")))), "restored");
-  assert.throws(() => Session.importEncrypted(key.slice(1), new Uint8Array(), 0), (e) => e.kind === "InvalidStorageKey");
-  assert.throws(() => Session.importEncrypted(key, a.exportEncrypted(key), -1), (e) => e.kind === "InvalidArgument");
+  assert.throws(() => Session.importEncrypted(key.slice(1), new Uint8Array(), null), (e) => e.kind === "InvalidStorageKey");
+  // Re-review N3: a missing or wrongly typed marker is refused, not skipped.
+  for (const bad of [undefined, 0, [1, 2], a.saveMarker().slice(1)]) {
+    assert.throws(() => Session.importEncrypted(key, a.exportEncrypted(key), bad), (e) => e.kind === "InvalidArgument", String(bad));
+  }
+  assert.ok(Session.importEncrypted(key, a.exportEncrypted(key), null));
 });
 
 // Review H1: an older blob would reuse message keys; it is refused.
@@ -62,10 +67,14 @@ test("restoring an older session blob is refused", () => {
   const key = pq.generateStorageKey();
   const old = s.session.exportEncrypted(key);
   s.session.encrypt(enc("secret one"));
-  const newest = s.session.generation();
-  assert.ok(newest > 0);
+  const newest = s.session.saveMarker();
   assert.throws(() => Session.importEncrypted(key, old, newest), (e) => e.kind === "StaleState" && e.code === 21);
   assert.ok(Session.importEncrypted(key, s.session.exportEncrypted(key), newest));
+
+  // Re-review N1: a backup of an earlier session with the same contact is
+  // refused once the app records the new session's marker.
+  const again = Session.initiate(alice, upload.bundles[1], enc("hi again"));
+  assert.throws(() => Session.importEncrypted(key, old, again.session.saveMarker()), (e) => e.kind === "StaleState");
 });
 
 // Review M1: options fail closed.
@@ -108,8 +117,14 @@ test("post-quantum ratchet, signed handshake and pinning", () => {
   }
   // Cover messages (Phase 6).
   assert.ok(s.session.isPadded());
-  assert.equal(r.session.decryptReceived(s.session.encryptCover(10)), undefined);
-  assert.equal(dec(r.session.decryptReceived(s.session.encrypt(enc("real")))), "real");
+  assert.equal(r.session.decrypt(s.session.encryptCover(10)), undefined);
+  assert.equal(dec(r.session.decrypt(s.session.encrypt(enc("real")))), "real");
+  // Re-review N5: a cover prekey message that arrives first starts a
+  // session with no plaintext.
+  const c = Session.initiate(alice, upload.bundles[2], enc("lost"));
+  const first = Session.accept(bob, prekeys, c.session.encryptCover(4));
+  assert.equal(first.plaintext, undefined);
+  assert.equal(dec(first.session.decrypt(c.session.encrypt(enc("real")))), "real");
   assert.throws(
     () => Session.initiate(alice, upload.lastResortBundle, enc("x"), { pinnedPeer: alice.publicKey() }),
     (e) => e.kind === "IdentityChanged",
@@ -134,9 +149,12 @@ test("IndexedDB adapter keeps state across a restart", async () => {
 
   const s = Session.initiate(alice, upload.bundles[0], enc("hello"));
   const r = Session.accept(bob, prekeys, s.message);
-  await db.save("identity", bob, key);
-  await db.save("prekeys", prekeys, key);
-  await db.save("session:alice", r.session, key);
+  assert.equal(await db.save("identity", bob, key), undefined);
+  const prekeysMarker = await db.save("prekeys", prekeys, key);
+  const oldSession = r.session.exportEncrypted(key);
+  r.session.encrypt(enc("one more"));
+  const sessionMarker = await db.save("session:alice", r.session, key);
+  assert.deepEqual(sessionMarker, r.session.saveMarker());
   assert.deepEqual((await db.names()).sort(), ["identity", "prekeys", "session:alice"]);
   db.close();
 
@@ -146,10 +164,15 @@ test("IndexedDB adapter keeps state across a restart", async () => {
   assert.deepEqual(key2, key);
   const bob2 = await db.load("identity", Identity, key2);
   assert.deepEqual(bob2.publicKey(), bob.publicKey());
-  assert.equal((await db.load("prekeys", PreKeyStore, key2, prekeys.generation())).oneTimePrekeysRemaining(), 2);
-  const session = await db.load("session:alice", Session, key2, r.session.generation());
+  assert.equal((await db.load("prekeys", PreKeyStore, key2, prekeysMarker)).oneTimePrekeysRemaining(), 2);
+  // Re-review N3: load without a marker is refused, and a rolled-back blob
+  // is caught.
+  await assert.rejects(db.load("session:alice", Session, key2), (e) => e.kind === "InvalidArgument");
+  await db.put("session:old", oldSession);
+  await assert.rejects(db.load("session:old", Session, key2, sessionMarker), (e) => e.kind === "StaleState");
+  const session = await db.load("session:alice", Session, key2, sessionMarker);
   assert.equal(dec(session.decrypt(s.session.encrypt(enc("after restart")))), "after restart");
-  assert.equal(await db.load("missing", Session, key2), undefined);
+  assert.equal(await db.load("missing", Session, key2, null), undefined);
   await db.delete("session:alice");
   assert.equal(await db.get("session:alice"), undefined);
   db.close();

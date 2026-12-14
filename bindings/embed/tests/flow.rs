@@ -17,6 +17,11 @@ fn setup() -> (Arc<Identity>, Arc<Identity>, Arc<PreKeyStore>, PreKeyUpload) {
     (alice, bob, store, upload)
 }
 
+/// The plaintext of a real (not cover) message.
+fn text(m: Option<SecretBytes>) -> Vec<u8> {
+    m.expect("a real message, not cover").to_vec()
+}
+
 fn opts() -> SessionOptions {
     SessionOptions::default()
 }
@@ -32,7 +37,7 @@ fn conversation_and_storage() -> Result<()> {
     let started = initiate_session(&alice, upload.bundles[0].clone(), s(b"hi Bob"), opts())?;
     assert_eq!(message_kind(started.message.clone())?, MessageKind::PreKeyMessage);
     let accepted = accept_session(&bob, &store, started.message, opts())?;
-    assert_eq!(accepted.plaintext.as_slice(), b"hi Bob");
+    assert_eq!(text(accepted.plaintext), b"hi Bob");
     assert_eq!(store.one_time_prekeys_remaining()?, 2);
 
     let (a, b) = (started.session, accepted.session);
@@ -43,38 +48,48 @@ fn conversation_and_storage() -> Result<()> {
 
     let reply = b.encrypt(s(b"hi Alice"))?;
     assert_eq!(message_kind(reply.clone())?, MessageKind::Message);
-    assert_eq!(a.decrypt(reply.clone())?.as_slice(), b"hi Alice");
+    assert_eq!(text(a.decrypt(reply.clone())?), b"hi Alice");
     assert_eq!(a.decrypt(reply), Err(PqError::DuplicateMessage));
 
     // Save and restore everything.
     let key = generate_storage_key();
     assert_eq!(key.len(), STORAGE_KEY_LEN);
-    let a2 = Session::import_encrypted(key.clone(), a.export_encrypted(key.clone())?, a.generation()?)?;
-    assert_eq!(a2.generation()?, a.generation()?);
+    let a2 = Session::import_encrypted(key.clone(), a.export_encrypted(key.clone())?, Some(a.save_marker()?))?;
+    assert_eq!(a2.save_marker()?, a.save_marker()?);
+    assert_eq!(a.save_marker()?.len(), SAVE_MARKER_LEN);
     let bob2 = Identity::import_encrypted(key.clone(), bob.export_encrypted(key.clone())?)?;
     assert_eq!(bob2.public_key(), bob.public_key());
-    let store2 = PreKeyStore::import_encrypted(key.clone(), store.export_encrypted(key.clone())?, store.generation()?)?;
+    let store2 =
+        PreKeyStore::import_encrypted(key.clone(), store.export_encrypted(key.clone())?, Some(store.save_marker()?))?;
     assert_eq!(store2.one_time_prekeys_remaining()?, 2);
     let m = a2.encrypt(s(b"after restore"))?;
-    assert_eq!(b.decrypt(m)?.as_slice(), b"after restore");
+    assert_eq!(text(b.decrypt(m)?), b"after restore");
 
     // Wrong keys and bad input.
-    assert_eq!(Session::import_encrypted(s(&[0; 31]), vec![], 0).err(), Some(PqError::InvalidStorageKey));
+    assert_eq!(Session::import_encrypted(s(&[0; 31]), vec![], None).err(), Some(PqError::InvalidStorageKey));
     assert_eq!(
-        Session::import_encrypted(generate_storage_key(), a.export_encrypted(key.clone())?, 0).err(),
+        Session::import_encrypted(generate_storage_key(), a.export_encrypted(key.clone())?, None).err(),
         Some(PqError::Decrypt)
     );
     let mut forged = a2.encrypt(s(b"x"))?;
     *forged.last_mut().expect("nonempty") ^= 1;
     assert_eq!(b.decrypt(forged), Err(PqError::Decrypt));
     // A session blob is not a prekey blob.
-    assert_eq!(PreKeyStore::import_encrypted(key.clone(), a.export_encrypted(key)?, 0).err(), Some(PqError::Malformed));
+    assert_eq!(
+        PreKeyStore::import_encrypted(key.clone(), a.export_encrypted(key.clone())?, None).err(),
+        Some(PqError::Malformed)
+    );
+    // A save marker has a fixed length.
+    assert_eq!(
+        Session::import_encrypted(key.clone(), a.export_encrypted(key)?, Some(vec![0; SAVE_MARKER_LEN - 1])).err(),
+        Some(PqError::InvalidArgument)
+    );
     Ok(())
 }
 
 /// Security review of PR 8, H1: an older blob would reuse message keys and
 /// nonces (c1 XOR c2 = p1 XOR p2). It is refused once the app passes the
-/// newest generation it saved.
+/// save marker of the newest blob it saved.
 #[test]
 fn restoring_an_older_session_blob_is_refused() -> Result<()> {
     let (alice, bob, store, upload) = setup();
@@ -85,19 +100,64 @@ fn restoring_an_older_session_blob_is_refused() -> Result<()> {
 
     let key = generate_storage_key();
     let old = a.export_encrypted(key.clone())?;
-    let old_generation = a.generation()?;
+    let old_marker = a.save_marker()?;
     let _c1 = a.encrypt(s(b"first secret"))?;
-    let newest = a.generation()?;
-    assert!(newest > old_generation);
+    let newest = a.save_marker()?;
+    assert_ne!(newest, old_marker);
+    assert_eq!(newest[..16], old_marker[..16], "same session, same id");
     let saved = a.export_encrypted(key.clone())?;
 
-    assert_eq!(Session::import_encrypted(key.clone(), old.clone(), newest).err(), Some(PqError::StaleState));
-    assert!(Session::import_encrypted(key.clone(), saved, newest).is_ok());
+    assert_eq!(
+        Session::import_encrypted(key.clone(), old.clone(), Some(newest.clone())).err(),
+        Some(PqError::StaleState)
+    );
+    assert!(Session::import_encrypted(key.clone(), saved, Some(newest.clone())).is_ok());
 
-    // The counter is authenticated: raising it in the blob breaks the MAC.
-    let mut bumped = old;
-    bumped[12] ^= 0x80;
-    assert_eq!(Session::import_encrypted(key, bumped, newest).err(), Some(PqError::Decrypt));
+    // The id and counter are authenticated: changing either in the blob
+    // breaks the MAC. (The counter's last byte is at 5 + 16 + 7.)
+    for at in [5, 28] {
+        let mut bumped = old.clone();
+        bumped[at] ^= 0x80;
+        assert_eq!(Session::import_encrypted(key.clone(), bumped, Some(newest.clone())).err(), Some(PqError::Decrypt));
+    }
+    Ok(())
+}
+
+/// Re-review of PR 8, N1: after a new session with the same contact, a
+/// backup of the earlier session must still be refused, even though the
+/// new session's counter is small.
+#[test]
+fn a_backup_of_an_earlier_session_is_refused() -> Result<()> {
+    let (alice, bob, store, upload) = setup();
+    let key = generate_storage_key();
+    let first = initiate_session(&alice, upload.bundles[0].clone(), s(b"hi"), opts())?;
+    for _ in 0..5 {
+        first.session.encrypt(s(b"more"))?;
+    }
+    let backup = first.session.export_encrypted(key.clone())?;
+
+    // A new session replaces it, and the app stores the new marker.
+    let second = initiate_session(&alice, upload.bundles[1].clone(), s(b"hi again"), opts())?;
+    let marker = second.session.save_marker()?;
+    assert_eq!(Session::import_encrypted(key.clone(), backup, Some(marker.clone())).err(), Some(PqError::StaleState));
+
+    // Re-review N2: a blob saved for another contact does not load under
+    // this contact's marker either.
+    let carol_upload = PreKeyStore::new(&bob, 1)?.upload(&bob)?;
+    let other = initiate_session(&alice, carol_upload.bundles[0].clone(), s(b"x"), opts())?;
+    for _ in 0..10 {
+        other.session.encrypt(s(b"more"))?;
+    }
+    let other_blob = other.session.export_encrypted(key.clone())?;
+    assert_eq!(Session::import_encrypted(key.clone(), other_blob, Some(marker)).err(), Some(PqError::StaleState));
+
+    // And a new prekey store's marker refuses an earlier store's blob.
+    let old_store = store.export_encrypted(key.clone())?;
+    let new_store = PreKeyStore::new(&bob, 1)?;
+    assert_eq!(
+        PreKeyStore::import_encrypted(key, old_store, Some(new_store.save_marker()?)).err(),
+        Some(PqError::StaleState)
+    );
     Ok(())
 }
 
@@ -108,8 +168,8 @@ fn restoring_an_older_prekey_store_is_refused() -> Result<()> {
     let old = store.export_encrypted(key.clone())?;
     let st = initiate_session(&alice, upload.bundles[0].clone(), s(b"hi"), opts())?;
     accept_session(&bob, &store, st.message, opts())?;
-    let newest = store.generation()?;
-    assert_eq!(PreKeyStore::import_encrypted(key, old, newest).err(), Some(PqError::StaleState));
+    let newest = store.save_marker()?;
+    assert_eq!(PreKeyStore::import_encrypted(key, old, Some(newest)).err(), Some(PqError::StaleState));
     Ok(())
 }
 
@@ -123,7 +183,7 @@ fn one_time_bundles_are_single_use_and_last_resort_works() -> Result<()> {
 
     for _ in 0..3 {
         let st = initiate_session(&alice, upload.last_resort_bundle.clone(), s(b"lr"), opts())?;
-        assert_eq!(accept_session(&bob, &store, st.message, opts())?.plaintext.as_slice(), b"lr");
+        assert_eq!(text(accept_session(&bob, &store, st.message, opts())?.plaintext), b"lr");
     }
     Ok(())
 }
@@ -156,7 +216,8 @@ fn rotation_deletes_old_signed_and_last_resort_prekeys() -> Result<()> {
     let second_lr = store.upload(&bob)?.last_resort_bundle;
 
     // Save and restore between rotations: the history survives.
-    let store = PreKeyStore::import_encrypted(key.clone(), store.export_encrypted(key.clone())?, store.generation()?)?;
+    let store =
+        PreKeyStore::import_encrypted(key.clone(), store.export_encrypted(key.clone())?, Some(store.save_marker()?))?;
     let size_before = store.export_encrypted(key.clone())?.len();
     store.rotate_signed_prekeys(&bob)?;
 
@@ -200,7 +261,7 @@ fn options_pinning_signatures_and_pq_ratchet() -> Result<()> {
     assert!(st.session.has_post_quantum_ratchet()? && r.session.has_post_quantum_ratchet()?);
     for i in 0..20u8 {
         let (from, to) = if i % 3 == 0 { (&r.session, &st.session) } else { (&st.session, &r.session) };
-        assert_eq!(to.decrypt(from.encrypt(s(&[i; 100]))?)?.as_slice(), &[i; 100]);
+        assert_eq!(text(to.decrypt(from.encrypt(s(&[i; 100]))?)?), &[i; 100]);
     }
     Ok(())
 }
@@ -245,7 +306,21 @@ fn cover_messages_and_padding() -> Result<()> {
     let cover = st.session.encrypt_cover(5)?;
     let real = st.session.encrypt(s(b"hello"))?;
     assert_eq!(cover.len(), real.len());
-    assert_eq!(r.session.decrypt_received(cover)?, None);
-    assert_eq!(r.session.decrypt_received(real)?.as_deref().map(Vec::as_slice), Some(&b"hello"[..]));
+    assert_eq!(r.session.decrypt(cover)?, None);
+    assert_eq!(text(r.session.decrypt(real)?), b"hello");
+    Ok(())
+}
+
+/// Re-review of PR 8, N5: a cover message sent before the contact replies
+/// is a prekey message, and may be the first one the contact receives.
+#[test]
+fn a_cover_prekey_message_starts_a_session_with_no_plaintext() -> Result<()> {
+    let (alice, bob, store, upload) = setup();
+    let st = initiate_session(&alice, upload.bundles[0].clone(), s(b"lost in transit"), opts())?;
+    let cover = st.session.encrypt_cover(15)?;
+    assert_eq!(message_kind(cover.clone())?, MessageKind::PreKeyMessage);
+    let r = accept_session(&bob, &store, cover, opts())?;
+    assert_eq!(r.plaintext, None);
+    assert_eq!(text(r.session.decrypt(st.session.encrypt(s(b"real"))?)?), b"real");
     Ok(())
 }

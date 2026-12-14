@@ -40,8 +40,24 @@ const say = (who, text, cls = "") => {
   const log = document.getElementById(`log-${who}`); log.append(p); log.scrollTop = log.scrollHeight;
 };
 
+// Save markers. A real app keeps these where a restore of the browser
+// profile cannot roll them back (for example on its server); this demo
+// uses localStorage only to show where they go in the flow.
+const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+const unhex = (h) => new Uint8Array(h.match(/../g).map((x) => parseInt(x, 16)));
+const markerOf = (name) => { const h = localStorage.getItem(`pq-demo-marker:${name}`); return h ? unhex(h) : null; };
+const keepMarker = (name, m) => localStorage.setItem(`pq-demo-marker:${name}`, hex(m));
+
 // Restore both sessions from IndexedDB, or set everything up from scratch.
-let alice = await db.load("alice", Session, key), bob = await db.load("bob", Session, key);
+let alice, bob;
+try {
+  alice = await db.load("alice", Session, key, markerOf("alice"));
+  bob = await db.load("bob", Session, key, markerOf("bob"));
+} catch (err) {
+  // StaleState: a saved session is older than the newest one saved. Start over.
+  say("alice", `Saved session refused (${err.kind}); starting a new one.`, "sys");
+  alice = bob = undefined;
+}
 if (alice && bob) {
   say("alice", "Session restored from IndexedDB.", "sys"); say("bob", "Session restored from IndexedDB.", "sys");
 } else {
@@ -54,9 +70,12 @@ if (alice && bob) {
   say("alice", "Hi Bob!", "me");
   const accepted = Session.accept(bobId, prekeys, started.message);
   bob = accepted.session;
-  say("bob", `Alice: ${dec(accepted.plaintext)}`);
+  if (accepted.plaintext) say("bob", `Alice: ${dec(accepted.plaintext)}`);
 }
-const save = () => Promise.all([db.save("alice", alice, key), db.save("bob", bob, key)]);
+const save = async () => {
+  keepMarker("alice", await db.save("alice", alice, key));
+  keepMarker("bob", await db.save("bob", bob, key));
+};
 await save();
 document.getElementById("safety").textContent = alice.safetyNumber().match(/.{5}/g).join(" ");
 
@@ -69,7 +88,8 @@ for (const [me, other, mine, theirs, name] of people) {
     try {
       const wire = mine().encrypt(enc(input.value));
       say(me, input.value, "me");
-      say(other, `${name}: ${dec(theirs().decrypt(wire))}`);
+      const text = theirs().decrypt(wire);
+      if (text) say(other, `${name}: ${dec(text)}`); // undefined: a cover message
       document.getElementById("status").textContent = `Last message: ${wire.length} bytes on the wire.`;
       input.value = "";
       await save();

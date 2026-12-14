@@ -32,6 +32,9 @@ pub const PQ_STORAGE_KEY_LEN: usize = 32;
 /// Length of a safety number in digits, without the terminating NUL.
 pub const PQ_SAFETY_NUMBER_LEN: usize = 60;
 
+/// Length of a save marker ([`pq_session_save_marker`]).
+pub const PQ_SAVE_MARKER_LEN: usize = 24;
+
 /// Bytes returned by the library. Release with [`pq_bytes_free`].
 #[repr(C)]
 #[derive(Debug)]
@@ -130,6 +133,25 @@ unsafe fn secret(ptr: *const u8, len: usize) -> Result<Zeroizing<Vec<u8>>, PqErr
     Ok(Zeroizing::new(unsafe { input(ptr, len) }?))
 }
 
+/// An optional save marker: NULL with length 0 means none.
+unsafe fn marker(ptr: *const u8, len: usize) -> Result<Option<Vec<u8>>, PqError> {
+    if ptr.is_null() && len == 0 { Ok(None) } else { Ok(Some(unsafe { input(ptr, len) }?)) }
+}
+
+/// Write a save marker into a caller buffer of at least
+/// `PQ_SAVE_MARKER_LEN` bytes.
+unsafe fn write_marker(m: &[u8], out_marker: *mut u8, out_marker_len: usize) -> Result<(), PqError> {
+    if out_marker.is_null() {
+        return Err(PqError::InvalidArgument);
+    }
+    if out_marker_len < PQ_SAVE_MARKER_LEN || m.len() != PQ_SAVE_MARKER_LEN {
+        return Err(PqError::InvalidLength);
+    }
+    // SAFETY: checked above that the buffer holds PQ_SAVE_MARKER_LEN bytes.
+    unsafe { std::ptr::copy_nonoverlapping(m.as_ptr(), out_marker, PQ_SAVE_MARKER_LEN) };
+    Ok(())
+}
+
 fn handle<T>(a: Arc<T>) -> *mut T {
     Arc::into_raw(a).cast_mut()
 }
@@ -192,7 +214,7 @@ pub extern "C" fn pq_error_message(code: u32) -> *const c_char {
         18 => b"contact identity changed\0",
         19 => b"storage key must be 32 bytes\0",
         20 => b"invalid argument\0",
-        21 => b"saved state is older than the newest saved state\0",
+        21 => b"saved state is not the newest saved state\0",
         22 => b"session is not padded\0",
         23 => b"sender does not match the sealed-sender envelope\0",
         99 => b"internal error\0",
@@ -332,17 +354,18 @@ pub unsafe extern "C" fn pq_prekeys_new(
     })
 }
 
-/// Restore prekeys saved with [`pq_prekeys_export`]. `min_generation` is
-/// the [`pq_prekeys_generation`] of the newest blob saved (kept where
-/// backups cannot roll it back), or 0; an older blob gives
-/// `PQ_ERROR_STALE_STATE`.
+/// Restore prekeys saved with [`pq_prekeys_export`]. `last_save_marker`
+/// is the [`pq_prekeys_save_marker`] of the newest blob saved (kept where
+/// backups cannot roll it back), or NULL with length 0 if there is none;
+/// an older blob, or one of another store, gives `PQ_ERROR_STALE_STATE`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pq_prekeys_import(
     key: *const u8,
     key_len: usize,
     blob: *const u8,
     blob_len: usize,
-    min_generation: u64,
+    last_save_marker: *const u8,
+    last_save_marker_len: usize,
     out_store: *mut *mut PreKeyStore,
 ) -> u32 {
     guard(|| {
@@ -350,20 +373,24 @@ pub unsafe extern "C" fn pq_prekeys_import(
         let store = PreKeyStore::import_encrypted(
             unsafe { secret(key, key_len) }?,
             unsafe { input(blob, blob_len) }?,
-            min_generation,
+            unsafe { marker(last_save_marker, last_save_marker_len) }?,
         )?;
         *o = handle(store);
         Ok(())
     })
 }
 
-/// The prekey store's save counter (goes up with every change).
+/// The prekey store's save marker (its id and a counter that goes up with
+/// every change), into `out_marker` of at least `PQ_SAVE_MARKER_LEN` bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pq_prekeys_generation(store: *const PreKeyStore, out_generation: *mut u64) -> u32 {
+pub unsafe extern "C" fn pq_prekeys_save_marker(
+    store: *const PreKeyStore,
+    out_marker: *mut u8,
+    out_marker_len: usize,
+) -> u32 {
     guard(|| {
-        let o = unsafe { out(out_generation) }?;
-        *o = unsafe { obj(store) }?.generation()?;
-        Ok(())
+        let m = unsafe { obj(store) }?.save_marker()?;
+        unsafe { write_marker(&m, out_marker, out_marker_len) }
     })
 }
 
@@ -506,8 +533,9 @@ pub unsafe extern "C" fn pq_session_initiate(
     })
 }
 
-/// Accept a session from a prekey message; returns its plaintext. Save the
-/// prekey store afterwards.
+/// Accept a session from a prekey message; returns its plaintext. If the
+/// message was a cover message, `*out_is_cover` is true and `out_plaintext`
+/// stays empty. Save the session and the prekey store afterwards.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pq_session_accept(
     identity: *const Identity,
@@ -517,9 +545,11 @@ pub unsafe extern "C" fn pq_session_accept(
     options: *const PqSessionOptions,
     out_session: *mut *mut Session,
     out_plaintext: *mut PqBytes,
+    out_is_cover: *mut bool,
 ) -> u32 {
     guard(|| {
         let (os, op) = (unsafe { out(out_session) }?, unsafe { out_bytes(out_plaintext) }?);
+        let oc = unsafe { out(out_is_cover) }?;
         let r = embed::accept_session(
             unsafe { obj(identity) }?,
             unsafe { obj(store) }?,
@@ -527,7 +557,10 @@ pub unsafe extern "C" fn pq_session_accept(
             unsafe { self::options(options) }?,
         )?;
         *os = handle(r.session);
-        *op = PqBytes::from_secret(r.plaintext);
+        *oc = r.plaintext.is_none();
+        if let Some(p) = r.plaintext {
+            *op = PqBytes::from_secret(p);
+        }
         Ok(())
     })
 }
@@ -547,18 +580,24 @@ pub unsafe extern "C" fn pq_session_encrypt(
     })
 }
 
-/// Decrypt a message. On error the session is unchanged. Save the session
-/// afterwards.
+/// Decrypt a message. If it was a cover message, `*out_is_cover` is true
+/// and `out_plaintext` stays empty (show nothing). On error the session is
+/// unchanged and nothing is written. Save the session afterwards.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pq_session_decrypt(
     session: *const Session,
     message: *const u8,
     message_len: usize,
     out_plaintext: *mut PqBytes,
+    out_is_cover: *mut bool,
 ) -> u32 {
     guard(|| {
-        let o = unsafe { out_bytes(out_plaintext) }?;
-        *o = PqBytes::from_secret(unsafe { obj(session) }?.decrypt(unsafe { input(message, message_len) }?)?);
+        let (op, oc) = (unsafe { out_bytes(out_plaintext) }?, unsafe { out(out_is_cover) }?);
+        let received = unsafe { obj(session) }?.decrypt(unsafe { input(message, message_len) }?)?;
+        *oc = received.is_none();
+        if let Some(p) = received {
+            *op = PqBytes::from_secret(p);
+        }
         Ok(())
     })
 }
@@ -570,28 +609,6 @@ pub unsafe extern "C" fn pq_session_encrypt_cover(session: *const Session, len: 
     guard(|| {
         let o = unsafe { out_bytes(out_message) }?;
         *o = PqBytes::from_vec(unsafe { obj(session) }?.encrypt_cover(len)?);
-        Ok(())
-    })
-}
-
-/// Decrypt a message and say whether it was a cover message: then
-/// `*out_is_cover` is true and `out_plaintext` stays empty. Save the
-/// session afterwards.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn pq_session_decrypt_received(
-    session: *const Session,
-    message: *const u8,
-    message_len: usize,
-    out_plaintext: *mut PqBytes,
-    out_is_cover: *mut bool,
-) -> u32 {
-    guard(|| {
-        let (op, oc) = (unsafe { out_bytes(out_plaintext) }?, unsafe { out(out_is_cover) }?);
-        let received = unsafe { obj(session) }?.decrypt_received(unsafe { input(message, message_len) }?)?;
-        *oc = received.is_none();
-        if let Some(p) = received {
-            *op = PqBytes::from_secret(p);
-        }
         Ok(())
     })
 }
@@ -621,9 +638,11 @@ pub unsafe extern "C" fn pq_session_export(
     })
 }
 
-/// Restore a session saved with [`pq_session_export`]. `min_generation` is
-/// the [`pq_session_generation`] of the newest blob saved for this contact,
-/// kept where backups cannot roll it back. An older blob gives
+/// Restore a session saved with [`pq_session_export`]. `last_save_marker`
+/// is the [`pq_session_save_marker`] of the newest blob saved for this
+/// contact, kept where backups cannot roll it back, or NULL with length 0
+/// if there is none. An older blob, or a blob of any other session (an
+/// earlier one with this contact, or one with someone else), gives
 /// `PQ_ERROR_STALE_STATE`: continuing from it would reuse message keys.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pq_session_import(
@@ -631,28 +650,34 @@ pub unsafe extern "C" fn pq_session_import(
     key_len: usize,
     blob: *const u8,
     blob_len: usize,
-    min_generation: u64,
+    last_save_marker: *const u8,
+    last_save_marker_len: usize,
     out_session: *mut *mut Session,
 ) -> u32 {
     guard(|| {
         let o = unsafe { out(out_session) }?;
-        let session = Session::import_encrypted(
-            unsafe { secret(key, key_len) }?,
-            unsafe { input(blob, blob_len) }?,
-            min_generation,
-        )?;
+        let session =
+            Session::import_encrypted(unsafe { secret(key, key_len) }?, unsafe { input(blob, blob_len) }?, unsafe {
+                marker(last_save_marker, last_save_marker_len)
+            }?)?;
         *o = handle(session);
         Ok(())
     })
 }
 
-/// The session's save counter (goes up with every encrypt and decrypt).
+/// The session's save marker (its random id and a counter that goes up
+/// with every encrypt and decrypt), into `out_marker` of at least
+/// `PQ_SAVE_MARKER_LEN` bytes. Store it for this contact after each save,
+/// replacing the marker of any earlier session with them.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pq_session_generation(session: *const Session, out_generation: *mut u64) -> u32 {
+pub unsafe extern "C" fn pq_session_save_marker(
+    session: *const Session,
+    out_marker: *mut u8,
+    out_marker_len: usize,
+) -> u32 {
     guard(|| {
-        let o = unsafe { out(out_generation) }?;
-        *o = unsafe { obj(session) }?.generation()?;
-        Ok(())
+        let m = unsafe { obj(session) }?.save_marker()?;
+        unsafe { write_marker(&m, out_marker, out_marker_len) }
     })
 }
 
@@ -744,6 +769,12 @@ pub unsafe extern "C" fn pq_session_free(session: *mut Session) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn constants_match_the_facade() {
+        assert_eq!(PQ_SAVE_MARKER_LEN, embed::SAVE_MARKER_LEN);
+        assert_eq!(PQ_STORAGE_KEY_LEN, embed::STORAGE_KEY_LEN);
+    }
 
     #[test]
     fn error_messages_match_the_facade() {

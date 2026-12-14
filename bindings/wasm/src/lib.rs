@@ -38,7 +38,8 @@ export interface PreKeyUpload {
   lastResortBundle: Uint8Array;
 }
 export interface InitiatedSession { session: Session; message: Uint8Array; }
-export interface AcceptedSession { session: Session; plaintext: Uint8Array; }
+/** `plaintext` is `undefined` if the first message was a cover message: show nothing. */
+export interface AcceptedSession { session: Session; plaintext: Uint8Array | undefined; }
 /** Thrown by every function that can fail. */
 export interface PqError extends Error { name: "PqError"; code: number; kind: string; }
 "#;
@@ -109,21 +110,15 @@ fn secret_out(secret: &SecretBytes) -> Uint8Array {
     Uint8Array::from(secret.as_slice())
 }
 
-/// A save counter from JS: a non-negative integer number.
-fn generation_in(value: f64) -> JsResult<u64> {
-    const MAX_SAFE: f64 = 9_007_199_254_740_991.0;
-    if !(0.0..=MAX_SAFE).contains(&value) || value.fract() != 0.0 {
-        return Err(js_err(PqError::InvalidArgument));
+/// A save marker from JS: a `Uint8Array`, or `null` when there is none.
+/// Anything else, `undefined` included, is refused, so forgetting the
+/// argument cannot turn the staleness check off silently.
+fn marker_in(value: &JsValue) -> JsResult<Option<Vec<u8>>> {
+    if value.is_null() {
+        return Ok(None);
     }
-    // In range and integral, checked above.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    Ok(value as u64)
-}
-
-#[allow(clippy::cast_precision_loss)]
-fn generation_out(value: u64) -> f64 {
-    // A counter bumped once per message stays far below 2^53.
-    value as f64
+    let m = value.dyn_ref::<Uint8Array>().ok_or_else(|| js_err(PqError::InvalidArgument))?;
+    Ok(Some(m.to_vec()))
 }
 
 /// The facade's API version (bumped on breaking changes).
@@ -234,18 +229,24 @@ impl PreKeyStore {
         embed::PreKeyStore::new(&identity.0, one_time_prekeys).map(PreKeyStore).map_err(js_err)
     }
 
-    /// Restore prekeys saved with `exportEncrypted`.
+    /// Restore prekeys saved with `exportEncrypted`. `lastSaveMarker` is
+    /// the `saveMarker()` of the newest store saved, or `null` if none.
     #[wasm_bindgen(js_name = importEncrypted)]
-    pub fn import_encrypted(storage_key: Vec<u8>, blob: Vec<u8>, min_generation: f64) -> JsResult<PreKeyStore> {
-        embed::PreKeyStore::import_encrypted(Zeroizing::new(storage_key), blob, generation_in(min_generation)?)
+    pub fn import_encrypted(
+        storage_key: Vec<u8>,
+        blob: Vec<u8>,
+        #[wasm_bindgen(unchecked_param_type = "Uint8Array | null")] last_save_marker: JsValue,
+    ) -> JsResult<PreKeyStore> {
+        embed::PreKeyStore::import_encrypted(Zeroizing::new(storage_key), blob, marker_in(&last_save_marker)?)
             .map(PreKeyStore)
             .map_err(js_err)
     }
 
-    /// The save counter; keep the newest saved value and pass it to
-    /// `importEncrypted`.
-    pub fn generation(&self) -> JsResult<f64> {
-        self.0.generation().map(generation_out).map_err(js_err)
+    /// The save marker (24 bytes: the store's id and a counter); keep the
+    /// newest saved one and pass it to `importEncrypted`.
+    #[wasm_bindgen(js_name = saveMarker)]
+    pub fn save_marker(&self) -> JsResult<Vec<u8>> {
+        self.0.save_marker().map_err(js_err)
     }
 
     /// Encrypt the private prekeys for storage.
@@ -320,24 +321,34 @@ impl Session {
         let r = embed::accept_session(&identity.0, &prekeys.0, message, self::options(&options)?).map_err(js_err)?;
         let obj = Object::new();
         set(&obj, "session", &Session(r.session).into())?;
-        set(&obj, "plaintext", &secret_out(&r.plaintext))?;
+        let plaintext = r.plaintext.as_ref().map_or(JsValue::UNDEFINED, |p| secret_out(p).into());
+        set(&obj, "plaintext", &plaintext)?;
         Ok(obj.into())
     }
 
-    /// Restore a session saved with `exportEncrypted`.
+    /// Restore a session saved with `exportEncrypted`. `lastSaveMarker` is
+    /// the `saveMarker()` of the newest blob saved for this contact, or
+    /// `null` if none.
     #[wasm_bindgen(js_name = importEncrypted)]
-    pub fn import_encrypted(storage_key: Vec<u8>, blob: Vec<u8>, min_generation: f64) -> JsResult<Session> {
-        embed::Session::import_encrypted(Zeroizing::new(storage_key), blob, generation_in(min_generation)?)
+    pub fn import_encrypted(
+        storage_key: Vec<u8>,
+        blob: Vec<u8>,
+        #[wasm_bindgen(unchecked_param_type = "Uint8Array | null")] last_save_marker: JsValue,
+    ) -> JsResult<Session> {
+        embed::Session::import_encrypted(Zeroizing::new(storage_key), blob, marker_in(&last_save_marker)?)
             .map(Session)
             .map_err(js_err)
     }
 
-    /// The save counter (goes up with every encrypt and decrypt). Keep the
-    /// newest saved value and pass it to `importEncrypted`: an older blob
-    /// is refused with `StaleState`, because continuing from it would
-    /// reuse message keys.
-    pub fn generation(&self) -> JsResult<f64> {
-        self.0.generation().map(generation_out).map_err(js_err)
+    /// The save marker (24 bytes: the session's random id and a counter
+    /// that goes up with every encrypt and decrypt). After each save, keep
+    /// it for this contact (replacing any earlier session's) and pass it to
+    /// `importEncrypted`: an older blob, or one of another session, is
+    /// refused with `StaleState`, because continuing from it would reuse
+    /// message keys.
+    #[wasm_bindgen(js_name = saveMarker)]
+    pub fn save_marker(&self) -> JsResult<Vec<u8>> {
+        self.0.save_marker().map_err(js_err)
     }
 
     /// Encrypt the session for storage (overwrite the previous blob).
@@ -351,22 +362,16 @@ impl Session {
         self.0.encrypt(Zeroizing::new(plaintext)).map_err(js_err)
     }
 
-    /// Decrypt a message; on error the session is unchanged.
-    pub fn decrypt(&self, message: Vec<u8>) -> JsResult<Uint8Array> {
-        self.0.decrypt(message).map(|p| secret_out(&p)).map_err(js_err)
+    /// Decrypt a message: the plaintext, or `undefined` for a cover
+    /// message (show nothing). On error the session is unchanged.
+    pub fn decrypt(&self, message: Vec<u8>) -> JsResult<Option<Uint8Array>> {
+        self.0.decrypt(message).map(|p| p.as_ref().map(secret_out)).map_err(js_err)
     }
 
     /// Encrypt a cover message that looks like a real `len`-byte message.
     #[wasm_bindgen(js_name = encryptCover)]
     pub fn encrypt_cover(&self, len: u32) -> JsResult<Vec<u8>> {
         self.0.encrypt_cover(len).map_err(js_err)
-    }
-
-    /// Decrypt, telling cover messages apart: `undefined` for a cover
-    /// message, otherwise the plaintext.
-    #[wasm_bindgen(js_name = decryptReceived)]
-    pub fn decrypt_received(&self, message: Vec<u8>) -> JsResult<Option<Uint8Array>> {
-        self.0.decrypt_received(message).map(|p| p.as_ref().map(secret_out)).map_err(js_err)
     }
 
     /// Whether this session pads its messages (and can send cover messages).

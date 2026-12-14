@@ -2,6 +2,9 @@
 // Experimental, unaudited: do not use to protect real people yet.
 import dev.pqratchet.*
 
+/** The text of a real message; decrypt returns null for a cover message. */
+fun text(b: ByteArray?): String = String(b ?: error("expected a real message, got cover"))
+
 fun check(cond: Boolean, what: String) {
     if (!cond) throw IllegalStateException("check failed: $what")
 }
@@ -26,8 +29,9 @@ fun main() {
 
     // Bob accepts it, then saves his prekeys (a one-time key was used).
     val accepted = acceptSession(bob, bobPrekeys, started.message, SessionOptions())
-    check(String(accepted.plaintext) == "hi Bob", "first message")
+    check(text(accepted.plaintext) == "hi Bob", "first message")
     val savedPrekeys = bobPrekeys.exportEncrypted(storageKey)
+    val savedPrekeysMarker = bobPrekeys.saveMarker()
 
     val a = started.session
     val b = accepted.session
@@ -35,7 +39,7 @@ fun main() {
     println("Safety number: ${a.safetyNumber()}")
 
     val reply = b.encrypt("hi Alice".toByteArray())
-    check(String(a.decrypt(reply)) == "hi Alice", "reply")
+    check(text(a.decrypt(reply)) == "hi Alice", "reply")
 
     // Replays and forgeries throw typed exceptions.
     try { a.decrypt(reply); check(false, "replay refused") } catch (e: PqException.DuplicateMessage) {}
@@ -43,14 +47,15 @@ fun main() {
     try { b.decrypt(forged); check(false, "forgery refused") } catch (e: PqException.Decrypt) {}
 
     // Save, "restart", restore.
-    // Keep generation() somewhere backups can't roll back: an older blob is refused.
+    // Keep saveMarker() somewhere backups can't roll back: an older blob, or
+    // one of an earlier session with this contact, is refused.
     val oldBlob = a.exportEncrypted(storageKey)
     b.decrypt(a.encrypt("one more".toByteArray()))
-    val newest = a.generation()
+    val newest = a.saveMarker()
     val restored = Session.importEncrypted(storageKey, a.exportEncrypted(storageKey), newest)
-    check(String(b.decrypt(restored.encrypt("after restart".toByteArray()))) == "after restart", "restore")
+    check(text(b.decrypt(restored.encrypt("after restart".toByteArray()))) == "after restart", "restore")
     try { Session.importEncrypted(storageKey, oldBlob, newest); check(false, "stale refused") } catch (e: PqException.StaleState) {}
-    check(PreKeyStore.importEncrypted(storageKey, savedPrekeys, 0uL).oneTimePrekeysRemaining() == 4u, "prekeys restored")
+    check(PreKeyStore.importEncrypted(storageKey, savedPrekeys, savedPrekeysMarker).oneTimePrekeysRemaining() == 4u, "prekeys restored")
 
     // Post-quantum ratchet, a signed handshake and a pinned identity.
     val opts = SessionOptions(postQuantumRatchet = true, signInitiator = true, pinnedPeer = bob.publicKey())
@@ -58,13 +63,21 @@ fun main() {
     val pqBob = acceptSession(bob, bobPrekeys, pq.message, SessionOptions(requireInitiatorSignature = true))
     check(pqBob.session.hasPostQuantumRatchet() && pqBob.session.initiatorSigned(), "pq session")
     for (i in 0 until 10) {
-        check(String(pq.session.decrypt(pqBob.session.encrypt("m$i".toByteArray()))) == "m$i", "pq message $i")
+        check(text(pq.session.decrypt(pqBob.session.encrypt("m$i".toByteArray()))) == "m$i", "pq message $i")
     }
+    // A new session with Bob: its marker refuses the earlier session's backup.
+    val again = initiateSession(alice, upload.bundles[3], "again".toByteArray(), SessionOptions())
+    try { Session.importEncrypted(storageKey, oldBlob, again.session.saveMarker()); check(false, "old session refused") } catch (e: PqException.StaleState) {}
+
+    // Cover messages: decrypt returns null (show nothing).
+    check(pq.session.isPadded(), "padded")
+    check(pqBob.session.decrypt(pq.session.encryptCover(8u)) == null, "cover is null")
+
     try {
         initiateSession(alice, upload.bundles[2], "x".toByteArray(), SessionOptions(pinnedPeer = alice.publicKey()))
         check(false, "pin enforced")
     } catch (e: PqException.IdentityChanged) {}
 
-    listOf(alice, bob, bobPrekeys, a, b, restored, pq.session, pqBob.session).forEach { it.close() }
+    listOf(alice, bob, bobPrekeys, a, b, restored, pq.session, pqBob.session, again.session).forEach { it.close() }
     println("Kotlin bindings: all checks passed")
 }

@@ -30,10 +30,10 @@ directly.
 | Facade | Purpose |
 |---|---|
 | `Identity.generate()`, `.publicKey()`, `.exportEncrypted(key)`, `Identity.importEncrypted(key, blob)` | Long-term hybrid Ed25519 + ML-DSA-65 identity |
-| `PreKeyStore(identity, n)`, `.upload(identity)`, `.addOneTimePrekeys`, `.rotateSignedPrekeys`, `.oneTimePrekeysRemaining()`, `.generation()`, export / import | Private prekeys on the device; `upload` gives the server `bundles` (each handed out once) and a `lastResortBundle`. Rotation keeps the previous signed and last-resort prekeys for one rotation and deletes older ones |
+| `PreKeyStore(identity, n)`, `.upload(identity)`, `.addOneTimePrekeys`, `.rotateSignedPrekeys`, `.oneTimePrekeysRemaining()`, `.saveMarker()`, export / import | Private prekeys on the device; `upload` gives the server `bundles` (each handed out once) and a `lastResortBundle`. Rotation keeps the previous signed and last-resort prekeys for one rotation and deletes older ones |
 | `initiateSession(identity, bundle, firstMessage, options)` | Alice: returns `{session, message}` |
-| `acceptSession(identity, prekeys, message, options)` | Bob: returns `{session, plaintext}`; save `prekeys` afterwards |
-| `session.encrypt`, `.decrypt`, `.encryptCover(len)`, `.decryptReceived(m)` (none for cover), `.isPadded()`, `.safetyNumber()`, `.remoteIdentity()`, `.generation()`, `exportEncrypted(key)`, `Session.importEncrypted(key, blob, minGeneration)` | The conversation |
+| `acceptSession(identity, prekeys, message, options)` | Bob: returns `{session, plaintext}`, where `plaintext` is empty (`nil`, `null`, `undefined`, or `out_is_cover` in C) if the first message was a cover message; save the session and `prekeys` afterwards |
+| `session.encrypt`, `.decrypt` (empty for a cover message: show nothing), `.encryptCover(len)`, `.isPadded()`, `.safetyNumber()`, `.remoteIdentity()`, `.saveMarker()`, `exportEncrypted(key)`, `Session.importEncrypted(key, blob, lastSaveMarker)` | The conversation |
 | `messageKind(bytes)` | Prekey message (accept) or message (decrypt)? |
 | `generateStorageKey()`, `safetyNumber(a, b)`, `apiVersion()` | Helpers |
 | `SessionOptions { postQuantumRatchet, signInitiator, requireInitiatorSignature, pinnedPeer, requirePadding }` | All off / empty by default; messages are padded by default for hybrid identities (SPEC §29) |
@@ -55,17 +55,28 @@ Rules every app must follow (same as the core crate):
     `isExcludedFromBackup` and a Keychain item with a `…ThisDeviceOnly`
     accessibility; Android `android:allowBackup="false"` or backup rules
     and the no-backup files directory);
-  * keep each object's `generation()` after every save, somewhere a
-    restore cannot roll back (the Keychain or Android Keystore entry above,
-    or your server), and pass it as `minGeneration` to `importEncrypted`.
-    An older blob then fails with `StaleState` (code 21): start a new
-    session with that contact instead. Pass 0 only if you have no value.
-  The counter is authenticated with the storage key, so it cannot be
-  edited. A core change that makes a restored session take a fresh ratchet
+  * after every save, keep the object's `saveMarker()` (24 bytes)
+    somewhere a restore cannot roll back (the Keychain or Android Keystore
+    entry above, or your server), one per contact and one for the prekey
+    store, and pass it as `lastSaveMarker` to `importEncrypted`. An older
+    blob then fails with `StaleState` (code 21): start a new session with
+    that contact instead, and store the new session's marker in place of
+    the old one. Pass no marker (`nil`, `null`, `NULL`) only if you have
+    none; in JavaScript the argument is required, so leaving it out throws.
+  The marker is a random id fixed when the session or store is created,
+  plus a save counter. The id means a backup of an *earlier* session with
+  the same contact, or a blob saved for another contact, is refused too,
+  even though a new session's counter starts low. Both are authenticated
+  with the storage key, so they cannot be edited. A core change that makes a restored session take a fresh ratchet
   step before sending would remove the risk at its root; that is tracked
   separately.
 * Pin `remoteIdentity()` for each contact and pass it as `pinnedPeer`
-  next time; compare safety numbers in person.
+  next time; compare safety numbers in person. Without a save marker,
+  check `remoteIdentity()` after loading a blob, so a blob saved for one
+  contact cannot be used for another.
+* `decrypt` returns no plaintext for a **cover message** (Phase 6 cover
+  traffic, `docs/METADATA.md`): show nothing, but save the session as
+  usual. The first message of a session can be a cover message too.
 * Storage keys and plaintexts are wiped on the Rust side, including the
   buffers UniFFI and wasm-bindgen pass through (a custom zeroizing
   converter for Swift and Kotlin; plaintexts copied straight into a JS
@@ -125,7 +136,11 @@ The IndexedDB adapter (`wasm/js/indexeddb-store.js`) keeps the storage key
 wrapped by a non-extractable WebCrypto key, which stops other scripts on
 the origin from reading its bytes through the page's APIs. It does not
 protect a copied browser profile, and it is no defence against XSS. Its
-first-use key creation is safe across tabs.
+first-use key creation is safe across tabs. `save` returns the save marker, and `load`
+requires one for sessions and prekey stores (`null` if you have none).
+Everything in IndexedDB is rolled back together when a profile is
+restored, so keep the markers elsewhere, such as on your server; the demo
+keeps them in `localStorage` only to show where they go.
 
 `wasm/build.sh` writes the npm package to `wasm/pkg` (an ES module with
 TypeScript types; call the default `init()` export once before anything

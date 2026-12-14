@@ -15,10 +15,14 @@ header = """
  *    output PqBytes must be empty ({0} or freed), or the call fails with
  *    PQ_ERROR_INVALID_ARGUMENT instead of leaking what it held.
  *  - Every fixed-size output buffer comes with its length.
- *  - Saved sessions and prekey stores carry a save counter (*_generation).
- *    Keep the newest value where backups cannot roll it back and pass it to
- *    *_import: restoring an older blob would reuse message keys, so it fails
- *    with PQ_ERROR_STALE_STATE.
+ *  - Saved sessions and prekey stores carry a save marker (*_save_marker):
+ *    a random id fixed at creation and a counter. After each save, keep the
+ *    marker where backups cannot roll it back and pass it to *_import:
+ *    restoring an older blob, or one of an earlier session with the same
+ *    contact, would reuse message keys, so it fails with
+ *    PQ_ERROR_STALE_STATE.
+ *  - Decrypting a cover message succeeds with *out_is_cover true and no
+ *    plaintext: show nothing.
  *  - Input pointers may be NULL only when their length is 0.
  *  - On error nothing is written to the output parameters.
  */

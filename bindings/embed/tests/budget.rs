@@ -50,11 +50,14 @@ fn flow() -> Result<()> {
     let r = accept_session(&bob, &store, s.message, SessionOptions::default())?;
     for i in 0..40u8 {
         let (from, to) = if i % 2 == 0 { (&r.session, &s.session) } else { (&s.session, &r.session) };
-        assert_eq!(to.decrypt(from.encrypt(Zeroizing::new(vec![i; 200]))?)?.as_slice(), &[i; 200]);
+        assert_eq!(
+            to.decrypt(from.encrypt(Zeroizing::new(vec![i; 200]))?)?.as_deref().map(Vec::as_slice),
+            Some(&[i; 200][..])
+        );
     }
     let key = generate_storage_key();
     let blob = s.session.export_encrypted(key.clone())?;
-    Session::import_encrypted(key, blob, 0)?;
+    Session::import_encrypted(key, blob, None)?;
     Ok(())
 }
 
