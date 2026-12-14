@@ -1129,7 +1129,12 @@ not_after       = u64be, seconds since the Unix epoch
   the time: their clocks and the moment they come online differ, and MLS
   needs every member to accept the same commits, so a local-time check
   there would split the group and blame an honest committer. Members already
-  in a group stay attributable after expiry. `GroupClient::rotate_signer` makes a new leaf
+  in a group stay attributable after expiry. The price: expiry binds only
+  **honest** committers. A malicious member running plain OpenMLS can still
+  add a key package whose credential expired long ago (say, from a stolen
+  old device key), and honest members accept it. A middle ground, refusing
+  only credentials expired by a wide margin such as `not_after + 7 days`,
+  is listed in §28.8. `GroupClient::rotate_signer` makes a new leaf
   signing key and credential; each group moves this device's leaf to it on
   its next `Group::update` (OpenMLS `build_with_new_signer`, the commit
   signed by the old key). This bounds how long a stolen leaf signing key
@@ -1193,17 +1198,24 @@ The server must still check what it can see. `delivery::is_commit_for`
 `PrivateMessage` of content type commit for that group and epoch. That
 header is not authenticated to the server, so an outsider could replay an
 old commit with its epoch rewritten; the server must therefore also accept
-commits only from authenticated members of the group (the app's login).
-`MemoryDeliveryService` models this with a member list per group
-(`add_member` / `remove_member`; the first committer founds the list) and
-refuses commits from anyone else.
+commits only from authenticated members of the group, taking the sender
+from the authenticated connection (the app's login), never from the
+request, and must record who submitted each commit.
+`MemoryDeliveryService` models the member list per group (`add_member` /
+`remove_member`; the first committer founds the list), but it trusts the
+sender id it is passed, and device ids are not secret, so it is a test
+stand-in and must not be copied as the real check.
 
 If a commit for the current epoch cannot even be read (it fails to decrypt
 or does not verify), `process` returns `UnreadableCommit`: there is no
 verified committer to blame. Recovery is the same as above but **with
-everyone**: report the bad commit to the server (which should drop it and
-check how a non-member got it accepted), then re-create the group adding
-all current members.
+everyone except the submitter**: members report the bad commit to the
+server, which names the authenticated member who submitted it (it recorded
+them, above) and should drop it. The app then re-creates the group without
+that member. Re-creating with everyone would let a member who sends
+commit-shaped junk freeze the new group the same way, again and again.
+Only if the server cannot name a submitter (a bug in its own checks) is
+the group re-created with all current members.
 
 **Proposals.** `add`, `remove` and `update` commit only what they say:
 pending proposals from other members are *not* swept in (OpenMLS's
@@ -1337,3 +1349,8 @@ joins across the tree, a message, removal of 100, an update, convergence.
    itself has published analyses. A small model of §28.3 (binding,
    impostor leaves) belongs in Phase 2's work.
 8. **Audit B** (roadmap): this crate and the credential integration.
+9. **Expiry against malicious committers** (§28.3): receivers could refuse
+   credentials expired by a wide margin (for example `not_after + 7 days`),
+   far beyond realistic lateness and clock skew, so a stolen old device key
+   cannot be added for ever. Not done: it brings back a local-clock check,
+   if a loose one.

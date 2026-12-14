@@ -32,6 +32,9 @@ All notable changes are listed here. The format follows
   late never refuse an add that was valid when made); a commit that cannot
   be read returns `UnreadableCommit`; the in-memory delivery service accepts
   commits only from group members; a failed commit leaves nothing pending.
+  SPEC §28 documents that the delivery service must authenticate senders
+  itself and name who submitted an unreadable commit (so the group is
+  re-created without them), and that expiry binds only honest committers.
 - `IdentityKeyPair::sign_group_credential` and `keys::Purpose::GroupCredential`
   (context `pqratchet_v2_GroupCredential`) in the main crate.
 - Tests for interop with plain OpenMLS, impostor attacks by malicious

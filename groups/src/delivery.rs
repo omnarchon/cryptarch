@@ -56,7 +56,9 @@ pub trait DeliveryService {
     /// authenticated to the server, so without the second check anyone can
     /// replay an old commit with its epoch rewritten and freeze the group;
     /// members then see [`crate::GroupError::UnreadableCommit`], which
-    /// names nobody. Apps should also let
+    /// names nobody to the members, but the server knows who submitted it:
+    /// it should record the authenticated submitter of every commit so a
+    /// report can name them. Apps should also let
     /// members report a refused commit ([`crate::GroupError::CommitRefused`]
     /// names the committer) so the group can be re-created without them.
     ///
@@ -90,6 +92,14 @@ struct GroupLog {
 }
 
 /// An in-memory delivery service for tests and examples. Not a server.
+///
+/// **Do not copy its membership check into a real server.** It trusts the
+/// `sender` id the caller passes, and device ids are not secret
+/// ([`crate::GroupClient::device_id`]), so anyone who knows a member's id
+/// can submit commits as them. A real server must take the sender from the
+/// authenticated connection (the app's login), never from the request, and
+/// should keep who submitted each commit so it can name them when members
+/// report it (SPEC §28.4).
 ///
 /// Members read a group's ordered log with [`MemoryDeliveryService::fetch`],
 /// keeping their own cursor; their own messages are skipped.
