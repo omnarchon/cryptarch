@@ -910,3 +910,16 @@ fn group_credential_signature_is_its_own_purpose() {
     let classic = IdentityKeyPair::generate_classic(&mut rng());
     assert_eq!(classic.sign_group_credential(body, &mut rng()).err(), Some(Error::InvalidKey));
 }
+
+// ---------------------------------------------------------------------------
+// Key-transparency tree-head signatures (SPEC §27.5)
+
+#[test]
+fn tree_head_signatures_are_hybrid_only_and_purpose_bound() {
+    let log = hybrid();
+    let sig = log.sign_tree_head(b"tbs", &mut rng()).expect("sign");
+    assert_eq!(log.public().verify(Purpose::TransparencyTreeHead, b"tbs", &sig), Ok(()));
+    assert_eq!(log.public().verify(Purpose::TransparencyTreeHead, b"tbx", &sig), Err(Error::InvalidSignature));
+    assert_eq!(log.public().verify(Purpose::SignedPreKey, b"tbs", &sig), Err(Error::InvalidSignature));
+    assert_eq!(classic().sign_tree_head(b"tbs", &mut rng()).err(), Some(Error::InvalidKey));
+}

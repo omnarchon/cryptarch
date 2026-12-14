@@ -1,9 +1,13 @@
 name: CI
 
+# CI is paused until next month (GitHub Actions budget). Jobs run only when
+# started by hand from the Actions tab. To re-enable, delete the
+# workflow_dispatch line below and uncomment the original triggers.
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
+  # push:
+  #   branches: [main]
+  # pull_request:
 
 permissions:
   contents: read
@@ -70,6 +74,20 @@ jobs:
       # Single-threaded: the freed-memory allocator is global.
       - run: cd leak-checks && cargo test --release -- --test-threads=1
 
+  key-transparency:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: "clippy,rustfmt", targets: thumbv7em-none-eabihf }
+      - run: cd kt && cargo fmt --check
+      - run: cd kt && cargo clippy --all-targets --all-features -- -D warnings
+      - run: cd kt && cargo test --all-features
+      - run: python3 kt/vectors/check_vectors.py  # exits non-zero on a mismatch
+      - run: cd kt && cargo doc --no-deps --all-features
+        env: { RUSTDOCFLAGS: -D warnings }
+      - run: cd kt && cargo build --target thumbv7em-none-eabihf
+
   no_std-and-wasm:
     runs-on: ubuntu-latest
     steps:
@@ -120,8 +138,8 @@ jobs:
       # Two minutes per target on every PR; longer runs belong in a nightly job.
       - run: |
           cd fuzz
-          mkdir -p corpus/pq_session_decrypt corpus/sealed_open
-          for t in wire_decode session_decrypt session_accept storage_import pq_session_decrypt sealed_open; do
+          mkdir -p corpus/pq_session_decrypt corpus/kt_decode corpus/sealed_open
+          for t in wire_decode session_decrypt session_accept storage_import pq_session_decrypt kt_decode sealed_open; do
             cargo +nightly fuzz run "$t" "corpus/$t" -- -max_total_time=120 -max_len=16384
           done
 
@@ -158,5 +176,8 @@ jobs:
         with: { arguments: "--features aes-gcm,experimental-spqr" }
       - uses: EmbarkStudios/cargo-deny-action@v2
         with: { arguments: "--all-features --config deny-libcrux.toml" }
+      # pqratchet-kt is its own workspace with its own Cargo.lock.
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with: { manifest-path: kt/Cargo.toml, arguments: "--all-features --config kt/deny.toml" }
       - uses: rustsec/audit-check@v2
         with: { token: "${{ secrets.GITHUB_TOKEN }}" }

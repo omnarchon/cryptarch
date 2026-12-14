@@ -1,0 +1,29 @@
+# cargo-deny configuration: https://embarkstudios.github.io/cargo-deny/
+# Checked with cargo-deny 0.22. Run: `cargo deny check`.
+
+[graph]
+# pqratchet-kt's own workspace (kt/Cargo.lock). Same policy as the
+# top-level deny.toml; only the feature list differs.
+features = ["reference-log", "test-util"]
+
+[licenses]
+# Only permissive licenses compatible with "Apache-2.0 OR MIT". Anything
+# else (for example AGPL-3.0, as used by libsignal) fails the check.
+allow = ["Apache-2.0", "MIT", "BSD-3-Clause", "Unicode-3.0"]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"
+# Every dependency must name a version.
+wildcards = "deny"
+
+[advisories]
+# Vulnerabilities always fail; also fail on yanked crates and on
+# unmaintained or unsound crates anywhere in the graph.
+yanked = "deny"
+unmaintained = "all"
+unsound = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
