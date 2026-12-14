@@ -1,0 +1,41 @@
+# Language bindings for pqratchet (roadmap Phase 7). A separate workspace so
+# the core crate's dependency tree, lints and MSRV stay untouched.
+[workspace]
+resolver = "3"
+members = ["embed", "uniffi", "c", "wasm"]
+
+[workspace.package]
+version = "0.1.0-alpha"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/kya-chahiye/pqratchet"
+publish = false
+
+[workspace.dependencies]
+pqratchet = { path = "..", features = ["experimental-spqr"] }
+pqratchet-embed = { path = "embed" }
+uniffi = "0.33.0"
+wasm-bindgen = "=0.2.130"
+js-sys = "0.3.107"
+getrandom = "0.4.4"
+rand_core = "0.10.1"
+zeroize = { version = "1.9.2", features = ["alloc"] }
+
+[workspace.lints.rust]
+missing_docs = "warn"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = 3
+
+# Browsers pay for every byte: optimise the Wasm build for size.
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+panic = "abort"

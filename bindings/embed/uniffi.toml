@@ -1,0 +1,8 @@
+[bindings.kotlin]
+package_name = "dev.pqratchet"
+cdylib_name = "pqratchet_uniffi"
+
+[bindings.swift]
+module_name = "PQRatchet"
+ffi_module_name = "PQRatchetFFI"
+ffi_module_filename = "PQRatchetFFI"

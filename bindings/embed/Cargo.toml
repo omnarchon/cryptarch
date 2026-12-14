@@ -1,0 +1,28 @@
+[package]
+name = "pqratchet-embed"
+description = "A small, byte-oriented facade over pqratchet that every language binding wraps."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+# Derive UniFFI metadata on the facade types (used by pqratchet-uniffi for
+# Swift and Kotlin).
+uniffi = ["dep:uniffi"]
+# Browser randomness for wasm32-unknown-unknown (crypto.getRandomValues).
+wasm = ["getrandom/wasm_js"]
+
+[dependencies]
+pqratchet = { workspace = true }
+getrandom = { workspace = true, features = ["sys_rng"] }
+rand_core = { workspace = true }
+zeroize = { workspace = true }
+subtle = { version = "2.6.1", default-features = false }
+uniffi = { workspace = true, optional = true }
+
+[lints]
+workspace = true

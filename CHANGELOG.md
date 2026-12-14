@@ -6,6 +6,27 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added: language bindings (v2 roadmap, Phase 7; `bindings/`)
+- **One facade, four languages.** `pqratchet-embed` wraps the core in a
+  small byte-oriented API (identities, prekey stores with ready-to-serve
+  bundles, sessions, encrypted export/import) with stable error codes.
+  Swift and Kotlin bindings via UniFFI 0.33, a C API with a cbindgen
+  header, and an npm package via wasm-bindgen with an IndexedDB storage
+  adapter and a browser demo. A separate Cargo workspace: the core crate
+  is unchanged.
+- **Safe restores:** saved sessions and prekey stores carry an
+  authenticated save marker (a random id fixed at creation and a save
+  counter); `import_encrypted(key, blob, last_save_marker)` refuses an
+  older blob, or a blob of an earlier session with the same contact
+  (`StaleState`), which would otherwise reuse message keys and nonces.
+  `decrypt` and `accept_session` return no plaintext for cover messages.
+  Rotation deletes signed and last-resort prekeys older than one
+  rotation. Secret buffers are wiped across the UniFFI and Wasm
+  boundaries.
+- **Budgets in CI:** a full hybrid handshake plus post-quantum-ratchet
+  chat must fit a 192 KiB stack and 384 KiB peak heap; the Wasm module
+  must stay under 480,000 bytes (431 KB today).
+
 ### Added: post-quantum group chats on MLS (v2 roadmap, Phase 5; SPEC §28)
 - **New crate `pqratchet-groups`** (`groups/`, experimental, not published
   yet): MLS (RFC 9420) via OpenMLS 0.9.2 with the draft hybrid suite
