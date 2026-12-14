@@ -89,7 +89,13 @@ pub struct DrSecrets {
 
 pub fn parse_session(state: &[u8]) -> (DrSecrets, usize) {
     let mut r = Rd(state);
-    let version = r.u8();
+    let mut version = r.u8();
+    if version == 5 {
+        // A padded session (SPEC §29.4): inner version, then the 5-byte
+        // padding policy, then that version's layout.
+        version = r.u8();
+        r.take(5);
+    }
     if version >= 3 {
         // Version-2 sessions (hybrid identities): initiator, signed flag,
         // then the two typed identity keys, length-prefixed.

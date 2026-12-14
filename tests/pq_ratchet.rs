@@ -9,8 +9,9 @@ use chacha20::ChaCha20Rng;
 use pqratchet::handshake::{PreKeyOptions, PreKeySecrets, PreKeyUpload};
 use pqratchet::pq_ratchet::{PQ_HEADER_MAX_LEN, PQ_HEADER_MIN_LEN, SckaKind};
 use pqratchet::ratchet::{HEADER_LEN, RatchetConfig};
+use pqratchet::session::SessionOptions;
 use pqratchet::wire::{self, Incoming, Kind};
-use pqratchet::{Error, IdentityKeyPair, Session, StorageKey};
+use pqratchet::{Error, IdentityKeyPair, Padding, Session, StorageKey};
 use rand_core::{Rng, SeedableRng};
 
 /// A classic (v1, Ed25519-only) identity: the v1 wire layout and
@@ -38,10 +39,21 @@ fn bob() -> Bob {
 
 /// Alice starts a post-quantum session, Bob accepts and replies.
 fn established() -> (Session, Session) {
+    established_with(Padding::default())
+}
+
+/// The Triple Ratchet options with a given padding policy.
+fn pq_options(padding: Padding) -> SessionOptions {
+    SessionOptions { triple_ratchet: true, padding, ..SessionOptions::default() }
+}
+
+fn established_with(padding: Padding) -> (Session, Session) {
     let alice_id = IdentityKeyPair::generate(&mut rng());
     let mut b = bob();
     let bundle = wire::decode_bundle(&wire::encode_bundle(&b.upload.next_bundle())).expect("bundle");
-    let (mut alice, first) = Session::initiate_pq(&alice_id, &bundle, b"hello", &mut rng()).expect("initiate");
+    let (mut alice, first) =
+        Session::initiate_with_options(&alice_id, &bundle, b"hello", &pq_options(padding), &mut rng())
+            .expect("initiate");
     assert_eq!(wire::kind(&first), Ok(Kind::PreKeyMessage));
     assert!(matches!(wire::decode_incoming(&first), Ok(Incoming::PqPreKey(_))));
     let (mut bob_s, text) = Session::accept(&b.id, &mut b.prekeys, &first, &mut rng()).expect("accept");
@@ -321,7 +333,8 @@ fn alice_resends_pq_prekey_messages_until_answered() {
 
 #[test]
 fn wire_layout_of_pq_messages() {
-    let (mut a, mut b) = established();
+    // Unpadded, so the body is exactly the 3-byte plaintext.
+    let (mut a, mut b) = established_with(Padding::Off);
     for _ in 0..200 {
         let m = a.encrypt(b"abc").expect("enc");
         let Incoming::PqMessage(tm) = wire::decode_incoming(&m).expect("decode") else { panic!("kind") };
@@ -426,7 +439,9 @@ fn pq_wire_regression_vector() {
     let (mut upload, mut secrets) =
         PreKeySecrets::generate(&bob, PreKeyOptions { one_time_prekeys: 1, kem_one_time_prekeys: 1 }, &mut r);
     let bundle = upload.next_bundle();
-    let (mut a, m0) = Session::initiate_pq(&alice, &bundle, b"m0", &mut r).expect("initiate");
+    // The 0.1 (unpadded) format, so the vector is unchanged since M4.
+    let (mut a, m0) =
+        Session::initiate_with_options(&alice, &bundle, b"m0", &pq_options(Padding::Off), &mut r).expect("initiate");
     let (mut b, _) = Session::accept(&bob, &mut secrets, &m0, &mut r).expect("accept");
     let mut transcript = m0.clone();
     for i in 0..150u32 {

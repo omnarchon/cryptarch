@@ -43,6 +43,9 @@ pub enum Purpose {
     IdentityUpgrade,
     /// Alice's optional signature over the handshake transcript (§26.4).
     Initiator,
+    /// A sealed-sender recipient key (§29.5). Body: `id || EncodeEC(X) ||
+    /// EncodeKEM(K)`. Hybrid identities only.
+    SealedSenderKey,
 }
 
 impl Purpose {
@@ -53,6 +56,7 @@ impl Purpose {
             Purpose::KemPreKey => b"pqratchet_v2_KemPreKey",
             Purpose::IdentityUpgrade => b"pqratchet_v2_IdentityUpgrade",
             Purpose::Initiator => b"pqratchet_v2_Initiator",
+            Purpose::SealedSenderKey => b"pqratchet_v2_SealedSenderKey",
         }
     }
 

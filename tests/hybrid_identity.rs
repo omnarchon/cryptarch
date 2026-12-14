@@ -15,7 +15,7 @@ use pqratchet::keys::{IdentityCheck, IdentitySignature, IdentityUpgrade, Purpose
 use pqratchet::primitives::{composite, mldsa, sign};
 use pqratchet::session::SessionOptions;
 use pqratchet::wire::{self, Kind};
-use pqratchet::{Error, IdentityKey, IdentityKeyPair, SafetyNumber, Session, StorageKey};
+use pqratchet::{Error, IdentityKey, IdentityKeyPair, Padding, SafetyNumber, Session, StorageKey};
 use serde_json::Value;
 
 fn rng() -> rand_core::UnwrapErr<getrandom::SysRng> {
@@ -778,7 +778,8 @@ fn v2_wire_layouts_and_strict_parsing() {
         }
 
         for sign_initiator in [false, true] {
-            let opts = SessionOptions { sign_initiator, ..SessionOptions::default() };
+            // Unpadded, so the body is exactly the 3-byte plaintext.
+            let opts = SessionOptions { sign_initiator, padding: Padding::Off, ..SessionOptions::default() };
             let (_, first) = Session::initiate_with_options(&alice, &bundle, b"abc", &opts, &mut rng()).expect("init");
             let fixed = 2
                 + 1
@@ -793,7 +794,7 @@ fn v2_wire_layouts_and_strict_parsing() {
             let p = wire::decode_prekey_message(&first).expect("decode");
             assert_eq!(wire::encode_prekey_message_version(&p, 2).expect("re-encode"), first);
             assert_eq!(wire::encode_prekey_message(&p).expect("lowest version"), first);
-            for bit in [0x08, 0x80] {
+            for bit in [0x10, 0x80] {
                 let mut f = first.clone();
                 f[2] |= bit;
                 assert_eq!(wire::decode_prekey_message(&f), Err(Error::Malformed));
@@ -829,7 +830,7 @@ fn sizes() {
     let mut cbob = bob_with(classic());
     let calice = classic();
     let len = |a: &IdentityKeyPair, b: &mut Bob, sign_initiator: bool| {
-        let opts = SessionOptions { sign_initiator, ..SessionOptions::default() };
+        let opts = SessionOptions { sign_initiator, padding: Padding::Off, ..SessionOptions::default() };
         Session::initiate_with_options(a, &b.upload.next_bundle(), b"", &opts, &mut rng()).expect("init").1.len()
     };
     let v1 = len(&calice, &mut cbob, false);

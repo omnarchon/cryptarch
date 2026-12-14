@@ -14,6 +14,8 @@
 //! | `0x03` | [`PreKeyBundle`] | Bob's server, to Alice |
 //! | `0x04` | Triple Ratchet message (feature `experimental-spqr`) | both sides |
 //! | `0x05` | [`IdentityUpgrade`] (v2 only) | a user who migrated to a hybrid identity |
+//! | `0x06` | sealed-sender envelope (v2 only, [`crate::sealed`]) | anyone, to a recipient |
+//! | `0x07` | sealed-sender [`crate::sealed::RecipientKey`] (v2 only) | a recipient's server, to senders |
 //!
 //! With `experimental-spqr`, a prekey message whose flag bit 1 is set
 //! starts a Triple Ratchet session and carries a Triple Ratchet message
@@ -35,7 +37,7 @@ use alloc::vec::Vec;
 use crate::codec::{self, Reader};
 use crate::error::{Error, Result};
 use crate::handshake::{
-    FLAG_INITIATOR_SIG, FLAG_ONE_TIME, FLAG_PQ_RATCHET, InitialMessage, OneTimePreKey, PreKeyBundle,
+    FLAG_INITIATOR_SIG, FLAG_ONE_TIME, FLAG_PADDED, FLAG_PQ_RATCHET, InitialMessage, OneTimePreKey, PreKeyBundle,
     SEALED_INITIATOR_SIGNATURE_LEN, SignedKemPreKey, SignedPreKey,
 };
 use crate::keys::{IdentityKey, IdentityUpgrade};
@@ -58,8 +60,13 @@ pub const VERSION: u8 = VERSION_2;
 /// should be encrypted separately and their key sent in a message.
 pub const MAX_PLAINTEXT_LEN: usize = 1 << 20;
 
-/// Largest ciphertext accepted (plaintext plus the 16-byte tag).
-pub const MAX_CIPHERTEXT_LEN: usize = MAX_PLAINTEXT_LEN + TAG_LEN;
+/// Largest ciphertext accepted: the largest plaintext, plus the two bytes
+/// of padding framing (SPEC §29.1), plus the 16-byte tag.
+pub const MAX_CIPHERTEXT_LEN: usize = MAX_FRAMED_LEN + TAG_LEN;
+
+/// Largest framed (padded) plaintext of a padded session: padding never
+/// grows a message past this, so the largest plaintext still fits.
+pub const MAX_FRAMED_LEN: usize = MAX_PLAINTEXT_LEN + crate::padding::FRAME_OVERHEAD;
 
 #[cfg(feature = "experimental-spqr")]
 const PQ_FLAGS: u8 = FLAG_PQ_RATCHET;
@@ -68,7 +75,8 @@ const PQ_FLAGS: u8 = 0;
 
 /// The flags a prekey message of `version` may carry.
 fn allowed_initial_flags(version: u8) -> u8 {
-    if version == VERSION_1 { FLAG_ONE_TIME | PQ_FLAGS } else { FLAG_ONE_TIME | PQ_FLAGS | FLAG_INITIATOR_SIG }
+    let common = FLAG_ONE_TIME | PQ_FLAGS | FLAG_PADDED;
+    if version == VERSION_1 { common } else { common | FLAG_INITIATOR_SIG }
 }
 
 /// The kind byte of an encoding.
@@ -86,6 +94,10 @@ pub enum Kind {
     PqMessage = 0x04,
     /// An [`IdentityUpgrade`] (version 2 only).
     IdentityUpgrade = 0x05,
+    /// A sealed-sender envelope (version 2 only, [`crate::sealed`]).
+    SealedEnvelope = 0x06,
+    /// A sealed-sender recipient key (version 2 only).
+    RecipientKey = 0x07,
 }
 
 /// Read the kind of an encoding (of either version) without parsing the rest.
@@ -121,12 +133,14 @@ fn read_prefix(r: &mut Reader<'_>) -> Result<(u8, Kind)> {
         #[cfg(feature = "experimental-spqr")]
         0x04 => Kind::PqMessage,
         0x05 if version == VERSION_2 => Kind::IdentityUpgrade,
+        0x06 if version == VERSION_2 => Kind::SealedEnvelope,
+        0x07 if version == VERSION_2 => Kind::RecipientKey,
         _ => return Err(Error::Malformed),
     };
     Ok((version, kind))
 }
 
-fn expect(r: &mut Reader<'_>, want: Kind) -> Result<u8> {
+pub(crate) fn expect(r: &mut Reader<'_>, want: Kind) -> Result<u8> {
     match read_prefix(r)? {
         (v, k) if k == want => Ok(v),
         _ => Err(Error::Malformed),
@@ -199,7 +213,7 @@ pub fn decode_incoming(bytes: &[u8]) -> Result<Incoming> {
         Kind::Message => decode_message(bytes).map(Incoming::Message),
         #[cfg(feature = "experimental-spqr")]
         Kind::PqMessage => decode_pq_message(bytes).map(Incoming::PqMessage),
-        Kind::PreKeyBundle | Kind::IdentityUpgrade => Err(Error::Malformed),
+        Kind::PreKeyBundle | Kind::IdentityUpgrade | Kind::SealedEnvelope | Kind::RecipientKey => Err(Error::Malformed),
     }
 }
 
@@ -347,6 +361,7 @@ fn read_initial(r: &mut Reader<'_>, version: u8) -> Result<InitialMessage> {
         kem_prekey_id,
         one_time_prekey_id,
         triple_ratchet: flags & FLAG_PQ_RATCHET != 0,
+        padded: flags & FLAG_PADDED != 0,
         initiator_signature,
     })
 }
