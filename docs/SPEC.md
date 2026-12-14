@@ -1168,10 +1168,18 @@ committer, whose MLS signature on the commit has verified by then. The
 delivery service cannot read commits, so once it has accepted a commit
 that members refuse, every later commit is stale to it and the group is
 frozen (application messages still flow in the old epoch). Since every
-honest member refuses the same commit, the app should tell the user and
-re-create the group without the committer; the server should accept
-reports of refused commits. Automatic recovery (rolling the server's epoch
-back on reports) is an open question (§28.8). The server must still check
+honest member refuses the same commit, recovery is (decided, 14 Dec 2026):
+
+* **Default, now: the app re-creates the group.** On `CommitRefused`, the
+  app tells the user who was refused, then one remaining member makes a
+  new group (`Group::create`) and adds everyone else except the committer
+  from fresh key packages (`Group::add`). No server change is needed; the
+  group gets a new id and history in the old group stays as it was.
+* **Later, optional: server rollback.** Members report the refused commit;
+  once enough distinct members (for example a majority) report the same
+  one, the server drops it and reopens that epoch. The group survives, but
+  every server must implement it and reports must be authenticated so a
+  minority cannot undo honest commits. Not designed yet (§28.8). The server must still check
 what it can see: `delivery::is_commit_for` (used by
 `MemoryDeliveryService`) refuses bytes that are not a `PrivateMessage` of
 content type commit for that group and epoch, so garbage cannot freeze a
@@ -1279,10 +1287,10 @@ joins across the tree, a message, removal of 100, an update, convergence.
 
 ### 28.8 Not done yet / open questions
 
-1. **Frozen groups.** Recovery from a commit the server accepted but
-   members refused (§28.4): re-create the group without the committer
-   (apps can do this today with `CommitRefused::committer`), or let the
-   server roll back on reports from members. Needs a design.
+1. **Server rollback for frozen groups** (§28.4): the optional second
+   recovery path. Needs a report format signed by members' leaf keys, a
+   threshold, and a `DeliveryService` hook. Re-creating the group is the
+   default meanwhile.
 2. **Persistence.** Group state lives in OpenMLS's in-memory store. Saving
    it encrypted (like §17) needs a storage provider; not implemented.
 3. **Composite leaf signatures.** A private-use suite with composite

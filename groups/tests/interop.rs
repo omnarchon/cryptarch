@@ -256,6 +256,21 @@ fn malicious_member_cannot_add_an_impostor() {
         }
         assert_eq!(m.g().epoch(), epoch, "refused commit must not be merged");
     }
+
+    // Recovery (SPEC §28.4): Alice re-creates the group without Mallory.
+    let mut ds2 = MemoryDeliveryService::new();
+    ms[1].publish(&mut ds2);
+    ms[0].create(&ds2);
+    let kp = ds2.fetch_key_package(ms[1].client.identity()).unwrap();
+    let out = ms[0].op(|g, c| g.add(c, &[kp])).unwrap();
+    ms[0].commit(&mut ds2, &out);
+    ms[1].join(&mut ds2);
+    let mut ids = ms[0].g().members().unwrap();
+    assert!(!ids.contains(mid.public()));
+    ids.sort_by_key(|k| k.to_bytes());
+    assert_eq!(ids.len(), 2);
+    ms[0].send(&mut ds2, b"fresh group");
+    assert_eq!(texts(ms[1].sync(&ds2)), vec![b"fresh group".to_vec()]);
 }
 
 #[test]
