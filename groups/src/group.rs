@@ -4,6 +4,7 @@
 use core::fmt;
 use std::collections::HashMap;
 
+use openmls::prelude::hash_ref::ProposalRef;
 use openmls::prelude::tls_codec::{Deserialize as _, Serialize as _};
 use openmls::prelude::*;
 use pqratchet::IdentityKey;
@@ -147,8 +148,12 @@ fn join_config() -> MlsGroupJoinConfig {
         .build()
 }
 
-/// Whether a leaf is entering the group now (key package, update), so its
-/// credential must not have expired, or is already there (join, sender).
+/// Whether this member is bringing a leaf into the group itself (adding a
+/// key package, committing its own leaf), so the credential must not have
+/// expired by this member's clock, or is checking a leaf someone else
+/// brought in. Expiry is only ever judged by the member making a commit:
+/// receivers judging it by their own clocks would disagree with each other
+/// (late or skewed members) and split the group (SPEC §28.3).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Use {
     NewLeaf,
@@ -371,6 +376,64 @@ impl Group {
         let leaf_key = self.own_leaf_key()?;
         let old_signer = client.signer_for(&leaf_key).ok_or(GroupError::NotAMember)?;
         let rotate = leaf_key != client.signer.public();
+        // Our own credential: after a rotation the commit installs the new
+        // one; otherwise the leaf keeps the current one. Either way it must
+        // be current, or the app should rotate first.
+        if credential::now() > client.credential_not_after() {
+            return Err(GroupError::CredentialExpired);
+        }
+        // Adds swept in from pending proposals are ours to vouch for now:
+        // check them before staging anything.
+        if consume_proposals {
+            let pending: Vec<(ProposalRef, Credential, Vec<u8>)> = self
+                .mls
+                .pending_proposals()
+                .filter_map(|q| match q.proposal() {
+                    Proposal::Add(a) => {
+                        let l = a.key_package().leaf_node();
+                        Some((
+                            q.proposal_reference_ref().clone(),
+                            l.credential().clone(),
+                            l.signature_key().as_slice().to_vec(),
+                        ))
+                    }
+                    _ => None,
+                })
+                .collect();
+            // A proposed add whose credential has lapsed (or fails) since it was
+            // proposed can never be committed by anyone: drop it from the
+            // store so it does not block sending, and report the first error.
+            let mut first_err = None;
+            for (r, c, k) in pending {
+                if let Err(e) = self.check_leaf(&c, &k, Use::NewLeaf) {
+                    let _ = self.mls.remove_pending_proposal(client.provider.storage(), &r);
+                    first_err.get_or_insert(e);
+                }
+            }
+            if let Some(e) = first_err {
+                return Err(e);
+            }
+        }
+        let out = self.stage(client, adds, removes, consume_proposals, force_path, rotate, old_signer, epoch);
+        if out.is_err() && self.mls.pending_commit().is_some() {
+            // Never leave a half-made commit behind.
+            let _ = self.mls.clear_pending_commit(client.provider.storage());
+        }
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn stage(
+        &mut self,
+        client: &GroupClient,
+        adds: Vec<KeyPackage>,
+        removes: Vec<LeafNodeIndex>,
+        consume_proposals: bool,
+        force_path: bool,
+        rotate: bool,
+        old_signer: &openmls_basic_credential::SignatureKeyPair,
+        epoch: u64,
+    ) -> Result<CommitOutput> {
         let builder = self
             .mls
             .commit_builder()
@@ -401,7 +464,9 @@ impl Group {
             .collect();
         let gone: Vec<LeafNodeIndex> = staged.remove_proposals().map(|r| r.remove_proposal().removed()).collect();
         for (c, k) in adds {
-            added.push(self.check_leaf(&c, &k, Use::NewLeaf)?);
+            // Already checked for expiry above (explicit adds in `add`,
+            // swept-in ones before staging).
+            added.push(self.check_leaf(&c, &k, Use::Existing)?);
         }
         for i in gone {
             removed.push(self.identity_at(i)?);
@@ -504,7 +569,13 @@ impl Group {
         if pm.group_id() != self.mls.group_id() {
             return Err(GroupError::WrongGroup);
         }
+        // A commit for the current epoch that does not decrypt is what a
+        // forged or replayed commit looks like (its header is not
+        // authenticated to the server). If the server accepted it, the group
+        // is stuck and there is nobody to blame (SPEC §28.4).
+        let current_commit = pm.content_type() == ContentType::Commit && pm.epoch() == self.mls.epoch();
         let processed = self.mls.process_message(&client.provider, pm).map_err(|e| match e {
+            ProcessMessageError::ValidationError(_) if current_commit => GroupError::UnreadableCommit,
             ProcessMessageError::ValidationError(_) => GroupError::CannotDecrypt,
             other => mls(other),
         })?;
@@ -552,7 +623,7 @@ impl Group {
             }
         }
         if let Some(leaf) = staged.update_path_leaf_node() {
-            let id = self.check_leaf(leaf.credential(), leaf.signature_key().as_slice(), Use::NewLeaf)?;
+            let id = self.check_leaf(leaf.credential(), leaf.signature_key().as_slice(), Use::Existing)?;
             if &id != committer {
                 return Err(GroupError::IdentityChanged);
             }
@@ -581,12 +652,12 @@ impl Group {
                 Ok(ProposalKind::Add(self.check_leaf(
                     leaf.credential(),
                     leaf.signature_key().as_slice(),
-                    Use::NewLeaf,
+                    Use::Existing,
                 )?))
             }
             Proposal::Update(up) => {
                 let leaf = up.leaf_node();
-                let new = self.check_leaf(leaf.credential(), leaf.signature_key().as_slice(), Use::NewLeaf)?;
+                let new = self.check_leaf(leaf.credential(), leaf.signature_key().as_slice(), Use::Existing)?;
                 if new != self.identity_at(by)? {
                     return Err(GroupError::IdentityChanged);
                 }

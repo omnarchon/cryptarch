@@ -325,3 +325,84 @@ fn signer_rotation_moves_the_leaf_and_keeps_the_identity() {
     // New key packages use the new key.
     ms[1].client.key_package().unwrap();
 }
+
+fn short_lived(secs: u64) -> Member {
+    let client =
+        GroupClient::with_validity(IdentityKeyPair::generate(&mut rng()), GroupSuite::default(), secs).unwrap();
+    Member { client, group: None, cursor: 0 }
+}
+
+fn wait_past_expiry() {
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+}
+
+#[test]
+fn expired_member_must_rotate_before_committing() {
+    let mut ds = MemoryDeliveryService::new();
+    let mut alice = short_lived(1);
+    let mut bob = Member::new(GroupSuite::default());
+    bob.publish(&mut ds);
+    alice.create(&ds);
+    let kp = ds.fetch_key_package(bob.client.identity()).unwrap();
+    let out = alice.op(|g, c| g.add(c, &[kp])).unwrap();
+    alice.commit(&mut ds, &out);
+    bob.join(&mut ds);
+
+    wait_past_expiry();
+    // Refused locally, so the group is never split and nobody is blamed.
+    assert_eq!(alice.op(|g, c| g.update(c)).unwrap_err(), GroupError::CredentialExpired);
+    assert_eq!(
+        alice.op(|g, c| g.remove(c, &[bob.client.identity().clone()])).unwrap_err(),
+        GroupError::CredentialExpired
+    );
+    // Sending still works, and receivers accept it (no clock check on them).
+    alice.send(&mut ds, b"still talking");
+    assert_eq!(texts(bob.sync(&ds)), vec![b"still talking".to_vec()]);
+    // After rotating, the update goes through and Bob accepts it.
+    alice.client.rotate_signer().unwrap();
+    let out = alice.op(|g, c| g.update(c)).unwrap();
+    assert_eq!(alice.commit(&mut ds, &out), CommitDecision::Accepted);
+    match bob.sync(&ds).pop().unwrap().unwrap() {
+        GroupEvent::Commit(s) => assert_eq!(&s.committer, alice.client.identity()),
+        e => panic!("{e:?}"),
+    }
+    assert_converged(&[&alice, &bob]);
+}
+
+#[test]
+fn late_member_accepts_an_add_made_while_the_credential_was_valid() {
+    let mut ds = MemoryDeliveryService::new();
+    let mut ms = group_of(2, GroupSuite::default(), &mut ds);
+    let carol = short_lived(1);
+    let out = ms[0].op(|g, c| g.add(c, &[carol.client.key_package().unwrap()])).unwrap();
+    assert_eq!(ms[0].commit(&mut ds, &out), CommitDecision::Accepted);
+    wait_past_expiry(); // Bob was offline (or his clock runs ahead).
+    match ms[1].sync(&ds).pop().unwrap().unwrap() {
+        GroupEvent::Commit(s) => assert_eq!(s.added, vec![carol.client.identity().clone()]),
+        e => panic!("{e:?}"),
+    }
+    assert_converged(&[&ms[0], &ms[1]]);
+}
+
+#[test]
+fn replayed_commit_with_rewritten_epoch() {
+    let mut ds = MemoryDeliveryService::new();
+    let mut ms = group_of(2, GroupSuite::default(), &mut ds);
+    let gid = ms[0].g().group_id().to_vec();
+    let out = ms[0].op(|g, c| g.update(c)).unwrap();
+    assert_eq!(ms[0].commit(&mut ds, &out), CommitDecision::Accepted);
+    ms[1].sync(&ds).into_iter().for_each(|e| {
+        e.unwrap();
+    });
+    let epoch = ms[0].g().epoch();
+    // version(2) wire_format(2) group_id(1 + 32) epoch(8)
+    let mut forged = out.commit.clone();
+    forged[37..45].copy_from_slice(&epoch.to_be_bytes());
+    assert!(delivery::is_commit_for(&forged, &gid, epoch));
+    // An outsider is refused by the server's membership check.
+    assert!(matches!(ds.submit_commit(&gid, epoch, b"outsider", &forged, None), Err(GroupError::Delivery(_))));
+    // If it does get in (say, via a member's device), members say so plainly.
+    let d = ms[0].client.device_id().to_vec();
+    assert_eq!(ds.submit_commit(&gid, epoch, &d, &forged, None).unwrap(), CommitDecision::Accepted);
+    assert_eq!(ms[1].sync(&ds).pop().unwrap().unwrap_err(), GroupError::UnreadableCommit);
+}

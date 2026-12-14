@@ -1118,11 +1118,18 @@ not_after       = u64be, seconds since the Unix epoch
 * The signature scheme is in the body so a binding made for an ML-DSA-44
   key cannot be presented for a same-bytes key of another scheme.
 * **Expiry and rotation.** A credential is valid for new leaves until
-  `not_after` (default 30 days, `GroupClient::with_validity`). Expired
-  credentials cannot bring a key package or a new leaf (Add, Update, update
-  path) into a group (`CredentialExpired`); members already in a group stay
-  attributable after expiry, so a Welcome is not refused because an old
-  member has not rotated. `GroupClient::rotate_signer` makes a new leaf
+  `not_after` (default 30 days, `GroupClient::with_validity`). Expiry is
+  judged only by the member **making** a commit, against its own clock:
+  `add` refuses an expired key package, `commit_pending_proposals` refuses
+  (and drops from the store) a proposed add whose credential has lapsed,
+  and any commit is refused while the committer's own credential has
+  expired, so the app must `rotate_signer` and `update` first
+  (`CredentialExpired`). Members **processing** a commit or proposal, and
+  members joining from a Welcome, check the signature and binding but not
+  the time: their clocks and the moment they come online differ, and MLS
+  needs every member to accept the same commits, so a local-time check
+  there would split the group and blame an honest committer. Members already
+  in a group stay attributable after expiry. `GroupClient::rotate_signer` makes a new leaf
   signing key and credential; each group moves this device's leaf to it on
   its next `Group::update` (OpenMLS `build_with_new_signer`, the commit
   signed by the old key). This bounds how long a stolen leaf signing key
@@ -1150,7 +1157,7 @@ view of the group, and refuses the whole operation otherwise:
 | `Group::join` | every leaf in the Welcome's ratchet tree has a valid credential |
 | commit (`process`) | every Add proposal's key package and the committer's new leaf (update path) have valid credentials; the committer's identity is unchanged |
 | proposal (`process`) | Add: valid credential; Update: valid credential and same identity as the proposer's current leaf |
-| commit, proposal | a new leaf's credential must be unexpired (above) |
+| `add`, `commit_pending_proposals`, any own commit | the added credentials and the committer's own credential are unexpired (above); receivers do not judge expiry |
 | application message | the sender is named by the verified credential of the leaf OpenMLS checked the signature against, not by whoever holds that leaf index now (a late message from a removed member is never shown as from the member who took the leaf) |
 
 Also refused (`UnsupportedProposal`): senders that are not members
@@ -1179,11 +1186,24 @@ honest member refuses the same commit, recovery is (decided, 14 Dec 2026):
   once enough distinct members (for example a majority) report the same
   one, the server drops it and reopens that epoch. The group survives, but
   every server must implement it and reports must be authenticated so a
-  minority cannot undo honest commits. Not designed yet (§28.8). The server must still check
-what it can see: `delivery::is_commit_for` (used by
-`MemoryDeliveryService`) refuses bytes that are not a `PrivateMessage` of
-content type commit for that group and epoch, so garbage cannot freeze a
-group.
+  minority cannot undo honest commits. Not designed yet (§28.8).
+
+The server must still check what it can see. `delivery::is_commit_for`
+(used by `MemoryDeliveryService`) refuses bytes that are not a
+`PrivateMessage` of content type commit for that group and epoch. That
+header is not authenticated to the server, so an outsider could replay an
+old commit with its epoch rewritten; the server must therefore also accept
+commits only from authenticated members of the group (the app's login).
+`MemoryDeliveryService` models this with a member list per group
+(`add_member` / `remove_member`; the first committer founds the list) and
+refuses commits from anyone else.
+
+If a commit for the current epoch cannot even be read (it fails to decrypt
+or does not verify), `process` returns `UnreadableCommit`: there is no
+verified committer to blame. Recovery is the same as above but **with
+everyone**: report the bad commit to the server (which should drop it and
+check how a non-member got it accepted), then re-create the group adding
+all current members.
 
 **Proposals.** `add`, `remove` and `update` commit only what they say:
 pending proposals from other members are *not* swept in (OpenMLS's
@@ -1281,7 +1301,12 @@ whose tree contains an impostor is refused; byte-level credential
 tampering; the refusal of a malicious commit names the committer; other
 members' pending proposals are not swept into a commit and are reported
 when committed explicitly; expired credentials cannot be added; the
-delivery service refuses junk and wrong-epoch commits. `groups/tests/large.rs` (ignored by default; `cargo test
+delivery service refuses junk and wrong-epoch commits; a commit that fails
+on a lapsed proposed add leaves nothing pending. `groups.rs` also covers
+expiry: an expired member must rotate before committing, a member
+processing late still accepts an add made while the credential was valid,
+and a replayed commit with a rewritten epoch is refused by the server
+(sender not a member) and reported as `UnreadableCommit` by members. `groups/tests/large.rs` (ignored by default; `cargo test
 --release --test large -- --ignored`): 1,000 members, a sample of eight
 joins across the tree, a message, removal of 100, an update, convergence.
 

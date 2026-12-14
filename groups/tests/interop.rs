@@ -395,3 +395,22 @@ fn junk_commit_is_refused_by_the_delivery_service() {
     }
     assert_eq!(ms[1].commit(&mut ds, &real), CommitDecision::Accepted);
 }
+
+#[test]
+fn failed_commit_leaves_nothing_pending() {
+    let mut ds = MemoryDeliveryService::new();
+    let mut ms = group_of(1, SUITE, &mut ds);
+    let pid = IdentityKeyPair::generate(&mut rng());
+    let mut pat = Plain::honest(&pid);
+    let out = ms[0].op(|g, c| g.add(c, &[pat.key_package(caps())])).unwrap();
+    ms[0].commit(&mut ds, &out);
+    pat.join(out.welcome.as_ref().unwrap());
+    // Pat proposes adding Carol, whose credential expires in a second.
+    let carol = GroupClient::with_validity(IdentityKeyPair::generate(&mut rng()), SUITE, 1).unwrap();
+    let p = pat.propose_add(&carol.key_package().unwrap());
+    ms[0].op(|g, c| g.process(c, &p)).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    assert_eq!(ms[0].op(|g, c| g.commit_pending_proposals(c)).unwrap_err(), GroupError::CredentialExpired);
+    // Nothing was left pending: Alice can still send.
+    ms[0].op(|g, c| g.encrypt(c, b"hi")).unwrap();
+}

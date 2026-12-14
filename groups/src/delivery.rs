@@ -6,7 +6,7 @@
 //! order (RFC 9420 §14, SPEC §28.5). The server sees only encrypted
 //! `PrivateMessage`s, plus the group id and epoch in their header.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use pqratchet::IdentityKey;
@@ -50,8 +50,13 @@ pub trait DeliveryService {
     /// one members will refuse; a commit that members refuse leaves them in
     /// the old epoch while the service has moved on (SPEC §28.5). It must at
     /// least check the parts it can see: that the bytes are an MLS
-    /// `PrivateMessage` of content type commit, for this group and epoch,
-    /// from an authenticated member of the group. Apps should also let
+    /// `PrivateMessage` of content type commit, for this group and epoch
+    /// ([`is_commit_for`]), **and** that the sender is an authenticated member
+    /// of the group by the server's own accounts. The header is not
+    /// authenticated to the server, so without the second check anyone can
+    /// replay an old commit with its epoch rewritten and freeze the group;
+    /// members then see [`crate::GroupError::UnreadableCommit`], which
+    /// names nobody. Apps should also let
     /// members report a refused commit ([`crate::GroupError::CommitRefused`]
     /// names the committer) so the group can be re-created without them.
     ///
@@ -79,6 +84,9 @@ pub trait DeliveryService {
 struct GroupLog {
     next_epoch: u64,
     entries: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Devices allowed to submit commits. A real server knows this from its
+    /// own account layer; the in-memory one is told (SPEC §28.4).
+    members: HashSet<Vec<u8>>,
 }
 
 /// An in-memory delivery service for tests and examples. Not a server.
@@ -120,6 +128,21 @@ impl MemoryDeliveryService {
         self.welcomes.get_mut(&identity.to_bytes())?.pop_front().map(|w| w.to_vec())
     }
 
+    /// Allow `device` to submit commits to `group_id`. A real server does this
+    /// from its own authenticated accounts when a member joins; here the app
+    /// (or test) says so.
+    pub fn add_member(&mut self, group_id: &[u8], device: &[u8]) {
+        self.groups.entry(group_id.to_vec()).or_default().members.insert(device.to_vec());
+    }
+
+    /// Stop `device` from submitting commits to `group_id`, for example after
+    /// its removal.
+    pub fn remove_member(&mut self, group_id: &[u8], device: &[u8]) {
+        if let Some(log) = self.groups.get_mut(group_id) {
+            log.members.remove(device);
+        }
+    }
+
     /// The number of entries in a group's log.
     pub fn log_len(&self, group_id: &[u8]) -> usize {
         self.groups.get(group_id).map_or(0, |l| l.entries.len())
@@ -150,8 +173,18 @@ impl DeliveryService for MemoryDeliveryService {
         if !is_commit_for(commit, group_id, epoch) {
             return Err(GroupError::Delivery("not a commit for this group and epoch".into()));
         }
-        let log =
-            self.groups.entry(group_id.to_vec()).or_insert_with(|| GroupLog { next_epoch: epoch, entries: Vec::new() });
+        let log = self.groups.entry(group_id.to_vec()).or_insert_with(|| GroupLog {
+            next_epoch: epoch,
+            entries: Vec::new(),
+            members: HashSet::new(),
+        });
+        // The first committer of a group bootstraps its member list.
+        if log.members.is_empty() {
+            log.members.insert(sender.to_vec());
+        }
+        if !log.members.contains(sender) {
+            return Err(GroupError::Delivery("sender is not a member of this group".into()));
+        }
         if epoch != log.next_epoch {
             return Ok(CommitDecision::Rejected);
         }

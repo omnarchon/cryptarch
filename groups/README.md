@@ -26,7 +26,7 @@ let ct = group.encrypt(&alice, b"hello")?;
 
 Design, sizes and open questions: [SPEC §28](../docs/SPEC.md#28-group-chats-on-mls-v2-roadmap-phase-5).
 
-* `cargo test` — 27 tests, including interop with plain OpenMLS and
+* `cargo test` — 30 tests, including interop with plain OpenMLS and
   attacks by members who skip our checks.
 * `cargo test --release --test large -- --ignored` — a 1,000-member group.
 * `cargo run --release --example sizes` — message sizes against classic MLS.

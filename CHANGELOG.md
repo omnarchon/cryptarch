@@ -27,6 +27,11 @@ All notable changes are listed here. The format follows
   reporting who is added and removed); messages carry their `epoch` and a
   `sender_removed` flag; application messages are padded to 256 bytes;
   group ids are random; CI runs `cargo audit` on the groups crate.
+- Hardening from the second review: credential expiry is judged only when
+  making a commit (an expired member must rotate first; members processing
+  late never refuse an add that was valid when made); a commit that cannot
+  be read returns `UnreadableCommit`; the in-memory delivery service accepts
+  commits only from group members; a failed commit leaves nothing pending.
 - `IdentityKeyPair::sign_group_credential` and `keys::Purpose::GroupCredential`
   (context `pqratchet_v2_GroupCredential`) in the main crate.
 - Tests for interop with plain OpenMLS, impostor attacks by malicious

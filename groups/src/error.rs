@@ -26,6 +26,12 @@ pub enum GroupError {
         /// Why it was refused.
         reason: Box<GroupError>,
     },
+    /// A commit for this member's current epoch could not be decrypted or
+    /// authenticated: a forged or replayed commit, since the server cannot
+    /// authenticate the header. If the server accepted it, the group is
+    /// stuck and no member is to blame; the app should report it to the
+    /// server and re-create the group with everyone (SPEC §28.4).
+    UnreadableCommit,
     /// A leaf changed identity in an update. A member may rotate its leaf
     /// keys, but never become someone else (SPEC §28.4).
     IdentityChanged,
@@ -63,6 +69,7 @@ impl fmt::Display for GroupError {
             GroupError::InvalidCredential => f.write_str("invalid pqratchet group credential"),
             GroupError::CredentialExpired => f.write_str("credential expired"),
             GroupError::CommitRefused { reason, .. } => write!(f, "commit refused: {reason}"),
+            GroupError::UnreadableCommit => f.write_str("unreadable commit for the current epoch"),
             GroupError::IdentityChanged => f.write_str("a member's update changed its identity"),
             GroupError::WrongCipherSuite => f.write_str("wrong MLS cipher suite"),
             GroupError::UnsupportedProposal => f.write_str("unsupported MLS proposal or sender"),
