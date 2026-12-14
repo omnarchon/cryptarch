@@ -3,8 +3,9 @@
 
 use chacha20::ChaCha20Rng;
 use pqratchet::handshake::{PreKeyOptions, PreKeySecrets, PreKeyUpload};
+use pqratchet::session::SessionOptions;
 use pqratchet::wire::{self, Kind};
-use pqratchet::{Error, IdentityKey, IdentityKeyPair, SafetyNumber, Session, StorageKey};
+use pqratchet::{Error, IdentityKey, IdentityKeyPair, Padding, SafetyNumber, Session, StorageKey};
 use rand_core::{Rng, SeedableRng};
 
 /// A classic (v1, Ed25519-only) identity: the v1 wire layout and
@@ -344,7 +345,9 @@ fn session_wire_regression_vector() {
         PreKeySecrets::generate(&bob, PreKeyOptions { one_time_prekeys: 1, kem_one_time_prekeys: 1 }, &mut r);
     let bundle_bytes = wire::encode_bundle(&upload.next_bundle());
     let bundle = wire::decode_bundle(&bundle_bytes).expect("bundle");
-    let (mut a, m0) = Session::initiate(&alice, &bundle, b"m0", &mut r).expect("initiate");
+    // `Padding::Off`: the 0.1 format, so the vector is unchanged since M3.
+    let unpadded = SessionOptions { padding: Some(Padding::Off), ..SessionOptions::default() };
+    let (mut a, m0) = Session::initiate_with_options(&alice, &bundle, b"m0", &unpadded, &mut r).expect("initiate");
     let (mut b, _) = Session::accept(&bob, &mut secrets, &m0, &mut r).expect("accept");
     let m1 = b.encrypt(b"m1").expect("enc");
     a.decrypt(&m1, &mut r).expect("dec");

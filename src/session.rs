@@ -47,10 +47,12 @@ use crate::codec::{self, Reader};
 use crate::error::{Error, Result};
 use crate::handshake::{self, InitialMessage, PreKeyBundle, PreKeySecrets};
 use crate::keys::{IdentityCheck, IdentityKey, IdentityKeyPair, IdentityUpgrade, check_identity};
+use crate::padding::{self, ContentType, Padding};
 #[cfg(feature = "experimental-spqr")]
 use crate::pq_ratchet::TripleRatchet;
 use crate::ratchet::{DoubleRatchet, RatchetConfig};
 use crate::safety::SafetyNumber;
+use crate::sealed::{SealedMessage, SenderId};
 use crate::storage::{self, StorageKey};
 #[cfg(feature = "experimental-spqr")]
 use crate::wire::PqPreKeyMessage;
@@ -74,6 +76,11 @@ pub const AD_LABEL_V2: &[u8] = b"pqratchet_Session_v2";
 #[cfg(feature = "experimental-spqr")]
 pub const PQ_AD_LABEL_V2: &[u8] = b"pqratchet_Session_v2_TripleRatchet";
 
+/// Appended to the session's associated data (after the label) when the
+/// session is padded, so the padding flag of the handshake cannot be
+/// changed in transit (SPEC §29.2).
+pub const PADDED_AD_SUFFIX: &[u8] = b"_Padded";
+
 /// Version of the session state inside a storage blob: 1 for classic
 /// sessions (unchanged since M3), 2 for post-quantum ones.
 const STATE_VERSION: u8 = 1;
@@ -84,6 +91,10 @@ const STATE_VERSION_PQ: u8 = 2;
 const STATE_VERSION_V2: u8 = 3;
 #[cfg(feature = "experimental-spqr")]
 const STATE_VERSION_V2_PQ: u8 = 4;
+/// State version 5: a padded session. Followed by the inner state version
+/// (1 to 4), the sender's padding policy (5 bytes) and that version's
+/// layout, so unpadded sessions keep their old bytes (SPEC §29.4).
+const STATE_VERSION_PADDED: u8 = 5;
 
 /// Options for starting or accepting a session (SPEC §26.4, §26.8).
 #[derive(Clone, Debug, Default)]
@@ -109,6 +120,74 @@ pub struct SessionOptions {
     /// A published upgrade of the pinned (classic) identity, if the
     /// contact has migrated (SPEC §26.6).
     pub peer_upgrade: Option<IdentityUpgrade>,
+    /// How this side pads the messages it sends (SPEC §29.2).
+    ///
+    /// The initiator's choice also decides whether the session is padded
+    /// at all:
+    ///
+    /// * `None` (the default): pad version-2 sessions (a hybrid identity
+    ///   on either side) with [`Padding::default`], and leave version-1
+    ///   sessions (two classic identities) unpadded, because a peer still
+    ///   on 0.1.0-alpha has a classic identity and cannot read padded
+    ///   messages.
+    /// * `Some(Padding::Off)`: never pad. The session cannot send cover
+    ///   messages.
+    /// * `Some(policy)`: always pad with `policy`, also toward classic
+    ///   identities (only if you know the peer runs this version or later).
+    ///
+    /// A responder follows whatever the prekey message says and pads its
+    /// own messages with `policy`, or [`Padding::default`] for `None`
+    /// (`Some(Padding::Off)` then means framing without extra bytes).
+    pub padding: Option<Padding>,
+    /// Refuse to run an unpadded session ([`Error::NotPadded`]): on the
+    /// initiator's side if `padding` would leave it unpadded, on the
+    /// responder's side for a prekey message without the padding flag.
+    pub require_padding: bool,
+    /// Responder only: the sender named by the sealed-sender envelope this
+    /// prekey message came in ([`crate::sealed`]). If set, a prekey message
+    /// from any other identity is refused with [`Error::SenderMismatch`].
+    pub expected_sender: Option<SenderId>,
+}
+
+/// What [`Session::decrypt_received`] found in a message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Received {
+    /// A real message and its plaintext.
+    Message(Vec<u8>),
+    /// A cover message ([`Session::encrypt_cover`]): nothing to show.
+    Cover,
+}
+
+impl Received {
+    /// The plaintext, or an empty one for a cover message (what
+    /// [`Session::decrypt`] returns).
+    pub fn into_plaintext(self) -> Vec<u8> {
+        match self {
+            Received::Message(m) => m,
+            Received::Cover => Vec::new(),
+        }
+    }
+
+    /// Whether this was a cover message.
+    pub fn is_cover(&self) -> bool {
+        matches!(self, Received::Cover)
+    }
+}
+
+fn unframe_received(framed: &[u8]) -> Result<Received> {
+    match padding::unframe(framed)? {
+        (ContentType::Message, m) => Ok(Received::Message(m)),
+        (ContentType::Cover, _) => Ok(Received::Cover),
+    }
+}
+
+/// The bytes a session encrypts for `content`: framed and padded for a
+/// padded session, the plaintext itself otherwise.
+fn seal_body(padding: Option<Padding>, content: &[u8]) -> Zeroizing<Vec<u8>> {
+    match padding {
+        Some(p) => padding::frame(ContentType::Message, content, p, wire::MAX_FRAMED_LEN),
+        None => Zeroizing::new(content.to_vec()),
+    }
 }
 
 fn check_pin(options: &SessionOptions, presented: &IdentityKey) -> Result<Option<IdentityCheck>> {
@@ -166,6 +245,8 @@ pub struct Session {
     initiator_signed: bool,
     /// What the pin check found when the session started (not saved).
     identity_check: Option<IdentityCheck>,
+    /// `Some(policy)` for a padded (framed) session (SPEC §29).
+    padding: Option<Padding>,
 }
 
 impl ZeroizeOnDrop for Session {}
@@ -181,10 +262,13 @@ impl fmt::Debug for Session {
     }
 }
 
-fn session_ad(handshake_ad: &[u8], label: &[u8]) -> Vec<u8> {
-    let mut ad = Vec::with_capacity(handshake_ad.len() + label.len());
+fn session_ad(handshake_ad: &[u8], label: &[u8], padded: bool) -> Vec<u8> {
+    let mut ad = Vec::with_capacity(handshake_ad.len() + label.len() + PADDED_AD_SUFFIX.len());
     ad.extend_from_slice(handshake_ad);
     ad.extend_from_slice(label);
+    if padded {
+        ad.extend_from_slice(PADDED_AD_SUFFIX);
+    }
     ad
 }
 
@@ -257,12 +341,23 @@ impl Session {
             return Err(Error::Malformed);
         }
         let identity_check = check_pin(options, &bundle.identity)?;
+        let padding = match options.padding {
+            None if handshake::protocol_version(local.public(), &bundle.identity) == 2 => Some(Padding::default()),
+            None | Some(Padding::Off) => None,
+            Some(p) => Some(p),
+        };
+        if options.require_padding && padding.is_none() {
+            return Err(Error::NotPadded);
+        }
         let hs = handshake::HandshakeOptions {
             triple_ratchet: options.triple_ratchet,
             sign_initiator: options.sign_initiator,
+            padded: padding.is_some(),
         };
         let (out, initial) = handshake::initiate_with(local, bundle, hs, rng)?;
-        let ad = session_ad(&out.associated_data, ad_label(out.version, options.triple_ratchet));
+        let ad = session_ad(&out.associated_data, ad_label(out.version, options.triple_ratchet), padding.is_some());
+        let first = seal_body(padding, first_plaintext);
+        let first_plaintext: &[u8] = &first;
         let handshake_id = wire::handshake_id(&initial)?;
         #[cfg(feature = "experimental-spqr")]
         let (ratchet, bytes) = if options.triple_ratchet {
@@ -289,6 +384,7 @@ impl Session {
             version: out.version,
             initiator_signed: out.initiator_signed,
             identity_check,
+            padding,
         };
         Ok((session, bytes))
     }
@@ -412,13 +508,42 @@ impl Session {
         options: &SessionOptions,
         rng: &mut R,
     ) -> Result<(Self, Vec<u8>)> {
+        Self::accept_received(local, prekeys, prekey_message, options, rng).map(|(s, r)| (s, r.into_plaintext()))
+    }
+
+    /// [`Self::accept_with_options`], saying whether the message that
+    /// started the session was a cover message (Alice re-sends prekey
+    /// messages until she hears back, and a cover message may arrive
+    /// first).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::accept_with_options`], plus [`Error::SenderMismatch`] if
+    /// `options.expected_sender` is set and names someone else, and
+    /// [`Error::Malformed`] for a padded message whose framing is bad.
+    pub fn accept_received<R: CryptoRng + ?Sized>(
+        local: &IdentityKeyPair,
+        prekeys: &mut PreKeySecrets,
+        prekey_message: &[u8],
+        options: &SessionOptions,
+        rng: &mut R,
+    ) -> Result<(Self, Received)> {
         let incoming = wire::decode_incoming(prekey_message)?;
         let initial = incoming.initial().ok_or(Error::Malformed)?;
         let version = handshake::protocol_version(&initial.identity, local.public());
         if wire::version(prekey_message)? != version {
             return Err(Error::Malformed);
         }
+        if let Some(sender) = &options.expected_sender
+            && !sender.matches(&initial.identity)
+        {
+            return Err(Error::SenderMismatch);
+        }
         let identity_check = check_pin(options, &initial.identity)?;
+        let padded = initial.padded;
+        if options.require_padding && !padded {
+            return Err(Error::NotPadded);
+        }
         if options.require_initiator_signature && initial.initiator_signature.is_none() {
             return Err(Error::InvalidSignature);
         }
@@ -429,11 +554,15 @@ impl Session {
                 let (_, (ratchet, plaintext)) = handshake::accept_with(local, prekeys, &p.initial, |out| {
                     let mut ratchet = DoubleRatchet::init_bob(
                         &out.shared_secret,
-                        session_ad(&out.associated_data, ad_label(version, false)),
+                        session_ad(&out.associated_data, ad_label(version, false), padded),
                         spk,
                         config,
                     );
-                    let plaintext = ratchet.decrypt(&p.message, rng)?;
+                    let plaintext = if padded {
+                        ratchet.decrypt_checked(&p.message, unframe_received, rng)?
+                    } else {
+                        Received::Message(ratchet.decrypt(&p.message, rng)?)
+                    };
                     Ok((ratchet, plaintext))
                 })?;
                 (Engine::Classic(ratchet), plaintext, p.initial)
@@ -444,12 +573,16 @@ impl Session {
                 let (_, (ratchet, plaintext)) = handshake::accept_with(local, prekeys, &p.initial, |out| {
                     let mut ratchet = TripleRatchet::init_bob(
                         &out.shared_secret,
-                        session_ad(&out.associated_data, ad_label(version, true)),
+                        session_ad(&out.associated_data, ad_label(version, true), padded),
                         spk,
                         config,
                         rng,
                     )?;
-                    let plaintext = ratchet.decrypt(&p.message, rng)?;
+                    let plaintext = if padded {
+                        ratchet.decrypt_checked(&p.message, unframe_received, rng)?
+                    } else {
+                        Received::Message(ratchet.decrypt(&p.message, rng)?)
+                    };
                     Ok((ratchet, plaintext))
                 })?;
                 (Engine::Triple(alloc::boxed::Box::new(ratchet)), plaintext, p.initial)
@@ -466,8 +599,30 @@ impl Session {
             pending: None,
             version,
             identity_check,
+            padding: if padded { Some(options.padding.unwrap_or_default()) } else { None },
         };
         Ok((session, plaintext))
+    }
+
+    /// Start a session from a prekey message that came out of a
+    /// sealed-sender envelope ([`crate::sealed::open`]). Always checks that
+    /// the identity in the prekey message is the sender the envelope named
+    /// ([`Error::SenderMismatch`] otherwise), whatever
+    /// `options.expected_sender` says. Use this, not [`Self::accept`], for
+    /// sealed messages: plain `accept` does not know the envelope's claim.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::accept_received`].
+    pub fn accept_sealed<R: CryptoRng + ?Sized>(
+        local: &IdentityKeyPair,
+        prekeys: &mut PreKeySecrets,
+        sealed: &SealedMessage,
+        options: &SessionOptions,
+        rng: &mut R,
+    ) -> Result<(Self, Received)> {
+        let options = SessionOptions { expected_sender: Some(sealed.sender), ..options.clone() };
+        Self::accept_received(local, prekeys, &sealed.message, &options, rng)
     }
 
     /// Encrypt a message; returns wire bytes. Plaintexts over
@@ -481,6 +636,35 @@ impl Session {
     /// [`Error::CounterExhausted`], [`Error::Encrypt`]. The session is unchanged on error.
     pub fn encrypt(&mut self, plaintext: &[u8]) -> Result<Vec<u8>> {
         check_len(plaintext)?;
+        let body = seal_body(self.padding, plaintext);
+        self.encrypt_body(&body)
+    }
+
+    /// Encrypt a **cover message**: on the wire it looks exactly like a
+    /// real message whose plaintext is `len` bytes long (same kind, same
+    /// padded size, and it moves the ratchet on like one), but the peer's
+    /// [`Self::decrypt_received`] reports [`Received::Cover`] and
+    /// [`Self::decrypt`] returns an empty plaintext.
+    ///
+    /// The library decides nothing about *when* to send cover messages or
+    /// how long to make them: that is the application's timing policy
+    /// (see `docs/METADATA.md`). Pick `len` from the same distribution as
+    /// real messages, or the bucket sizes will tell them apart.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotPadded`] for a session started without padding, and the
+    /// errors of [`Self::encrypt`].
+    pub fn encrypt_cover(&mut self, len: usize) -> Result<Vec<u8>> {
+        let policy = self.padding.ok_or(Error::NotPadded)?;
+        if len > wire::MAX_PLAINTEXT_LEN {
+            return Err(Error::MessageTooLarge);
+        }
+        let body = padding::frame_cover(len, policy, wire::MAX_FRAMED_LEN);
+        self.encrypt_body(&body)
+    }
+
+    fn encrypt_body(&mut self, plaintext: &[u8]) -> Result<Vec<u8>> {
         match &mut self.ratchet {
             Engine::Classic(r) => {
                 let message = r.encrypt(plaintext)?;
@@ -509,6 +693,10 @@ impl Session {
     /// Decrypt wire bytes from the peer. All-or-nothing: on any error the
     /// session is unchanged.
     ///
+    /// A cover message ([`Self::encrypt_cover`]) decrypts to an empty
+    /// plaintext, which looks like a real empty message: if the peer may
+    /// send cover traffic, call [`Self::decrypt_received`] instead.
+    ///
     /// Accepts ordinary messages, and (on Bob's side) prekey messages that
     /// belong to *this* session. A prekey message from a different handshake
     /// gives [`Error::WrongSession`].
@@ -520,27 +708,40 @@ impl Session {
     /// the ratchet's errors: [`Error::Decrypt`], [`Error::DuplicateMessage`],
     /// [`Error::TooManySkippedMessages`]. The session is unchanged on any error.
     pub fn decrypt<R: CryptoRng + ?Sized>(&mut self, bytes: &[u8], rng: &mut R) -> Result<Vec<u8>> {
+        self.decrypt_received(bytes, rng).map(Received::into_plaintext)
+    }
+
+    /// [`Self::decrypt`], saying whether the message was a cover message.
+    /// Applications that use cover traffic should call this instead.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::decrypt`], plus [`Error::Malformed`] for a padded message
+    /// whose framing is bad. The session is unchanged on any error.
+    pub fn decrypt_received<R: CryptoRng + ?Sized>(&mut self, bytes: &[u8], rng: &mut R) -> Result<Received> {
         // A session speaks one wire version; a message in the other one was
         // never produced by this session's peer (SPEC §26.5).
         if wire::version(bytes)? != self.version {
             return Err(Error::WrongSession);
         }
+        let padded = self.padding.is_some();
+        let check = |p: &[u8]| if padded { unframe_received(p) } else { Ok(Received::Message(p.to_vec())) };
         let plaintext = match (wire::decode_incoming(bytes)?, &mut self.ratchet) {
-            (Incoming::Message(m), Engine::Classic(r)) => r.decrypt(&m, rng)?,
+            (Incoming::Message(m), Engine::Classic(r)) => r.decrypt_checked(&m, check, rng)?,
             (Incoming::PreKey(p), Engine::Classic(r)) => {
                 if self.initiator || !same_id(&wire::handshake_id(&p.initial)?, &self.handshake_id) {
                     return Err(Error::WrongSession);
                 }
-                r.decrypt(&p.message, rng)?
+                r.decrypt_checked(&p.message, check, rng)?
             }
             #[cfg(feature = "experimental-spqr")]
-            (Incoming::PqMessage(m), Engine::Triple(r)) => r.decrypt(&m, rng)?,
+            (Incoming::PqMessage(m), Engine::Triple(r)) => r.decrypt_checked(&m, check, rng)?,
             #[cfg(feature = "experimental-spqr")]
             (Incoming::PqPreKey(p), Engine::Triple(r)) => {
                 if self.initiator || !same_id(&wire::handshake_id(&p.initial)?, &self.handshake_id) {
                     return Err(Error::WrongSession);
                 }
-                r.decrypt(&p.message, rng)?
+                r.decrypt_checked(&p.message, check, rng)?
             }
             // A prekey message of the other kind starts a different session.
             #[cfg(feature = "experimental-spqr")]
@@ -553,6 +754,27 @@ impl Session {
         // Anything Alice decrypts came from Bob, so he has the session.
         self.pending = None;
         Ok(plaintext)
+    }
+
+    /// Decrypt the content of a sealed-sender envelope
+    /// ([`crate::sealed::open`]) that belongs to this session.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::SenderMismatch`] if the envelope names someone other than
+    /// this session's peer (nothing is decrypted), otherwise as
+    /// [`Self::decrypt_received`].
+    pub fn decrypt_sealed<R: CryptoRng + ?Sized>(&mut self, sealed: &SealedMessage, rng: &mut R) -> Result<Received> {
+        if !sealed.sender.matches(&self.remote) {
+            return Err(Error::SenderMismatch);
+        }
+        self.decrypt_received(&sealed.message, rng)
+    }
+
+    /// The padding policy this side sends with, or `None` for an unpadded
+    /// session (SPEC §29).
+    pub fn padding(&self) -> Option<Padding> {
+        self.padding
     }
 
     /// The other person's identity key.
@@ -670,8 +892,14 @@ impl Session {
         };
         let ids = if v2 { 1 + 8 + self.local.encoded_len() + self.remote.encoded_len() } else { 64 };
         let len = 1 + 1 + ids + 32 + 1 + pending.as_ref().map_or(0, |p| 4 + p.len()) + ratchet.len();
-        let mut out = Zeroizing::new(Vec::with_capacity(len));
-        out.push(version);
+        let mut out = Zeroizing::new(Vec::with_capacity(len + 7));
+        if let Some(p) = self.padding {
+            out.push(STATE_VERSION_PADDED);
+            out.push(version);
+            out.extend_from_slice(&p.to_state_bytes());
+        } else {
+            out.push(version);
+        }
         out.push(u8::from(self.initiator));
         if v2 {
             out.push(u8::from(self.initiator_signed));
@@ -706,7 +934,14 @@ impl Session {
     pub fn import_encrypted(key: &StorageKey, bytes: &[u8]) -> Result<Self> {
         let state = storage::open(key, storage::Kind::Session, bytes)?;
         let mut r = Reader::new(&state);
-        let version = r.u8()?;
+        let mut version = r.u8()?;
+        let padding = if version == STATE_VERSION_PADDED {
+            version = r.u8()?;
+            let tag = r.u8()?;
+            Some(Padding::from_state_bytes(tag, r.u32()?)?)
+        } else {
+            None
+        };
         #[cfg(feature = "experimental-spqr")]
         let (known, pq) = match version {
             STATE_VERSION | STATE_VERSION_V2 => (true, false),
@@ -735,6 +970,9 @@ impl Session {
         let handshake_id = r.array()?;
         let pending = if r.flag()? {
             let mut i = wire::decode_pending(r.bytes_u32(wire::MAX_PENDING_LEN)?, wire_version)?;
+            if i.padded != padding.is_some() {
+                return Err(Error::Malformed);
+            }
             if v2 && i.triple_ratchet != pq {
                 return Err(Error::Malformed);
             }
@@ -770,6 +1008,7 @@ impl Session {
             version: wire_version,
             initiator_signed,
             identity_check: None,
+            padding,
         })
     }
 }

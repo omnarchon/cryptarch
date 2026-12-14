@@ -6,6 +6,55 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added: less metadata (v2 roadmap, Phase 6; SPEC §29, docs/METADATA.md)
+- **Padding, on by default for hybrid identities.** Sessions frame every message (`type ||
+  content || 0x80 00…`) and pad it to a size bucket before encryption:
+  `Padding::Padme { min_len: 256 }` by default (all messages up to 254
+  bytes look alike; larger ones cost at most ~12 %), or `Padding::Block(n)`.
+  The initiator decides per session (`SessionOptions::padding`); the
+  choice is prekey flag bit 3, bound into the session AD and the v2
+  transcript. `Session::padding()` reports it.
+- **Cover messages.** `Session::encrypt_cover(len)` makes a message that
+  looks like a real `len`-byte one on the wire; the peer's new
+  `decrypt_received` / `accept_received` return `Received::Cover`
+  (`decrypt` returns an empty plaintext). Timing policy is the app's.
+- **Sealed sender.** New `sealed` module: `RecipientKeyPair` /
+  `RecipientKey` (X25519 + ML-KEM-768, signed by the hybrid identity; wire
+  kind `0x07`), `seal` / `seal_cover` / `open` envelopes (kind `0x06`) that
+  hide the sender and the whole wire message from the server.
+  `Session::accept_sealed` and `Session::decrypt_sealed` refuse a false
+  sender claim (`Error::SenderMismatch`). Recipient keys expire
+  (`not_after`).
+- `docs/METADATA.md`: what is hidden, what is still visible, and what the
+  app and server have to do. `examples/cover_traffic.rs`. New fuzz target
+  `sealed_open`; new `tests/metadata.rs`.
+
+### Changed (breaking, Phase 6)
+- **New sessions with a hybrid identity on either side are padded by
+  default** (`SessionOptions::padding = None`). Classic-to-classic sessions
+  stay in the 0.1 format, so a classic initiator still reaches a peer on
+  0.1.0-alpha. `Some(policy)` pads every session (a 0.1 peer then refuses
+  it with `Malformed` on its own side); `Some(Padding::Off)` pads none.
+  `require_padding` refuses unpadded sessions. Saved sessions are byte for
+  byte unchanged.
+- **Migration: switch to `decrypt_received`.** Once a peer sends cover
+  messages, `Session::decrypt` returns an empty plaintext for each one,
+  which looks exactly like a real empty message. Apps that may receive
+  cover traffic should call `decrypt_received` (and `accept_received` /
+  `accept_sealed`) and drop `Received::Cover`.
+- **Sealed sender:** use `Session::accept_sealed` and
+  `Session::decrypt_sealed` on envelope contents, never plain `accept` /
+  `decrypt`, which cannot check the envelope's sender claim. Recipient keys
+  carry a signed `not_after`; `RecipientKey::verify(owner, now)` refuses
+  expired keys (`Error::KeyExpired`).
+- `SessionOptions` gained `padding` (`Option<Padding>`), `require_padding`
+  and `expected_sender`; `Error` gained `NotPadded`, `SenderMismatch` and
+  `KeyExpired`; `keys::Purpose` gained
+  `SealedSenderKey`; `wire::Kind` gained `SealedEnvelope` and
+  `RecipientKey`; `InitialMessage` gained `padded`.
+- `wire::MAX_CIPHERTEXT_LEN` is two bytes larger (padding framing) and
+  `wire::MAX_FRAMED_LEN` is new.
+
 ### Added: hybrid post-quantum identities (v2 roadmap, Phase 1; SPEC §26)
 - **Hybrid identities.** `IdentityKeyPair::generate` now makes an Ed25519 +
   ML-DSA-65 identity. Prekey signatures are RFC 10073 composite signatures

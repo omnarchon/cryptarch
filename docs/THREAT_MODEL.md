@@ -23,7 +23,9 @@ protect against, and what the code delivers as of 0.1.0-alpha (M0 to M5).
 
 ## Out of scope
 
-* Metadata: who talks to whom, when, message sizes.
+* Most metadata: who talks to whom, when, how often, IP addresses.
+  Phase 6 adds building blocks (padding, sealed sender, cover messages);
+  what each hides and what stays visible is in `docs/METADATA.md`.
 * A compromised device while it is compromised (malware sees plaintext).
 * Side channels outside our glue code: we rely on the dependencies being
   constant-time. Our own code was audited for secret-dependent branches
@@ -56,7 +58,8 @@ protect against, and what the code delivers as of 0.1.0-alpha (M0 to M5).
   unless the application keeps a set of accepted `handshake_id`s
   (SPEC §8, §15).
 * Message headers (ratchet public key, counters) are not encrypted. A
-  server can see how many messages each side sent per turn.
+  server can see how many messages each side sent per turn, unless the
+  app wraps messages in sealed-sender envelopes (`docs/METADATA.md`).
 * Skipped-message keys are kept (within limits) so late messages can be
   read. A thief who steals the device can read those particular messages
   if they also recorded them [DR §8.4]. Tune `RatchetConfig` to trade
@@ -68,8 +71,8 @@ protect against, and what the code delivers as of 0.1.0-alpha (M0 to M5).
   keystore); anyone holding it and the blobs holds the sessions.
 * Safety numbers only help if people compare them. The chat example prints
   them but cannot make anyone check.
-* Message sizes are visible (no padding); applications that care should pad
-  plaintexts themselves.
+* Message sizes are visible only up to a size bucket: sessions are padded
+  by default (SPEC §29). Sessions started with `Padding::Off` are not.
 * Nothing has been audited by an outside expert yet. The timing checks
   ran on one machine and compiler (SPEC §24).
 * Zeroization is best effort: Rust may leave copies of secrets on the
