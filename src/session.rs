@@ -32,7 +32,7 @@
 //! // Save and restore (always overwrite the previous save).
 //! let key = StorageKey::generate(&mut rng);
 //! let saved = alice.export_encrypted(&key, &mut rng)?;
-//! let mut alice = Session::import_encrypted(&key, &saved)?;
+//! let mut alice = Session::import_encrypted(&key, &saved, &mut rng)?;
 //! let m = alice.encrypt(b"still here")?;
 //! assert_eq!(bob.decrypt(&m, &mut rng)?, b"still here");
 //! # Ok::<(), pqratchet::Error>(())
@@ -227,8 +227,9 @@ impl fmt::Debug for Engine {
 
 /// One side of an end-to-end encrypted conversation.
 ///
-/// Not `Clone`, and must never be copied by other means: two copies of a
-/// session (or an old saved copy restored) would reuse message keys.
+/// Not `Clone`, and must never be copied by other means: two live copies
+/// of a session would reuse message keys. (A saved copy restored with
+/// [`Session::import_encrypted`] is salted against that: SPEC §30.)
 /// Secrets wipe themselves on drop; `Debug` shows no secrets.
 pub struct Session {
     ratchet: Engine,
@@ -829,6 +830,17 @@ impl Session {
         self.pending.is_some()
     }
 
+    /// Whether the messages this session sends now carry a restore salt:
+    /// `true` after [`Self::import_encrypted`] until the next ratchet step
+    /// gives it a fresh sending chain (SPEC §30).
+    pub fn salts_messages(&self) -> bool {
+        match &self.ratchet {
+            Engine::Classic(r) => r.is_salted(),
+            #[cfg(feature = "experimental-spqr")]
+            Engine::Triple(r) => r.is_salted(),
+        }
+    }
+
     /// Whether [`Self::encrypt`] can be called now.
     pub fn can_send(&self) -> bool {
         match &self.ratchet {
@@ -867,7 +879,9 @@ impl Session {
     /// Encrypt the full session state under `key` for storage.
     ///
     /// Save after every `encrypt` and `decrypt`, **overwriting** the
-    /// previous blob. Never restore an older blob: see [`crate::storage`].
+    /// previous blob. Restoring an older blob does not reuse message keys
+    /// ([`Self::import_encrypted`]), but loses the messages sent since it
+    /// was saved: see [`crate::storage`].
     ///
     /// # Errors
     ///
@@ -924,6 +938,18 @@ impl Session {
     /// Restore a session saved with [`Self::export_encrypted`]. Fails with
     /// [`Error::Decrypt`] for a wrong key or a modified blob.
     ///
+    /// `rng` draws a fresh **restore salt** (SPEC §30). This layer cannot
+    /// tell the newest save from an older one (a backup restore, or a crash
+    /// between sending and saving), and an older state would encrypt new
+    /// messages under message keys and nonces it already used. So until
+    /// its next ratchet step (the next message it decrypts that starts a
+    /// new chain), a restored session mixes the salt into every message key
+    /// and sends the salt with each message: no message key is ever used
+    /// twice, however often the same blob is restored. The peer reads these
+    /// messages as usual. Messages the older state had already sent are
+    /// still lost (the peer reports [`Error::DuplicateMessage`] for their
+    /// numbers), so keeping only the newest save remains the rule.
+    ///
     /// # Errors
     ///
     /// [`Error::Decrypt`] for a wrong key or a modified blob, [`Error::Malformed`] if it is not a
@@ -931,7 +957,7 @@ impl Session {
     /// format, and [`Error::MessageTooLarge`] for a blob over [`crate::storage::MAX_STATE_LEN`].
     /// [`Error::UnsupportedVersion`] also for a post-quantum session in a build without
     /// `experimental-spqr`.
-    pub fn import_encrypted(key: &StorageKey, bytes: &[u8]) -> Result<Self> {
+    pub fn import_encrypted<R: CryptoRng + ?Sized>(key: &StorageKey, bytes: &[u8], rng: &mut R) -> Result<Self> {
         let state = storage::open(key, storage::Kind::Session, bytes)?;
         let mut r = Reader::new(&state);
         let mut version = r.u8()?;
@@ -998,6 +1024,12 @@ impl Session {
         #[cfg(not(feature = "experimental-spqr"))]
         let ratchet = Engine::Classic(DoubleRatchet::from_state(&mut r)?);
         r.finish()?;
+        let mut ratchet = ratchet;
+        match &mut ratchet {
+            Engine::Classic(r) => r.salt_after_restore(rng),
+            #[cfg(feature = "experimental-spqr")]
+            Engine::Triple(r) => r.salt_after_restore(rng),
+        }
         Ok(Self {
             ratchet,
             local,

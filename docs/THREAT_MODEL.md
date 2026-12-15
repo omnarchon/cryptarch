@@ -64,10 +64,13 @@ protect against, and what the code delivers as of 0.1.0-alpha (M0 to M5).
   read. A thief who steals the device can read those particular messages
   if they also recorded them [DR §8.4]. Tune `RatchetConfig` to trade
   late-message delivery against this.
-* **Rollback of saved state is not detected** (SPEC §17). Restoring an
-  older encrypted session blob, for example from a backup, reuses message
-  keys. Applications must overwrite the blob after every change and keep no
-  older copies. The `StorageKey` is the application's to protect (platform
+* **Rollback of saved state is not detected** (SPEC §17), but no longer
+  breaks confidentiality: a restored session salts its message keys with
+  fresh randomness until its next ratchet step (SPEC §30), so an older blob
+  restored from a backup never reuses a message key. Messages it had
+  already sent are lost, so applications should still overwrite the blob
+  after every change and keep no older copies (the bindings' save marker
+  enforces this). The `StorageKey` is the application's to protect (platform
   keystore); anyone holding it and the blobs holds the sessions.
 * Safety numbers only help if people compare them. The chat example prints
   them but cannot make anyone check.

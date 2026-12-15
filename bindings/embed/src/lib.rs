@@ -27,9 +27,10 @@
 //!   created, and a counter that goes up with every change. Keep the
 //!   marker of the latest save outside the backed-up data and pass it to
 //!   `import_encrypted`: restoring an older blob, or a blob of an earlier
-//!   session with the same contact, would reuse message keys and nonces
-//!   (two plaintexts XOR-ed together leak), so it is refused with
-//!   [`PqError::StaleState`].
+//!   session with the same contact, would lose the messages sent since it
+//!   was saved, so it is refused with [`PqError::StaleState`]. (The core
+//!   makes sure a restored session never reuses a message key or nonce,
+//!   even without a marker: `docs/SPEC.md` §30.)
 //!
 //! Secret byte strings (storage keys, plaintexts) are [`SecretBytes`],
 //! wiped when dropped, including the copies the Swift and Kotlin
@@ -143,7 +144,7 @@ pub enum PqError {
     InvalidArgument = 20,
     /// The saved state is not the newest one saved: its save counter is
     /// below the save marker given, or it belongs to another session or
-    /// store than the marker's. Restoring it would reuse message keys;
+    /// store than the marker's. Continuing from it would lose messages;
     /// start a new session with this contact instead.
     StaleState = 21,
     /// The session is not padded, so it cannot send cover messages, or an
@@ -319,7 +320,9 @@ pub enum MessageKind {
 pub fn message_kind(bytes: Vec<u8>) -> Result<MessageKind> {
     Ok(match wire::kind(&bytes)? {
         wire::Kind::PreKeyMessage => MessageKind::PreKeyMessage,
-        wire::Kind::Message | wire::Kind::PqMessage => MessageKind::Message,
+        wire::Kind::Message | wire::Kind::PqMessage | wire::Kind::SaltedMessage | wire::Kind::SaltedPqMessage => {
+            MessageKind::Message
+        }
         wire::Kind::PreKeyBundle => MessageKind::PreKeyBundle,
         wire::Kind::IdentityUpgrade => MessageKind::IdentityUpgrade,
         wire::Kind::SealedEnvelope => MessageKind::SealedEnvelope,
@@ -843,9 +846,10 @@ impl Session {
     /// example in the Keychain with a `ThisDeviceOnly` accessibility, or in
     /// Android's no-backup storage). An older blob is refused, and so is a
     /// blob of any other session (an earlier one with this contact, or one
-    /// with someone else): continuing from it would encrypt new messages
-    /// under message keys and nonces that were already used. Pass `None`
-    /// only when no marker exists.
+    /// with someone else): messages sent since it was saved would be lost.
+    /// (Message keys are never reused, marker or not: the core salts a
+    /// restored session's keys, `docs/SPEC.md` §30.) Pass `None` only when
+    /// no marker exists.
     ///
     /// # Errors
     ///
@@ -863,7 +867,7 @@ impl Session {
         let keys = Keys::new(storage_key)?;
         let opened = envelope::open(&keys, Kind::Session, &blob)?;
         check_marker(&opened, last_save_marker.as_deref())?;
-        let core = pqratchet::Session::import_encrypted(&keys.core, opened.core)?;
+        let core = pqratchet::Session::import_encrypted(&keys.core, opened.core, &mut rng())?;
         Ok(new_session(core, opened.id, opened.generation))
     }
 

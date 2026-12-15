@@ -6,6 +6,23 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed: restoring a saved session no longer reuses message keys (issue #32; SPEC §30)
+- **Root cause of review finding H1 (PR #8).** Restoring a session blob
+  older than what was already sent (a backup restore, or a crash between
+  sending and saving) made the next message reuse a message key and nonce,
+  leaking the XOR of two plaintexts. `Session::import_encrypted` now draws
+  a fresh random **restore salt**; until the session's next DH ratchet
+  step, every message key is salted with it and the salt travels with the
+  message. No key is reused however often a blob is restored, with or
+  without the bindings' save marker. Messages the older state had already
+  sent are still refused by the peer (`DuplicateMessage`).
+- **Breaking:** `Session::import_encrypted(key, bytes, rng)` takes an RNG.
+  `ratchet::Message` and `pq_ratchet::TripleMessage` have a `salt` field.
+  New wire kinds `0x08` (salted ratchet message) and `0x09` (salted Triple
+  Ratchet message), and prekey-message flag bit 4 (salted body); older
+  receivers reject them, so upgrade both sides together. Unsalted messages,
+  the regression vectors and the storage format are unchanged.
+
 ### Added: language bindings (v2 roadmap, Phase 7; `bindings/`)
 - **One facade, four languages.** `pqratchet-embed` wraps the core in a
   small byte-oriented API (identities, prekey stores with ready-to-serve

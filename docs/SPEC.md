@@ -373,11 +373,15 @@ sized exactly and wiped after use. Decrypted state is parsed strictly
 (counts checked against remaining bytes, duplicate ids rejected,
 `skipped.len() ≤ max_skipped_keys`).
 
-**Rollback is not detected.** Restoring an older session blob would reuse
-message keys (and so AEAD key/nonce pairs) that were already used. The API
-docs say to overwrite the blob after every `encrypt` / `decrypt` and to
-keep no older copies. Review whether to add a monotonic counter that the
-application must persist separately.
+**Rollback is not detected, but it no longer reuses keys.** The core cannot
+tell an older session blob from the newest one. Restoring an older one used
+to reuse message keys (and so AEAD key/nonce pairs) that were already used;
+since §30, `Session::import_encrypted` salts the restored session's message
+keys with fresh randomness until its next ratchet step, so it cannot. Messages
+the older state had already sent are still lost, so the API docs still say
+to overwrite the blob after every `encrypt` / `decrypt` and keep no older
+copies. The bindings add a save marker that the app keeps outside backups
+(`bindings/README.md`), which refuses older blobs outright.
 
 ## 18. Fuzzing (M3)
 
@@ -1772,3 +1776,85 @@ layer; we leave certificates and delivery tokens to the application
 3. No ProVerif model of the envelope yet; it belongs in Phase 2.
 4. Whether the default 256-byte floor is right for apps with mostly very
    short messages, or a larger floor (e.g. 512) is better.
+
+## 30. Restored sessions: the restore salt (issue #32)
+
+### 30.1 The problem
+
+A session's sending chain is deterministic: message `n` of a chain always
+gets the same message key, so the same ChaCha20 key and nonce. If an
+application restores a saved session that is older than what it already
+sent (a phone or browser-profile backup is restored, or the app crashes
+after sending but before saving), the restored session encrypts its next
+message under a key and nonce already used for a different plaintext. An
+eavesdropper with both ciphertexts gets `p1 XOR p2`, and with one plaintext,
+the other (review of PR #8, finding H1). The storage layer cannot tell a
+stale blob from the newest one, so this has to be closed without that
+knowledge.
+
+### 30.2 The rule
+
+`Session::import_encrypted` takes an RNG and draws a fresh 32-byte
+**restore salt** `S`, held in memory only (never saved: every import draws a
+new one). Until the session's next DH ratchet step, every message it sends
+uses
+
+```text
+mk' = HKDF-SHA-256(salt = S, input = mk, info = "pqratchet_DoubleRatchet_RestoreSalt", 32 bytes)
+```
+
+in place of the Double Ratchet message key `mk`, and carries `S` in clear.
+The receiver derives `mk` as usual (from its chain or its skipped-key
+cache) and then `mk'`. In the Triple Ratchet the salted `mk'` is the
+Double Ratchet input to `KDF_HYBRID`; the post-quantum key is unchanged.
+`S` is also authenticated: `CONCAT(AD, header)` becomes
+`CONCAT(AD, header || S)` (Triple Ratchet: `ec header || pq header || S`).
+
+The salt is dropped when the session decrypts a message that starts a new
+receiving chain: that step makes a new sending chain from a fresh X25519
+key, which no saved state can have used. A responder restored before it
+had a sending chain draws no salt.
+
+### 30.3 Why it is enough
+
+Two encryptions under the same `(chain, n)` after restores use salts drawn
+independently at random, so their keys are independent outputs of HKDF
+(collision probability 2^-256 per pair). The salt is public, but `mk` is
+not, so an eavesdropper learns nothing new. A live (not restored) session
+never repeats a `(chain, n)`, and does not salt. The same blob restored
+any number of times never repeats a key.
+
+What it does not do: messages the older state had already sent take
+numbers the receiver has used, so the receiver still refuses the restored
+session's messages with those numbers (`DuplicateMessage`); they are lost,
+but unreadable to anyone else. Messages after them are read normally.
+Keeping only the newest save (and the bindings' save marker) remains the
+way not to lose messages; it is no longer needed for confidentiality.
+
+### 30.4 Wire format
+
+| encoding | plain | with a restore salt |
+|---|---|---|
+| ratchet message | `v \| 02 \| header (40) \| ct_len \| ct` | `v \| 08 \| header (40) \| S (32) \| ct_len \| ct` |
+| Triple Ratchet message | `v \| 04 \| header \| pq header \| ct_len \| ct` | `v \| 09 \| header \| pq header \| S (32) \| ct_len \| ct` |
+| prekey message | flags bit 4 (`0x10`) clear | flags bit 4 set, `S` after the (pq) header(s) of the body |
+
+Kinds `0x08` and `0x09` exist in both wire versions. Flag bit 4 describes
+the body of that one prekey message, not the handshake: it is not part of
+`InitialMessage`, and `handshake_id` never covers it, so a salted and an
+unsalted prekey message of the same handshake have the same id. Unsalted
+messages are byte-for-byte unchanged (the regression vectors of §12 still
+hold).
+
+Receivers older than this change reject salted messages (`Malformed`):
+upgrade both sides together. Without sealed sender, the kind byte shows a
+server that the sender restored a session since its last ratchet step.
+
+### 30.5 Open questions for review
+
+1. The ProVerif and Tamarin models in `formal/` do not model storage or restores yet; the
+   argument above is a direct one.
+2. A DH re-step instead of a salt was considered: a restored sender cannot
+   make a new DH chain the receiver can follow (the receiver has moved past
+   the keys it would build on) without the receiver keeping older ratchet
+   keys and root keys, which costs forward secrecy and protocol changes.

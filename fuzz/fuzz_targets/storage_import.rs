@@ -11,7 +11,7 @@ mod common;
 
 fuzz_target!(|data: &[u8]| {
     let key = StorageKey::from_bytes(common::KEY);
-    let _ = Session::import_encrypted(&key, data);
+    let _ = Session::import_encrypted(&key, data, &mut common::rng());
     let _ = PreKeySecrets::import_encrypted(&key, data);
     let _ = IdentityKeyPair::import_encrypted(&key, data);
     let _ = pqratchet::storage::fuzz_seal_and_import(&key, data);

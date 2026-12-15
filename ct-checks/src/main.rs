@@ -215,7 +215,9 @@ fn storage_reject_tampered(runner: &mut CtRunner, rng: &mut BenchRng) {
     let inputs = classes(rng, N / 2, |c, _| c);
     for (c, _) in inputs {
         let input = if matches!(c, Class::Left) { &left } else { &right };
-        runner.run_one(c, || black_box(Session::import_encrypted(&key, black_box(input)).is_err()));
+        runner.run_one(c, || {
+            black_box(Session::import_encrypted(&key, black_box(input), &mut ChaCha20Rng::from_seed([3; 32])).is_err())
+        });
     }
 }
 

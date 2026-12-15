@@ -198,8 +198,8 @@ fn export_import_mid_conversation_with_skipped_keys() {
     let saved_b = b.export_encrypted(&key, &mut rng()).expect("export");
     let safety = b.safety_number();
     drop((a, b));
-    let mut a = Session::import_encrypted(&key, &saved_a).expect("import a");
-    let mut b = Session::import_encrypted(&key, &saved_b).expect("import b");
+    let mut a = Session::import_encrypted(&key, &saved_a, &mut rng()).expect("import a");
+    let mut b = Session::import_encrypted(&key, &saved_b, &mut rng()).expect("import b");
     assert_eq!(b.skipped_key_count(), 3);
     assert_eq!(b.safety_number(), safety);
 
@@ -218,7 +218,8 @@ fn export_import_keeps_awaiting_reply_state() {
     let (alice, m0) = Session::initiate(&alice_id, &b.upload.next_bundle(), b"m0", &mut rng()).expect("init");
     let key = StorageKey::generate(&mut rng());
     let mut alice =
-        Session::import_encrypted(&key, &alice.export_encrypted(&key, &mut rng()).expect("exp")).expect("imp");
+        Session::import_encrypted(&key, &alice.export_encrypted(&key, &mut rng()).expect("exp"), &mut rng())
+            .expect("imp");
     assert!(alice.awaiting_reply());
     let m1 = alice.encrypt(b"m1").expect("enc");
     assert_eq!(wire::kind(&m1), Ok(Kind::PreKeyMessage));
@@ -234,26 +235,26 @@ fn import_rejects_wrong_key_tampering_truncation_and_wrong_kind() {
     assert_eq!(&blob[..4], b"pqrs");
 
     let other = StorageKey::generate(&mut rng());
-    assert_eq!(Session::import_encrypted(&other, &blob).err(), Some(Error::Decrypt));
+    assert_eq!(Session::import_encrypted(&other, &blob, &mut rng()).err(), Some(Error::Decrypt));
     for i in [6, 20, 40, blob.len() / 2, blob.len() - 1] {
         let mut bad = blob.clone();
         bad[i] ^= 1;
-        assert_eq!(Session::import_encrypted(&key, &bad).err(), Some(Error::Decrypt), "byte {i}");
+        assert_eq!(Session::import_encrypted(&key, &bad, &mut rng()).err(), Some(Error::Decrypt), "byte {i}");
     }
     let mut bad = blob.clone();
     bad[4] = 2;
-    assert_eq!(Session::import_encrypted(&key, &bad).err(), Some(Error::UnsupportedVersion));
+    assert_eq!(Session::import_encrypted(&key, &bad, &mut rng()).err(), Some(Error::UnsupportedVersion));
     let mut bad = blob.clone();
     bad[0] = b'x';
-    assert_eq!(Session::import_encrypted(&key, &bad).err(), Some(Error::Malformed));
-    assert_eq!(Session::import_encrypted(&key, &blob[..40]).err(), Some(Error::Malformed));
+    assert_eq!(Session::import_encrypted(&key, &bad, &mut rng()).err(), Some(Error::Malformed));
+    assert_eq!(Session::import_encrypted(&key, &blob[..40], &mut rng()).err(), Some(Error::Malformed));
 
     // A saved identity is not a session (the kind byte is authenticated too).
     let id_blob = IdentityKeyPair::generate(&mut rng()).export_encrypted(&key, &mut rng()).expect("exp");
-    assert_eq!(Session::import_encrypted(&key, &id_blob).err(), Some(Error::Malformed));
+    assert_eq!(Session::import_encrypted(&key, &id_blob, &mut rng()).err(), Some(Error::Malformed));
     let mut relabelled = id_blob.clone();
     relabelled[5] = blob[5];
-    assert_eq!(Session::import_encrypted(&key, &relabelled).err(), Some(Error::Decrypt));
+    assert_eq!(Session::import_encrypted(&key, &relabelled, &mut rng()).err(), Some(Error::Decrypt));
 }
 
 #[test]

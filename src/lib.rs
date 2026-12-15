@@ -44,7 +44,7 @@
 //! // Save after every change, overwriting the previous blob.
 //! let key = StorageKey::generate(&mut rng);
 //! let saved = alice.export_encrypted(&key, &mut rng)?;
-//! let _alice = Session::import_encrypted(&key, &saved)?;
+//! let _alice = Session::import_encrypted(&key, &saved, &mut rng)?;
 //! # Ok::<(), pqratchet::Error>(())
 //! ```
 //!

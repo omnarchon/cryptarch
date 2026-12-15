@@ -360,8 +360,8 @@ impl Session {
     /// that goes up with every encrypt and decrypt). After each save, keep
     /// it for this contact (replacing any earlier session's) and pass it to
     /// `importEncrypted`: an older blob, or one of another session, is
-    /// refused with `StaleState`, because continuing from it would reuse
-    /// message keys.
+    /// refused with `StaleState`, because continuing from it would lose the
+    /// messages sent since it was saved.
     #[wasm_bindgen(js_name = saveMarker)]
     pub fn save_marker(&self) -> JsResult<Vec<u8>> {
         self.0.save_marker().map_err(js_err)

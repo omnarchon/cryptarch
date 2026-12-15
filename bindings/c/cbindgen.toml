@@ -19,7 +19,7 @@ header = """
  *    a random id fixed at creation and a counter. After each save, keep the
  *    marker where backups cannot roll it back and pass it to *_import:
  *    restoring an older blob, or one of an earlier session with the same
- *    contact, would reuse message keys, so it fails with
+ *    contact, would lose messages sent since, so it fails with
  *    PQ_ERROR_STALE_STATE.
  *  - Decrypting a cover message succeeds with *out_is_cover true and no
  *    plaintext: show nothing.

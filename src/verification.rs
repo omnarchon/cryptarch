@@ -237,13 +237,16 @@ fn wire_message_decode_is_canonical() {
 #[kani::unwind(70)]
 fn wire_message_roundtrip() {
     let ct: [u8; TAG_LEN] = kani::any();
+    let salt: Option<[u8; 32]> = if kani::any() { Some(kani::any()) } else { None };
     let m = Message {
         header: Header { dh: dh::PublicKey::from_bytes([9; 32]), pn: kani::any(), n: kani::any() },
+        salt,
         ciphertext: ct.to_vec(),
     };
     let version = if kani::any() { wire::VERSION_1 } else { wire::VERSION_2 };
     let enc: Vec<u8> = wire::encode_message_version(&m, version).expect("small message encodes");
-    assert!(enc.len() == 2 + HEADER_LEN + 4 + TAG_LEN);
+    let salt_len = if salt.is_some() { 32 } else { 0 };
+    assert!(enc.len() == 2 + HEADER_LEN + salt_len + 4 + TAG_LEN);
     assert!(wire::decode_message(&enc) == Ok(m));
 }
 

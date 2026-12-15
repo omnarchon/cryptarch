@@ -397,15 +397,17 @@ fn v2_sessions_survive_save_and_restore() {
     let (a, first) = Session::initiate_with_options(&alice, &bundle, b"one", &opts, &mut rng()).expect("init");
     // Alice saves while still waiting for a reply (the pending initial
     // message, with its signature, is in the blob).
-    let mut a =
-        Session::import_encrypted(&key, &a.export_encrypted(&key, &mut rng()).expect("export")).expect("import");
+    let mut a = Session::import_encrypted(&key, &a.export_encrypted(&key, &mut rng()).expect("export"), &mut rng())
+        .expect("import");
     assert!(a.awaiting_reply() && a.initiator_signed() && a.version() == 2);
     let second = a.encrypt(b"two").expect("enc");
-    assert_eq!(&second[..3], &first[..3], "same version, kind and flags");
+    assert_eq!(&second[..2], &first[..2], "same version and kind");
+    // Restored, so the message carries a restore salt (SPEC §30): flag bit 4.
+    assert_eq!(second[2], first[2] | 0x10, "same flags, plus the restore-salt bit");
     let (b, t) = Session::accept(&bob.id, &mut bob.prekeys, &second, &mut rng()).expect("accept");
     assert_eq!(t, b"two");
-    let mut b =
-        Session::import_encrypted(&key, &b.export_encrypted(&key, &mut rng()).expect("export")).expect("import");
+    let mut b = Session::import_encrypted(&key, &b.export_encrypted(&key, &mut rng()).expect("export"), &mut rng())
+        .expect("import");
     assert_eq!(b.decrypt(&first, &mut rng()).expect("re-sent prekey message"), b"one");
     assert!(b.initiator_signed());
     let m = b.encrypt(b"three").expect("enc");

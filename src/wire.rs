@@ -16,6 +16,14 @@
 //! | `0x05` | [`IdentityUpgrade`] (v2 only) | a user who migrated to a hybrid identity |
 //! | `0x06` | sealed-sender envelope (v2 only, [`crate::sealed`]) | anyone, to a recipient |
 //! | `0x07` | sealed-sender [`crate::sealed::RecipientKey`] (v2 only) | a recipient's server, to senders |
+//! | `0x08` | ratchet [`Message`] with a restore salt | a session restored from storage |
+//! | `0x09` | Triple Ratchet message with a restore salt (feature `experimental-spqr`) | a session restored from storage |
+//!
+//! A session restored from storage salts its message keys until its next
+//! ratchet step (`docs/SPEC.md` §30). Its messages carry the 32-byte salt
+//! right after the ratchet header(s), as kinds `0x08` / `0x09`, or, in a
+//! prekey message, with flag bit 4 (`0x10`) set. That bit is not part of
+//! the handshake: [`handshake_id`] never covers it.
 //!
 //! With `experimental-spqr`, a prekey message whose flag bit 1 is set
 //! starts a Triple Ratchet session and carries a Triple Ratchet message
@@ -47,7 +55,7 @@ use crate::primitives::aead::TAG_LEN;
 use crate::primitives::kem::mlkem1024;
 use crate::primitives::sign::SIGNATURE_LEN;
 use crate::primitives::{composite, dh, hash};
-use crate::ratchet::{HEADER_LEN, Header, Message};
+use crate::ratchet::{HEADER_LEN, Header, Message, SALT_LEN};
 
 /// The original wire format version (classic identities only).
 pub const VERSION_1: u8 = 1;
@@ -72,6 +80,11 @@ pub const MAX_FRAMED_LEN: usize = MAX_PLAINTEXT_LEN + crate::padding::FRAME_OVER
 const PQ_FLAGS: u8 = FLAG_PQ_RATCHET;
 #[cfg(not(feature = "experimental-spqr"))]
 const PQ_FLAGS: u8 = 0;
+
+/// Prekey-message flag bit 4: the message body carries a restore salt
+/// (SPEC §30). A property of this one message, not of the handshake, so it
+/// is never part of an [`InitialMessage`] or of [`handshake_id`].
+const FLAG_SALTED: u8 = 0x10;
 
 /// The flags a prekey message of `version` may carry.
 fn allowed_initial_flags(version: u8) -> u8 {
@@ -98,6 +111,11 @@ pub enum Kind {
     SealedEnvelope = 0x06,
     /// A sealed-sender recipient key (version 2 only).
     RecipientKey = 0x07,
+    /// A ratchet [`Message`] with a restore salt (SPEC §30).
+    SaltedMessage = 0x08,
+    /// A Triple Ratchet message with a restore salt (SPEC §30).
+    #[cfg(feature = "experimental-spqr")]
+    SaltedPqMessage = 0x09,
 }
 
 /// Read the kind of an encoding (of either version) without parsing the rest.
@@ -135,6 +153,9 @@ fn read_prefix(r: &mut Reader<'_>) -> Result<(u8, Kind)> {
         0x05 if version == VERSION_2 => Kind::IdentityUpgrade,
         0x06 if version == VERSION_2 => Kind::SealedEnvelope,
         0x07 if version == VERSION_2 => Kind::RecipientKey,
+        0x08 => Kind::SaltedMessage,
+        #[cfg(feature = "experimental-spqr")]
+        0x09 => Kind::SaltedPqMessage,
         _ => return Err(Error::Malformed),
     };
     Ok((version, kind))
@@ -143,6 +164,16 @@ fn read_prefix(r: &mut Reader<'_>) -> Result<(u8, Kind)> {
 pub(crate) fn expect(r: &mut Reader<'_>, want: Kind) -> Result<u8> {
     match read_prefix(r)? {
         (v, k) if k == want => Ok(v),
+        _ => Err(Error::Malformed),
+    }
+}
+
+/// Like [`expect`], for a kind that has a salted form: `Ok((version,
+/// salted))`.
+fn expect_either(r: &mut Reader<'_>, plain: Kind, salted: Kind) -> Result<(u8, bool)> {
+    match read_prefix(r)? {
+        (v, k) if k == plain => Ok((v, false)),
+        (v, k) if k == salted => Ok((v, true)),
         _ => Err(Error::Malformed),
     }
 }
@@ -210,9 +241,9 @@ pub fn decode_incoming(bytes: &[u8]) -> Result<Incoming> {
             }
             decode_prekey_message(bytes).map(|p| Incoming::PreKey(alloc::boxed::Box::new(p)))
         }
-        Kind::Message => decode_message(bytes).map(Incoming::Message),
+        Kind::Message | Kind::SaltedMessage => decode_message(bytes).map(Incoming::Message),
         #[cfg(feature = "experimental-spqr")]
-        Kind::PqMessage => decode_pq_message(bytes).map(Incoming::PqMessage),
+        Kind::PqMessage | Kind::SaltedPqMessage => decode_pq_message(bytes).map(Incoming::PqMessage),
         Kind::PreKeyBundle | Kind::IdentityUpgrade | Kind::SealedEnvelope | Kind::RecipientKey => Err(Error::Malformed),
     }
 }
@@ -230,19 +261,24 @@ fn put_message_body(out: &mut Vec<u8>, m: &Message) -> Result<()> {
         return Err(Error::MessageTooLarge);
     }
     out.extend_from_slice(&m.header.to_bytes());
+    if let Some(salt) = &m.salt {
+        out.extend_from_slice(salt);
+    }
     codec::put_bytes_u32(out, &m.ciphertext)
 }
 
-fn read_message_body(r: &mut Reader<'_>) -> Result<Message> {
+fn read_message_body(r: &mut Reader<'_>, salted: bool) -> Result<Message> {
     let header = Header::from_bytes(r.take(HEADER_LEN)?)?;
+    let salt = if salted { Some(r.array::<SALT_LEN>()?) } else { None };
     let ciphertext = r.bytes_u32(MAX_CIPHERTEXT_LEN)?;
     if ciphertext.len() < TAG_LEN {
         return Err(Error::Malformed);
     }
-    Ok(Message { header, ciphertext: ciphertext.to_vec() })
+    Ok(Message { header, salt, ciphertext: ciphertext.to_vec() })
 }
 
-/// `01 | 02 | header (40) | ct_len u32 | ct` (version 1).
+/// `01 | 02 | header (40) | ct_len u32 | ct` (version 1). A message with a
+/// restore salt is `01 | 08 | header (40) | salt (32) | ct_len u32 | ct`.
 ///
 /// # Errors
 ///
@@ -259,8 +295,9 @@ pub fn encode_message(m: &Message) -> Result<Vec<u8>> {
 /// As [`encode_message`], plus [`Error::UnsupportedVersion`] for an unknown version.
 pub fn encode_message_version(m: &Message, version: u8) -> Result<Vec<u8>> {
     check_version(version)?;
-    let mut out = Vec::with_capacity(2 + HEADER_LEN + 4 + m.ciphertext.len());
-    out.extend_from_slice(&[version, Kind::Message as u8]);
+    let kind = if m.salt.is_some() { Kind::SaltedMessage } else { Kind::Message };
+    let mut out = Vec::with_capacity(2 + HEADER_LEN + SALT_LEN + 4 + m.ciphertext.len());
+    out.extend_from_slice(&[version, kind as u8]);
     put_message_body(&mut out, m)?;
     Ok(out)
 }
@@ -274,8 +311,8 @@ pub fn encode_message_version(m: &Message, version: u8) -> Result<Vec<u8>> {
 /// [`Error::InvalidLength`] for a field that is not a valid key.
 pub fn decode_message(bytes: &[u8]) -> Result<Message> {
     let mut r = Reader::new(bytes);
-    expect(&mut r, Kind::Message)?;
-    let m = read_message_body(&mut r)?;
+    let (_, salted) = expect_either(&mut r, Kind::Message, Kind::SaltedMessage)?;
+    let m = read_message_body(&mut r, salted)?;
     r.finish()?;
     Ok(m)
 }
@@ -286,6 +323,18 @@ pub fn decode_message(bytes: &[u8]) -> Result<Message> {
 /// initiator signature is left out (but its flag bit stays): that form is
 /// what [`handshake_id`] hashes.
 fn put_initial(out: &mut Vec<u8>, i: &InitialMessage, version: u8, with_signature: bool) -> Result<()> {
+    put_initial_flagged(out, i, version, with_signature, false)
+}
+
+/// [`put_initial`], setting [`FLAG_SALTED`] for a prekey message whose body
+/// carries a restore salt.
+fn put_initial_flagged(
+    out: &mut Vec<u8>,
+    i: &InitialMessage,
+    version: u8,
+    with_signature: bool,
+    salted: bool,
+) -> Result<()> {
     if i.kem_ciphertext.len() != mlkem1024::CIPHERTEXT_LEN {
         return Err(Error::InvalidCiphertext);
     }
@@ -293,7 +342,7 @@ fn put_initial(out: &mut Vec<u8>, i: &InitialMessage, version: u8, with_signatur
     if flags & !allowed_initial_flags(version) != 0 {
         return Err(Error::Malformed);
     }
-    out.push(flags);
+    out.push(if salted { flags | FLAG_SALTED } else { flags });
     if version == VERSION_1 {
         if i.identity.is_hybrid() {
             return Err(Error::Malformed);
@@ -330,7 +379,15 @@ fn read_identity_v2(r: &mut Reader<'_>) -> Result<IdentityKey> {
 
 /// Reads the PQXDH part of either version.
 fn read_initial(r: &mut Reader<'_>, version: u8) -> Result<InitialMessage> {
-    let flags = r.u8()?;
+    read_initial_flagged(r, version, false).map(|(i, _)| i)
+}
+
+/// [`read_initial`] for a prekey message: [`FLAG_SALTED`] is allowed when
+/// `allow_salted`, and returned separately (it is not part of the handshake).
+fn read_initial_flagged(r: &mut Reader<'_>, version: u8, allow_salted: bool) -> Result<(InitialMessage, bool)> {
+    let raw = r.u8()?;
+    let salted = allow_salted && raw & FLAG_SALTED != 0;
+    let flags = if salted { raw & !FLAG_SALTED } else { raw };
     if flags & !allowed_initial_flags(version) != 0 {
         return Err(Error::Malformed);
     }
@@ -353,7 +410,7 @@ fn read_initial(r: &mut Reader<'_>, version: u8) -> Result<InitialMessage> {
     } else {
         None
     };
-    Ok(InitialMessage {
+    let initial = InitialMessage {
         identity,
         ephemeral,
         kem_ciphertext,
@@ -363,7 +420,8 @@ fn read_initial(r: &mut Reader<'_>, version: u8) -> Result<InitialMessage> {
         triple_ratchet: flags & FLAG_PQ_RATCHET != 0,
         padded: flags & FLAG_PADDED != 0,
         initiator_signature,
-    })
+    };
+    Ok((initial, salted))
 }
 
 /// The wire version a prekey message with this initial message uses
@@ -455,6 +513,9 @@ fn prekey_message_capacity(i: &InitialMessage, body: usize) -> usize {
 /// Version 2 (SPEC §26.5): `02 | 01 | flags | Enc(IK_A) | EK_A | ids |
 /// KEM ct | [sealed initiator signature (3389)] | header | ct_len | ct`.
 ///
+/// If the message carries a restore salt (SPEC §30), flag bit 4 is set and
+/// the 32-byte salt follows the header.
+///
 /// # Errors
 ///
 /// [`Error::InvalidCiphertext`] if the ML-KEM ciphertext has the wrong length,
@@ -467,9 +528,10 @@ pub fn encode_prekey_message_version(p: &PreKeyMessage, version: u8) -> Result<V
     if p.initial.triple_ratchet {
         return Err(Error::Malformed);
     }
-    let mut out = Vec::with_capacity(prekey_message_capacity(&p.initial, HEADER_LEN + 4 + p.message.ciphertext.len()));
+    let mut out =
+        Vec::with_capacity(prekey_message_capacity(&p.initial, HEADER_LEN + SALT_LEN + 4 + p.message.ciphertext.len()));
     out.extend_from_slice(&[version, Kind::PreKeyMessage as u8]);
-    put_initial(&mut out, &p.initial, version, true)?;
+    put_initial_flagged(&mut out, &p.initial, version, true, p.message.salt.is_some())?;
     put_message_body(&mut out, &p.message)?;
     Ok(out)
 }
@@ -496,11 +558,11 @@ pub fn encode_prekey_message(p: &PreKeyMessage) -> Result<Vec<u8>> {
 pub fn decode_prekey_message(bytes: &[u8]) -> Result<PreKeyMessage> {
     let mut r = Reader::new(bytes);
     let version = expect(&mut r, Kind::PreKeyMessage)?;
-    let initial = read_initial(&mut r, version)?;
+    let (initial, salted) = read_initial_flagged(&mut r, version, true)?;
     if initial.triple_ratchet {
         return Err(Error::Malformed);
     }
-    let message = read_message_body(&mut r)?;
+    let message = read_message_body(&mut r, salted)?;
     r.finish()?;
     Ok(PreKeyMessage { initial, message })
 }
@@ -528,17 +590,19 @@ fn put_pq_body(out: &mut Vec<u8>, m: &TripleMessage) -> Result<()> {
 }
 
 #[cfg(feature = "experimental-spqr")]
-fn read_pq_body(r: &mut Reader<'_>) -> Result<TripleMessage> {
+fn read_pq_body(r: &mut Reader<'_>, salted: bool) -> Result<TripleMessage> {
     let header = Header::from_bytes(r.take(HEADER_LEN)?)?;
     let pq = PqHeader::read(r)?;
+    let salt = if salted { Some(r.array::<SALT_LEN>()?) } else { None };
     let ciphertext = r.bytes_u32(MAX_CIPHERTEXT_LEN)?;
     if ciphertext.len() < TAG_LEN {
         return Err(Error::Malformed);
     }
-    Ok(TripleMessage { header, pq, ciphertext: ciphertext.to_vec() })
+    Ok(TripleMessage { header, pq, salt, ciphertext: ciphertext.to_vec() })
 }
 
 /// `01 | 04 | header (40) | pq header (13 or 47) | ct_len u32 | ct` (version 1).
+/// With a restore salt: kind `09`, and the 32-byte salt after the pq header.
 ///
 /// # Errors
 ///
@@ -556,8 +620,9 @@ pub fn encode_pq_message(m: &TripleMessage) -> Result<Vec<u8>> {
 #[cfg(feature = "experimental-spqr")]
 pub fn encode_pq_message_version(m: &TripleMessage, version: u8) -> Result<Vec<u8>> {
     check_version(version)?;
-    let mut out = Vec::with_capacity(2 + HEADER_LEN + PQ_HEADER_MAX_LEN + 4 + m.ciphertext.len());
-    out.extend_from_slice(&[version, Kind::PqMessage as u8]);
+    let kind = if m.salt.is_some() { Kind::SaltedPqMessage } else { Kind::PqMessage };
+    let mut out = Vec::with_capacity(2 + HEADER_LEN + PQ_HEADER_MAX_LEN + SALT_LEN + 4 + m.ciphertext.len());
+    out.extend_from_slice(&[version, kind as u8]);
     put_pq_body(&mut out, m)?;
     Ok(out)
 }
@@ -572,8 +637,8 @@ pub fn encode_pq_message_version(m: &TripleMessage, version: u8) -> Result<Vec<u
 #[cfg(feature = "experimental-spqr")]
 pub fn decode_pq_message(bytes: &[u8]) -> Result<TripleMessage> {
     let mut r = Reader::new(bytes);
-    expect(&mut r, Kind::PqMessage)?;
-    let m = read_pq_body(&mut r)?;
+    let (_, salted) = expect_either(&mut r, Kind::PqMessage, Kind::SaltedPqMessage)?;
+    let m = read_pq_body(&mut r, salted)?;
     r.finish()?;
     Ok(m)
 }
@@ -591,10 +656,10 @@ pub fn encode_pq_prekey_message_version(p: &PqPreKeyMessage, version: u8) -> Res
     initial.triple_ratchet = true;
     let mut out = Vec::with_capacity(prekey_message_capacity(
         &initial,
-        HEADER_LEN + PQ_HEADER_MAX_LEN + 4 + p.message.ciphertext.len(),
+        HEADER_LEN + PQ_HEADER_MAX_LEN + SALT_LEN + 4 + p.message.ciphertext.len(),
     ));
     out.extend_from_slice(&[version, Kind::PreKeyMessage as u8]);
-    put_initial(&mut out, &initial, version, true)?;
+    put_initial_flagged(&mut out, &initial, version, true, p.message.salt.is_some())?;
     put_pq_body(&mut out, &p.message)?;
     Ok(out)
 }
@@ -620,11 +685,11 @@ pub fn encode_pq_prekey_message(p: &PqPreKeyMessage) -> Result<Vec<u8>> {
 pub fn decode_pq_prekey_message(bytes: &[u8]) -> Result<PqPreKeyMessage> {
     let mut r = Reader::new(bytes);
     let version = expect(&mut r, Kind::PreKeyMessage)?;
-    let initial = read_initial(&mut r, version)?;
+    let (initial, salted) = read_initial_flagged(&mut r, version, true)?;
     if !initial.triple_ratchet {
         return Err(Error::Malformed);
     }
-    let message = read_pq_body(&mut r)?;
+    let message = read_pq_body(&mut r, salted)?;
     r.finish()?;
     Ok(PqPreKeyMessage { initial, message })
 }
@@ -773,6 +838,6 @@ mod tests {
         assert_eq!(kind(&[]), Err(Error::Malformed));
         assert_eq!(kind(&[3, 2]), Err(Error::UnsupportedVersion));
         assert_eq!(kind(&[1, 5]), Err(Error::Malformed));
-        assert_eq!(kind(&[1, 9]), Err(Error::Malformed));
+        assert_eq!(kind(&[1, 0x0a]), Err(Error::Malformed));
     }
 }

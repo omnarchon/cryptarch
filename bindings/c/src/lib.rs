@@ -696,7 +696,7 @@ pub unsafe extern "C" fn pq_session_export_with_marker(
 /// contact, kept where backups cannot roll it back, or NULL with length 0
 /// if there is none. An older blob, or a blob of any other session (an
 /// earlier one with this contact, or one with someone else), gives
-/// `PQ_ERROR_STALE_STATE`: continuing from it would reuse message keys.
+/// `PQ_ERROR_STALE_STATE`: continuing from it would lose messages.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pq_session_import(
     key: *const u8,
