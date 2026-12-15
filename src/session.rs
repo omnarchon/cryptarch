@@ -881,7 +881,8 @@ impl Session {
     /// Save after every `encrypt` and `decrypt`, **overwriting** the
     /// previous blob. Restoring an older blob does not reuse message keys
     /// ([`Self::import_encrypted`]), but loses the messages sent since it
-    /// was saved: see [`crate::storage`].
+    /// was saved, and breaks the session if it is older than a ratchet
+    /// step: see [`crate::storage`].
     ///
     /// # Errors
     ///
@@ -946,9 +947,15 @@ impl Session {
     /// new chain), a restored session mixes the salt into every message key
     /// and sends the salt with each message: no message key is ever used
     /// twice, however often the same blob is restored. The peer reads these
-    /// messages as usual. Messages the older state had already sent are
-    /// still lost (the peer reports [`Error::DuplicateMessage`] for their
-    /// numbers), so keeping only the newest save remains the rule.
+    /// messages as usual. Pass the operating system's RNG (or one seeded
+    /// from it): a seeded RNG that gives the same bytes on two restores
+    /// gives the same salt, and the keystream is reused again.
+    ///
+    /// An older blob is still not harmless. Messages it had already sent
+    /// are lost (the peer reports [`Error::DuplicateMessage`] for their
+    /// numbers), and a blob older than a ratchet step can no longer talk to
+    /// the peer at all ([`Error::Decrypt`] both ways; SPEC §30.3). Keeping
+    /// only the newest save remains the rule.
     ///
     /// # Errors
     ///

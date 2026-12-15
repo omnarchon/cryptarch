@@ -60,7 +60,7 @@ pub(crate) mod kdf;
 mod spqr;
 
 pub use braid::{SckaKind, SckaMessage};
-pub use chunk::{CHUNK_LEN, Chunk};
+pub use chunk::{CHUNK_LEN, CHUNK_TAG_LEN, Chunk};
 pub use spqr::PqHeader;
 
 use alloc::vec::Vec;
@@ -80,10 +80,11 @@ use spqr::Spqr;
 /// Length of an encoded [`PqHeader`] without a chunk (`epoch | n | kind`).
 pub const PQ_HEADER_MIN_LEN: usize = 8 + 4 + 1;
 /// Length of an encoded [`PqHeader`] with a chunk.
-pub const PQ_HEADER_MAX_LEN: usize = PQ_HEADER_MIN_LEN + 2 + CHUNK_LEN;
+pub const PQ_HEADER_MAX_LEN: usize = PQ_HEADER_MIN_LEN + 2 + CHUNK_TAG_LEN + CHUNK_LEN;
 
 impl PqHeader {
-    /// `epoch u64 | n u32 | kind u8 | [chunk index u16 | chunk 32]`.
+    /// `epoch u64 | n u32 | kind u8 | [chunk index u16 | payload tag 4 |
+    /// chunk 32]` (the tag since SPEC §30.6).
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(PQ_HEADER_MAX_LEN);
         codec::put_u64(&mut out, self.scka.epoch);
@@ -91,6 +92,7 @@ impl PqHeader {
         out.push(self.scka.kind as u8);
         if let Some(c) = &self.scka.chunk {
             out.extend_from_slice(&c.index.to_be_bytes());
+            out.extend_from_slice(&c.tag);
             out.extend_from_slice(&c.data);
         }
         out
@@ -107,7 +109,7 @@ impl PqHeader {
         };
         let chunk = match kind {
             SckaKind::None => None,
-            _ => Some(Chunk { index: u16::from_be_bytes(r.array()?), data: r.array()? }),
+            _ => Some(Chunk { index: u16::from_be_bytes(r.array()?), tag: r.array()?, data: r.array()? }),
         };
         let h = Self { scka: SckaMessage { epoch, kind, chunk }, n };
         h.scka.check()?;
@@ -132,7 +134,7 @@ pub struct TripleMessage {
 }
 
 impl TripleMessage {
-    /// `ec_header (40) || pq_header (13 or 47) [|| salt (32)]`: what
+    /// `ec_header (40) || pq_header (13 or 51) [|| salt (32)]`: what
     /// `CONCAT` binds.
     pub fn header_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(HEADER_LEN + PQ_HEADER_MAX_LEN + SALT_LEN);

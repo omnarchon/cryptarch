@@ -344,6 +344,15 @@ fn a_cover_prekey_message_starts_a_session_with_no_plaintext() -> Result<()> {
     Ok(())
 }
 
+/// Length of the AEAD body (without its tag) of a session message: the
+/// `ct_len` field holds body and tag together.
+fn framed(w: &[u8]) -> usize {
+    (2..w.len() - 4)
+        .find(|&i| u32::from_be_bytes(w[i..i + 4].try_into().expect("4 bytes")) as usize == w.len() - i - 4)
+        .map(|i| w.len() - i - 4 - 16)
+        .expect("ct_len")
+}
+
 /// Review H1 (PR #8), issue #32: even when the app skips the save-marker
 /// check (no marker kept, so `None`), restoring an older blob and sending
 /// no longer reuses a keystream. The core salts a restored session's
@@ -364,12 +373,12 @@ fn restoring_an_old_blob_without_a_marker_does_not_reuse_the_keystream() -> Resu
     let old = Session::import_encrypted(key, backup, None)?;
     let w2 = old.encrypt(s(p2))?;
 
-    let n = p1.len();
-    let c1 = &w1[w1.len() - 16 - n..w1.len() - 16];
-    let c2 = &w2[w2.len() - 16 - n..w2.len() - 16];
+    // Padded messages put the plaintext at the start of the frame, so look
+    // for p1 XOR p2 anywhere in c1 XOR c2, not just before the tag.
+    let (c1, c2) = (&w1[w1.len() - 16 - framed(&w1)..w1.len() - 16], &w2[w2.len() - 16 - framed(&w2)..w2.len() - 16]);
     let xc: Vec<u8> = c1.iter().zip(c2).map(|(x, y)| x ^ y).collect();
     let xp: Vec<u8> = p1.iter().zip(p2).map(|(x, y)| x ^ y).collect();
-    assert_ne!(xc, xp, "keystream reused");
+    assert!(!xc.windows(xp.len()).any(|w| w == xp.as_slice()), "keystream reused");
 
     assert_eq!(text(b.decrypt(w1)?), p1);
     assert_eq!(b.decrypt(w2).err(), Some(PqError::DuplicateMessage));

@@ -50,6 +50,9 @@ Rules every app must follow (same as the core crate):
   and a crash between `encrypt` and its save all bring one back. A session
   continued from an older blob loses messages: the ones sent since that
   save take numbers the contact has already used, and are refused there.
+  If the blob is older than the last message received from the contact
+  (a ratchet step), it is worse: neither side can decrypt the other any
+  more, and every message fails with `Decrypt`, as if it were forged.
   (It does not reuse message keys any more: the core salts every restored
   session's message keys with fresh randomness until its next ratchet
   step, SPEC §30. Older versions of this library did reuse them, which

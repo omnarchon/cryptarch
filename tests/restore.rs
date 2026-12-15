@@ -20,10 +20,31 @@ fn rng() -> rand_core::UnwrapErr<getrandom::SysRng> {
 const P1: &[u8] = b"see you at the cafe at 10, ok?";
 const P2: &[u8] = b"my new PIN for the vault: 7391";
 
-/// The bytes of the AEAD body (ciphertext without its tag) at the end of a
-/// wire message, for a plaintext of `len` bytes.
-fn body(wire: &[u8], len: usize) -> &[u8] {
-    &wire[wire.len() - 16 - len..wire.len() - 16]
+/// Whether `c1 XOR c2` contains `p1 XOR p2` anywhere in the AEAD bodies
+/// (tags dropped, ends aligned): the sign of a reused keystream. It looks at
+/// the whole body, because sessions between hybrid identities are padded:
+/// the plaintext sits at the start of the frame and the padding at the end,
+/// so comparing only the last `len(p)` bytes would compare padding and
+/// never see a reuse.
+fn keystream_reused(w1: &[u8], w2: &[u8], p1: &[u8], p2: &[u8]) -> bool {
+    let (c1, c2) = (aead_body(w1), aead_body(w2));
+    let x = xor(&c1, &c2);
+    let want = xor(p1, p2);
+    x.windows(want.len()).any(|w| w == want.as_slice())
+}
+
+/// The AEAD ciphertext of a wire message, without its 16-byte tag.
+fn aead_body(w: &[u8]) -> Vec<u8> {
+    let mut ct = match wire::decode_incoming(w).expect("decode") {
+        wire::Incoming::PreKey(p) => p.message.ciphertext,
+        wire::Incoming::Message(m) => m.ciphertext,
+        #[cfg(feature = "experimental-spqr")]
+        wire::Incoming::PqPreKey(p) => p.message.ciphertext,
+        #[cfg(feature = "experimental-spqr")]
+        wire::Incoming::PqMessage(m) => m.ciphertext,
+    };
+    ct.truncate(ct.len() - 16);
+    ct
 }
 
 fn xor(a: &[u8], b: &[u8]) -> Vec<u8> {
@@ -113,7 +134,7 @@ fn restoring_an_older_save_does_not_reuse_the_keystream() {
         let mut old = restore(&backup, &key);
         assert!(old.salts_messages(), "{name}");
         let w2 = old.encrypt(P2).expect("enc");
-        assert_ne!(xor(body(&w1, P1.len()), body(&w2, P2.len())), xor(P1, P2), "{name}: keystream reused");
+        assert!(!keystream_reused(&w1, &w2, P1, P2), "{name}: keystream reused");
 
         // The rolled-back message takes a number Bob already used, so it is
         // lost (as before), but never readable by anyone else...
@@ -139,9 +160,9 @@ fn restoring_the_same_save_twice_uses_different_keys() {
         let mut second = restore(&blob, &key);
         let w1 = first.encrypt(P1).expect("enc");
         let w2 = second.encrypt(P2).expect("enc");
-        assert_ne!(xor(body(&w1, P1.len()), body(&w2, P2.len())), xor(P1, P2), "{name}: keystream reused");
+        assert!(!keystream_reused(&w1, &w2, P1, P2), "{name}: keystream reused");
         let w3 = second.encrypt(P1).expect("enc");
-        assert_ne!(body(&w1, P1.len()), body(&w3, P1.len()), "{name}");
+        assert!(!keystream_reused(&w1, &w3, P1, P1), "{name}: same plaintext, same keystream");
     }
 }
 
@@ -202,7 +223,7 @@ fn a_restored_initiator_salts_its_prekey_messages() {
         assert_eq!(wire::handshake_id(wire::decode_incoming(&second).expect("decode").initial().expect("initial")), {
             wire::handshake_id(wire::decode_incoming(&first).expect("decode").initial().expect("initial"))
         });
-        assert_ne!(xor(body(&first, P1.len()), body(&second, P2.len())), xor(P1, P2), "{name}");
+        assert!(!keystream_reused(&first, &second, P1, P2), "{name}: keystream reused");
 
         // Bob starts from the salted one, then reads the first as a resend.
         let (mut bob, text) = Session::accept(&bob_id, &mut prekeys, &second, &mut rng()).expect("accept");
@@ -238,4 +259,86 @@ fn the_salt_is_authenticated() {
 
         assert_eq!(bob.decrypt(&m, &mut rng()).expect("dec"), b"salted", "{name}");
     }
+}
+
+/// The checks above are only worth something if they can fail: with a
+/// session padded the default way, a reused keystream is caught. (A seeded
+/// RNG gives the same salt on both restores, so the keystream repeats.)
+#[test]
+fn the_keystream_check_sees_a_reuse() {
+    use rand_core::SeedableRng;
+    let (alice, _bob) = established(start_classic);
+    assert!(alice.padding().is_some(), "hybrid sessions are padded");
+    let key = StorageKey::generate(&mut rng());
+    let blob = save(&alice, &key);
+    let seeded = || chacha20::ChaCha20Rng::from_seed([3; 32]);
+    let w1 = Session::import_encrypted(&key, &blob, &mut seeded()).expect("import").encrypt(P1).expect("enc");
+    let w2 = Session::import_encrypted(&key, &blob, &mut seeded()).expect("import").encrypt(P2).expect("enc");
+    assert!(keystream_reused(&w1, &w2, P1, P2));
+}
+
+/// What a restore across a DH ratchet step does (SPEC §30.3): the older
+/// state's root key is behind the peer's, so neither side can read the
+/// other again, and every message fails with `Decrypt`. The salt keeps
+/// this confidential; only the save marker (or a new session) avoids it.
+#[test]
+fn restoring_across_a_ratchet_step_breaks_the_session() {
+    for (name, start) in starts() {
+        let (mut alice, mut bob) = established(start);
+        let key = StorageKey::generate(&mut rng());
+        let backup = save(&alice, &key);
+        bob.decrypt(&alice.encrypt(b"one").expect("enc"), &mut rng()).expect("dec");
+        alice.decrypt(&bob.encrypt(b"two").expect("enc"), &mut rng()).expect("dec");
+        bob.decrypt(&alice.encrypt(b"three").expect("enc"), &mut rng()).expect("dec");
+
+        let mut old = restore(&backup, &key);
+        for _ in 0..10 {
+            let m = old.encrypt(b"lost").expect("enc");
+            assert!(matches!(bob.decrypt(&m, &mut rng()), Err(Error::Decrypt | Error::DuplicateMessage)), "{name}");
+            let r = bob.encrypt(b"lost too").expect("enc");
+            assert_eq!(old.decrypt(&r, &mut rng()), Err(Error::Decrypt), "{name}");
+        }
+    }
+}
+
+/// Review of PR #37, M3 (SPEC §30.6): Bob restores a save from the middle of
+/// an ML-KEM exchange (36 of Alice's 37 key chunks; he had since made a
+/// ciphertext and sent part of it). Before §30.6 Alice had stopped sending
+/// her key, so Bob waited for ever and the post-quantum epoch never moved
+/// again while messages kept flowing; and the chunks of Bob's new
+/// ciphertext would have mixed with the old one's at Alice.
+#[cfg(feature = "experimental-spqr")]
+#[test]
+fn a_restore_mid_exchange_does_not_stall_the_post_quantum_ratchet() {
+    let alice_id = IdentityKeyPair::generate(&mut rng());
+    let bob_id = IdentityKeyPair::generate(&mut rng());
+    let (mut upload, mut prekeys) = PreKeySecrets::generate(&bob_id, PreKeyOptions::default(), &mut rng());
+    let (mut alice, first) = Session::initiate_pq(&alice_id, &upload.next_bundle(), b"m0", &mut rng()).expect("init");
+    let (mut bob, _) = Session::accept(&bob_id, &mut prekeys, &first, &mut rng()).expect("accept");
+    for i in 1..36 {
+        let m = alice.encrypt(format!("m{i}").as_bytes()).expect("enc");
+        bob.decrypt(&m, &mut rng()).expect("dec");
+    }
+    let key = StorageKey::generate(&mut rng());
+    let saved = save(&bob, &key);
+    bob.decrypt(&alice.encrypt(b"m36").expect("enc"), &mut rng()).expect("dec");
+    for i in 0..12 {
+        let r = bob.encrypt(format!("r{i}").as_bytes()).expect("enc");
+        alice.decrypt(&r, &mut rng()).expect("dec");
+    }
+    let mut bob = restore(&saved, &key);
+    let mut lost = 0;
+    for i in 0..300 {
+        let m = alice.encrypt(format!("a{i}").as_bytes()).expect("enc");
+        assert_eq!(bob.decrypt(&m, &mut rng()).expect("dec"), format!("a{i}").as_bytes());
+        let r = bob.encrypt(format!("b{i}").as_bytes()).expect("enc");
+        match alice.decrypt(&r, &mut rng()) {
+            Ok(p) => assert_eq!(p, format!("b{i}").as_bytes()),
+            Err(Error::DuplicateMessage) => lost += 1,
+            Err(e) => panic!("{e:?}"),
+        }
+    }
+    // Bob's rolled-back post-quantum counters cost the numbers he had used.
+    assert_eq!(lost, 12);
+    assert!(alice.pq_epoch().expect("pq") >= 3 && bob.pq_epoch().expect("pq") >= 3, "the exchange goes on");
 }

@@ -18,12 +18,30 @@ use crate::error::{Error, Result};
 pub const CHUNK_LEN: usize = 32;
 /// Recovery chunks per payload chunk.
 const RECOVERY_FACTOR: usize = 3;
+/// Bytes of the payload tag every chunk carries (SPEC §30.6).
+pub const CHUNK_TAG_LEN: usize = 4;
+
+/// The tag of a payload: the first [`CHUNK_TAG_LEN`] bytes of
+/// `SHA-256("pqratchet_SCKA_ChunkTag" || payload)`. Not a MAC (the AEAD
+/// authenticates the header): it only tells chunks of different payloads
+/// apart, so a receiver never rebuilds a payload from a mix of two. That
+/// happens when a peer is restored from an older save and makes a new key
+/// or ciphertext for an epoch it had already started sending.
+pub(crate) fn payload_tag(payload: &[u8]) -> [u8; CHUNK_TAG_LEN] {
+    let h = crate::primitives::hash::sha256(&[b"pqratchet_SCKA_ChunkTag", payload]);
+    let mut t = [0u8; CHUNK_TAG_LEN];
+    t.copy_from_slice(&h[..CHUNK_TAG_LEN]);
+    t
+}
 
 /// One erasure-coded piece of a key or ciphertext.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Chunk {
     /// Position in the code (`0..4k`).
     pub index: u16,
+    /// Tag of the payload this chunk belongs to: the first 4 bytes of
+    /// `SHA-256("pqratchet_SCKA_ChunkTag" || payload)` (SPEC §30.6).
+    pub tag: [u8; CHUNK_TAG_LEN],
     /// The chunk bytes.
     pub data: [u8; CHUNK_LEN],
 }
@@ -44,13 +62,15 @@ pub(crate) const fn total_chunks(len: usize) -> usize {
 #[derive(Clone, Debug)]
 pub(crate) struct Encoder {
     payload: Vec<u8>,
+    tag: [u8; CHUNK_TAG_LEN],
     next: u16,
 }
 
 impl Encoder {
     pub(crate) fn new(payload: Vec<u8>) -> Self {
         debug_assert!(payload.len().is_multiple_of(CHUNK_LEN) && !payload.is_empty());
-        Self { payload, next: 0 }
+        let tag = payload_tag(&payload);
+        Self { payload, tag, next: 0 }
     }
 
     /// Restore from saved state; `next` must be a valid index.
@@ -58,7 +78,8 @@ impl Encoder {
         if usize::from(next) >= total_chunks(payload.len()) {
             return Err(Error::Malformed);
         }
-        Ok(Self { payload, next })
+        let tag = payload_tag(&payload);
+        Ok(Self { payload, tag, next })
     }
 
     pub(crate) fn payload(&self) -> &[u8] {
@@ -82,7 +103,7 @@ impl Encoder {
                 .map_err(|_| Error::Encrypt)?;
             data.copy_from_slice(recovery.get(index - k).ok_or(Error::Encrypt)?);
         }
-        let chunk = Chunk { index: self.next, data };
+        let chunk = Chunk { index: self.next, tag: self.tag, data };
         self.next = u16::try_from((index + 1) % total).map_err(|_| Error::Encrypt)?;
         Ok(chunk)
     }
@@ -93,12 +114,30 @@ impl Encoder {
 #[derive(Clone, Debug)]
 pub(crate) struct Decoder {
     len: usize,
+    /// The tag of the payload being collected; `None` until the first
+    /// chunk (or for chunks loaded from a save made before tags).
+    tag: Option<[u8; CHUNK_TAG_LEN]>,
     chunks: BTreeMap<u16, [u8; CHUNK_LEN]>,
 }
 
 impl Decoder {
     pub(crate) fn new(len: usize) -> Self {
-        Self { len, chunks: BTreeMap::new() }
+        Self { len, tag: None, chunks: BTreeMap::new() }
+    }
+
+    /// The tag of the payload being collected, if known.
+    pub(crate) fn tag(&self) -> Option<[u8; CHUNK_TAG_LEN]> {
+        self.tag
+    }
+
+    /// Forget the tag (chunks loaded from a save made before tags).
+    pub(crate) fn clear_tag(&mut self) {
+        self.tag = None;
+    }
+
+    /// Restore the tag from saved state.
+    pub(crate) fn set_tag(&mut self, tag: [u8; CHUNK_TAG_LEN]) {
+        self.tag = Some(tag);
     }
 
     pub(crate) fn chunks(&self) -> impl Iterator<Item = (&u16, &[u8; CHUNK_LEN])> {
@@ -111,18 +150,41 @@ impl Decoder {
 
     /// Add a chunk. An index outside the code is [`Error::Malformed`];
     /// duplicates and chunks beyond the `k` needed are ignored.
+    ///
+    /// A chunk with another payload's tag means the sender was restored
+    /// from an older save and made a new key or ciphertext (SPEC §30.6).
+    /// The newer payload wins: everything held so far is dropped, so two
+    /// payloads are never mixed.
     pub(crate) fn add(&mut self, chunk: &Chunk) -> Result<()> {
         if usize::from(chunk.index) >= total_chunks(self.len) {
             return Err(Error::Malformed);
         }
+        let other_payload =
+            self.tag.is_some_and(|t| t != chunk.tag) || self.chunks.get(&chunk.index).is_some_and(|d| *d != chunk.data);
+        if other_payload {
+            self.chunks.clear();
+        }
+        self.tag = Some(chunk.tag);
         if self.chunks.len() < data_chunks(self.len) {
             self.chunks.entry(chunk.index).or_insert(chunk.data);
         }
         Ok(())
     }
 
-    /// The payload, once enough chunks have arrived.
-    pub(crate) fn finish(&self) -> Result<Option<Vec<u8>>> {
+    /// The payload, once enough chunks have arrived and it matches its tag.
+    /// A payload that does not match (chunks of two payloads were mixed, or
+    /// a save from before tags held some) is dropped, and collecting starts
+    /// again.
+    pub(crate) fn finish(&mut self) -> Result<Option<Vec<u8>>> {
+        let Some(out) = self.rebuild()? else { return Ok(None) };
+        if self.tag.is_some_and(|t| t != payload_tag(&out)) {
+            self.chunks.clear();
+            return Ok(None);
+        }
+        Ok(Some(out))
+    }
+
+    fn rebuild(&self) -> Result<Option<Vec<u8>>> {
         let k = data_chunks(self.len);
         if self.chunks.len() < k {
             return Ok(None);
@@ -196,7 +258,53 @@ mod tests {
         }
         assert_eq!(dec.received(), 1);
         assert_eq!(dec.finish(), Ok(None));
-        let bad = Chunk { index: total_chunks(p.len()) as u16, data: [0; CHUNK_LEN] };
+        let bad = Chunk { index: total_chunks(p.len()) as u16, tag: [0; CHUNK_TAG_LEN], data: [0; CHUNK_LEN] };
         assert_eq!(dec.add(&bad), Err(Error::Malformed));
+    }
+
+    /// SPEC §30.6: a restored sender's new payload never mixes with the
+    /// chunks of the one it replaced, even when the indices do not clash.
+    #[test]
+    fn a_new_payload_replaces_the_old_one() {
+        let old = payload(1088);
+        let new: Vec<u8> = old.iter().map(|b| b ^ 0x5a).collect();
+        let k = data_chunks(old.len());
+        let (mut eo, mut en) = (Encoder::new(old), Encoder::new(new.clone()));
+        let old_chunks: Vec<Chunk> = (0..k).map(|_| eo.next_chunk().expect("chunk")).collect();
+        let new_chunks: Vec<Chunk> = (0..total_chunks(new.len())).map(|_| en.next_chunk().expect("chunk")).collect();
+        let mut dec = Decoder::new(new.len());
+        for c in &old_chunks[..12] {
+            dec.add(c).expect("add");
+        }
+        // The new payload's first 12 chunks are lost; the rest arrive.
+        for c in &new_chunks[12..12 + k] {
+            dec.add(c).expect("add");
+        }
+        assert_eq!(dec.finish().expect("finish").as_deref(), Some(new.as_slice()));
+    }
+
+    /// A mix that slipped in (chunks saved before tags existed) is caught
+    /// when the payload is rebuilt, and collecting starts again.
+    #[test]
+    fn a_mixed_payload_is_dropped() {
+        let a = payload(1088);
+        let b: Vec<u8> = a.iter().map(|x| x ^ 1).collect();
+        let k = data_chunks(a.len());
+        let (mut ea, mut eb) = (Encoder::new(a), Encoder::new(b.clone()));
+        let ca: Vec<Chunk> = (0..k).map(|_| ea.next_chunk().expect("chunk")).collect();
+        let cb: Vec<Chunk> = (0..2 * k).map(|_| eb.next_chunk().expect("chunk")).collect();
+        let mut dec = Decoder::new(b.len());
+        for c in &ca[..10] {
+            dec.add(&Chunk { tag: cb[0].tag, ..*c }).expect("add");
+        }
+        for c in &cb[10..k] {
+            dec.add(c).expect("add");
+        }
+        assert_eq!(dec.finish(), Ok(None), "mixed payload refused");
+        assert_eq!(dec.received(), 0);
+        for c in &cb[k..2 * k] {
+            dec.add(c).expect("add");
+        }
+        assert_eq!(dec.finish().expect("finish").as_deref(), Some(b.as_slice()));
     }
 }

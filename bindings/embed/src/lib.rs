@@ -28,7 +28,8 @@
 //!   marker of the latest save outside the backed-up data and pass it to
 //!   `import_encrypted`: restoring an older blob, or a blob of an earlier
 //!   session with the same contact, would lose the messages sent since it
-//!   was saved, so it is refused with [`PqError::StaleState`]. (The core
+//!   was saved, or break the session for good if it is older than a
+//!   ratchet step, so it is refused with [`PqError::StaleState`]. (The core
 //!   makes sure a restored session never reuses a message key or nonce,
 //!   even without a marker: `docs/SPEC.md` §30.)
 //!
@@ -144,8 +145,9 @@ pub enum PqError {
     InvalidArgument = 20,
     /// The saved state is not the newest one saved: its save counter is
     /// below the save marker given, or it belongs to another session or
-    /// store than the marker's. Continuing from it would lose messages;
-    /// start a new session with this contact instead.
+    /// store than the marker's. Continuing from it would lose messages, or
+    /// fail to decrypt anything; start a new session with this contact
+    /// instead.
     StaleState = 21,
     /// The session is not padded, so it cannot send cover messages, or an
     /// unpadded session was refused because padding is required.
@@ -846,7 +848,8 @@ impl Session {
     /// example in the Keychain with a `ThisDeviceOnly` accessibility, or in
     /// Android's no-backup storage). An older blob is refused, and so is a
     /// blob of any other session (an earlier one with this contact, or one
-    /// with someone else): messages sent since it was saved would be lost.
+    /// with someone else): messages sent since it was saved would be lost,
+    /// and a blob older than a ratchet step could not decrypt anything.
     /// (Message keys are never reused, marker or not: the core salts a
     /// restored session's keys, `docs/SPEC.md` §30.) Pass `None` only when
     /// no marker exists.

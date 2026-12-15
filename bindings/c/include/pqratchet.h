@@ -15,8 +15,8 @@
  *    a random id fixed at creation and a counter. After each save, keep the
  *    marker where backups cannot roll it back and pass it to *_import:
  *    restoring an older blob, or one of an earlier session with the same
- *    contact, would lose messages sent since, so it fails with
- *    PQ_ERROR_STALE_STATE.
+ *    contact, would lose messages sent since (or, if older than a ratchet
+ *    step, decrypt nothing again), so it fails with PQ_ERROR_STALE_STATE.
  *  - Decrypting a cover message succeeds with *out_is_cover true and no
  *    plaintext: show nothing.
  *  - Input pointers may be NULL only when their length is 0.
@@ -152,8 +152,9 @@ enum PqError
   /**
    * The saved state is not the newest one saved: its save counter is
    * below the save marker given, or it belongs to another session or
-   * store than the marker's. Continuing from it would lose messages;
-   * start a new session with this contact instead.
+   * store than the marker's. Continuing from it would lose messages, or
+   * fail to decrypt anything; start a new session with this contact
+   * instead.
    */
   PQ_ERROR_STALE_STATE = 21,
   /**
@@ -560,7 +561,8 @@ uint32_t pq_session_export_with_marker(const struct PqSession *session,
  * contact, kept where backups cannot roll it back, or NULL with length 0
  * if there is none. An older blob, or a blob of any other session (an
  * earlier one with this contact, or one with someone else), gives
- * `PQ_ERROR_STALE_STATE`: continuing from it would lose messages.
+ * `PQ_ERROR_STALE_STATE`: continuing from it would lose messages, or
+ * decrypt nothing if it is older than a ratchet step.
  */
 uint32_t pq_session_import(const uint8_t *key,
                            size_t key_len,

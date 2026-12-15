@@ -23,8 +23,10 @@
 //! [`crate::Session::import_encrypted`] salts its message keys with fresh
 //! randomness until its next ratchet step (`docs/SPEC.md` §30). But the
 //! messages an older state had already sent are lost (the peer refuses
-//! their numbers as duplicates), so still overwrite the stored blob after
-//! every `encrypt` / `decrypt`, and delete old copies (backups included).
+//! their numbers as duplicates), and a state older than a ratchet step
+//! cannot talk to the peer at all any more (`docs/SPEC.md` §30.3). So
+//! still overwrite the stored blob after every `encrypt` / `decrypt`, and
+//! delete old copies (backups included).
 
 use alloc::vec::Vec;
 use core::fmt;

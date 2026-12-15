@@ -377,8 +377,10 @@ sized exactly and wiped after use. Decrypted state is parsed strictly
 tell an older session blob from the newest one. Restoring an older one used
 to reuse message keys (and so AEAD key/nonce pairs) that were already used;
 since §30, `Session::import_encrypted` salts the restored session's message
-keys with fresh randomness until its next ratchet step, so it cannot. Messages
-the older state had already sent are still lost, so the API docs still say
+keys with fresh randomness until its next ratchet step, so it cannot. But
+an older state still loses messages, and one older than a ratchet step (or,
+in the Triple Ratchet, part of an ML-KEM exchange) breaks the session
+(§30.3), so the API docs still say
 to overwrite the blob after every `encrypt` / `decrypt` and keep no older
 copies. The bindings add a save marker that the app keeps outside backups
 (`bindings/README.md`), which refuses older blobs outright.
@@ -410,7 +412,7 @@ TripleRatchetEncrypt(pt):
   ec_mk, ec_header        = Double Ratchet sending step      (§10)
   scka_msg, n, pq_mk      = SPQR sending step                (§20, §21)
   key, nonce              = KDF_HYBRID(ec_mk, pq_mk)
-  header                  = ec_header (40) || pq_header (13 or 47)
+  header                  = ec_header (40) || pq_header (13 or 51)
   ct                      = ChaCha20-Poly1305(key, nonce, CONCAT(AD, header), pt)
 ```
 
@@ -480,7 +482,7 @@ the newest key the other side is sure to have [Braid `Send`:
 | State | Sends | On receiving | Next |
 |-------|-------|--------------|------|
 | `EkSending(e)` (key owner) | next `Ek` chunk | first `Ct` chunk of `e` | `CtReceiving(e)` |
-| `CtReceiving(e)` | `None` | `Ct` chunks of `e` until any 34 distinct → decapsulate, output `KDF_OK(ss, e)` | `WaitingForEk(e+1)` |
+| `CtReceiving(e)` | next `Ek` chunk (§30.6; was `None`) | `Ct` chunks of `e` until any 34 distinct → decapsulate, output `KDF_OK(ss, e)` | `WaitingForEk(e+1)` |
 | `WaitingForEk(e)` (encapsulator) | `None` | `Ek` chunks of `e` until any 37 distinct → check key (FIPS 203), encapsulate, output `KDF_OK(ss, e)` | `CtSending(e)` |
 | `CtSending(e)` | next `Ct` chunk | any message with epoch `e + 1` → make a new key pair | `EkSending(e+1)` |
 
@@ -533,10 +535,10 @@ rejected.
 | SCKA epoch `e` (≥ 1) | 8 (u64) |
 | SPQR counter `n` (≥ 1, < 2^32 − 1) | 4 |
 | kind: 0 `None`, 1 `Ek`, 2 `Ct` | 1 |
-| chunk index, chunk (only for `Ek` / `Ct`) | 2 + 32 |
+| chunk index, payload tag (§30.6), chunk (only for `Ek` / `Ct`) | 2 + 4 + 32 |
 
 **Triple Ratchet message, kind `0x04`**: `version, kind (2) | Double
-Ratchet header (40) | post-quantum header (13 or 47) | ct_len u32 | ct`.
+Ratchet header (40) | post-quantum header (13 or 51) | ct_len u32 | ct`.
 
 **Prekey message with flag bit 1 set**: as §13, then a Triple Ratchet
 message body instead of a classic one. Flag bit 1 is unknown (so
@@ -554,7 +556,8 @@ SPQR state: `alice u8 | RK 32 | chain count u8 (1–2) | count × (epoch u64
 u64 | n u32 | mk 32) | SCKA state`, where the SCKA state is `tag u8 |
 epoch u64` then: 1 `EkSending`: ML-KEM seed (64) | next index u16; 2
 `CtReceiving`: seed (64) | chunks; 3 `WaitingForEk`: chunks; 4
-`CtSending`: ciphertext (1088) | next index u16; with `chunks = count u16 |
+`CtSending`: ciphertext (1088) | next index u16; 5 and 6 (§30.6): as 2 and
+3 with the payload tag (4) before the chunks; with `chunks = count u16 |
 count × (index u16 | data 32)`. Parsing is strict (consecutive epochs,
 skipped keys only from kept epochs, the SCKA epoch consistent with the
 chains, no duplicate chunk indices).
@@ -1824,12 +1827,35 @@ not, so an eavesdropper learns nothing new. A live (not restored) session
 never repeats a `(chain, n)`, and does not salt. The same blob restored
 any number of times never repeats a key.
 
-What it does not do: messages the older state had already sent take
-numbers the receiver has used, so the receiver still refuses the restored
-session's messages with those numbers (`DuplicateMessage`); they are lost,
-but unreadable to anyone else. Messages after them are read normally.
+What it does not do: it keeps a restored session confidential, not
+working. How much an older blob costs depends on what happened after it
+was saved:
+
+* **Only messages sent on the same chain.** They take numbers the
+  receiver has used, so it refuses the restored session's messages with
+  those numbers (`DuplicateMessage`); they are lost, but unreadable to
+  anyone else. Messages after them are read normally. (Triple Ratchet: the
+  post-quantum counters are rolled back too, so the same number of messages
+  is refused again on the restored side's next chain.)
+* **A DH ratchet step.** The restored state's root key is behind the
+  peer's, so neither side can read the other again: every message in both
+  directions fails with `Decrypt`, the error a forged message gets. The
+  session has to be replaced.
+* **Triple Ratchet: part of an ML-KEM exchange.** If the restored side
+  had only collected chunks, or made a ciphertext the peer never finished
+  reading, the exchange picks up again (§30.6). If the peer already used a
+  key or ciphertext the restored side has now made afresh, the two sides'
+  post-quantum keys differ and the session fails with `Decrypt`, as after
+  a DH step. It never silently stops advancing.
+
+The restore salt is only as fresh as the `rng` given to
+`Session::import_encrypted`: an RNG seeded the same way on two restores
+gives the same salt and reuses the keystream again. Pass the operating
+system's RNG (or one seeded from it), never one restored from storage.
+
 Keeping only the newest save (and the bindings' save marker) remains the
-way not to lose messages; it is no longer needed for confidentiality.
+way to keep sessions working; the salt makes it no longer needed for
+confidentiality.
 
 ### 30.4 Wire format
 
@@ -1847,8 +1873,40 @@ messages are byte-for-byte unchanged (the regression vectors of §12 still
 hold).
 
 Receivers older than this change reject salted messages (`Malformed`):
-upgrade both sides together. Without sealed sender, the kind byte shows a
-server that the sender restored a session since its last ratchet step.
+upgrade both sides together. Without sealed sender, the kind byte and the
+32 extra bytes show a server that the sender loaded a session from storage
+since its last ratchet step. Apps load their newest save on every start, so
+in practice this marks app restarts, not only backup restores. Inside a
+padded sealed envelope the kind is hidden, but the 32 bytes move some
+messages to the next size bucket.
+
+### 30.6 Restores and the ML-KEM exchange (SCKA)
+
+Without these rules a restore in the middle of an exchange could stall the
+post-quantum ratchet for good while messages kept flowing (review of
+PR #37, M3): a restored encapsulator went back to waiting for the last key
+chunks, while the key owner had moved to `CtReceiving` and sent `None`.
+And a restored side that made a new key pair or ciphertext with fresh
+randomness sent chunks the peer mixed with those of the one it replaced
+(the restored side's first messages are often refused as duplicates, so
+the clashing indices never arrive), which rebuilt a wrong payload.
+
+1. **`CtReceiving` keeps sending the key.** The key owner sends `Ek`
+   chunks of its key in `CtReceiving(e)` too, instead of `None`. A peer in
+   `CtSending(e)` ignores them; a restored peer still in `WaitingForEk(e)`
+   finishes the key. The chunk index is not saved in this state; it starts
+   again at 0 after a load.
+2. **Chunks carry a payload tag.** Every chunk carries
+   `tag = SHA-256("pqratchet_SCKA_ChunkTag" || payload)[0..4]` after its
+   index. A decoder collects one tag at a time; a chunk with another tag
+   (or a known index with other data) means a newer payload, and replaces
+   what was collected. A rebuilt payload whose tag does not match is
+   dropped and collecting starts again. An invalid ML-KEM key from a
+   rebuild is dropped the same way instead of failing every message.
+   The tag is authenticated with the rest of the header; it is not a MAC.
+
+Saves made before this change load: their decoders have no tag until the
+next chunk arrives, and a mix is caught by the tag check on rebuild.
 
 ### 30.5 Open questions for review
 

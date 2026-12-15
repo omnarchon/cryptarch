@@ -601,7 +601,7 @@ fn read_pq_body(r: &mut Reader<'_>, salted: bool) -> Result<TripleMessage> {
     Ok(TripleMessage { header, pq, salt, ciphertext: ciphertext.to_vec() })
 }
 
-/// `01 | 04 | header (40) | pq header (13 or 47) | ct_len u32 | ct` (version 1).
+/// `01 | 04 | header (40) | pq header (13 or 51) | ct_len u32 | ct` (version 1).
 /// With a restore salt: kind `09`, and the 32-byte salt after the pq header.
 ///
 /// # Errors

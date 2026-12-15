@@ -14,14 +14,28 @@ All notable changes are listed here. The format follows
   a fresh random **restore salt**; until the session's next DH ratchet
   step, every message key is salted with it and the salt travels with the
   message. No key is reused however often a blob is restored, with or
-  without the bindings' save marker. Messages the older state had already
-  sent are still refused by the peer (`DuplicateMessage`).
+  without the bindings' save marker, as long as `rng` is fresh. An older
+  blob still loses the messages it had already sent (`DuplicateMessage`),
+  and one older than a ratchet step breaks the session (`Decrypt` both
+  ways); keep using the save marker (SPEC §30.3).
 - **Breaking:** `Session::import_encrypted(key, bytes, rng)` takes an RNG.
   `ratchet::Message` and `pq_ratchet::TripleMessage` have a `salt` field.
   New wire kinds `0x08` (salted ratchet message) and `0x09` (salted Triple
   Ratchet message), and prekey-message flag bit 4 (salted body); older
-  receivers reject them, so upgrade both sides together. Unsalted messages,
-  the regression vectors and the storage format are unchanged.
+  receivers reject them, so upgrade both sides together. Unsalted classic
+  messages, the classic regression vectors and the classic storage format
+  are unchanged.
+- **Breaking (Triple Ratchet, `experimental-spqr`):** a restore in the
+  middle of an ML-KEM exchange could stall the post-quantum ratchet for
+  good, or rebuild a key or ciphertext from chunks of two (SPEC §30.6).
+  The key owner now keeps sending its key in `CtReceiving`, and every chunk
+  carries a 4-byte payload tag (post-quantum header 47 → 51 bytes with a
+  chunk; `pq_ratchet::Chunk` has a `tag` field). Decoders keep one payload
+  at a time and check its tag when rebuilding. The Triple Ratchet
+  regression vector changes; SCKA states with collected chunks save as new
+  tags 5 and 6, and older saves still load.
+- Docs: an older blob is still not harmless. It loses messages, and one
+  older than a ratchet step breaks the session (SPEC §30.3).
 
 ### Added: language bindings (v2 roadmap, Phase 7; `bindings/`)
 - **One facade, four languages.** `pqratchet-embed` wraps the core in a
