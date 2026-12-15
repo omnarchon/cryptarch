@@ -50,8 +50,9 @@ pub enum Error {
     UnknownLogKey,
     /// A tree head is signed by a known log key that does not sign heads
     /// of that size: a retired key still in use, or a new key used before
-    /// its start. With the transition that retired the key, it is
-    /// evidence that the retired key is compromised or misused.
+    /// its start. The head together with the transition that set the
+    /// key's range ([`crate::LogKeys::transitions`]) is evidence that the
+    /// key is compromised or misused; keep both. The error alone is not.
     RetiredLogKey,
     /// A key transition cannot be applied: it does not follow the newest
     /// key, its start is not after the retiring key's start, or the key

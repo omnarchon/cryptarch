@@ -1358,24 +1358,44 @@ Applying the same statement again does nothing. A verifier or auditor
 also refuses a transition if the head it holds was signed by the
 retiring key at a size at or after `start_size` (`RetiredLogKey`): the
 two together show the old key signed past its retirement. Apps persist
-the transitions applied (`LogKeys::transitions`) and apply them again on
-start-up; they verify themselves, so storage needs no integrity
-protection for them.
+the transitions applied (`LogKeys::transitions`) in the same record as
+the verifier's head, and rebuild the history on start-up with
+`LogKeys::restore(shipped key, pins, transitions)`. The signatures check
+themselves, but storage must still stop transitions being dropped: a
+client sent back to the shipped key can be handed a different successor
+by anyone who holds that retired key. Each app release should ship the
+log's current key history, not only its first key, so new installs do
+not start from a retired key.
+
+**Gossip carries transitions.** A head signed by a key the receiver does
+not know gives `UnknownLogKey`, and the log is not the place to ask: a
+log that signs two different transitions from one key (to `Ka` for some
+clients, `Kb` for others) and then shows each group a different tree
+would otherwise never be caught, because neither group can check the
+other's heads. So a gossiped head travels with the sender's transitions,
+and the receiver checks it against its own history plus those
+(`Verifier::check_peer_gossip`, `Auditor::vouch_gossip`,
+`LogKeys::with_peer_transitions`). Two transitions from one key meet
+there as `ConflictingTransition`.
 
 **Compromise.** Two different transitions signed by the same retiring
 key are `ConflictingTransition` (kind `Evidence`), checkable by anyone.
 A thief holding the current key can still sign a transition to their own
-key; clients that take it then refuse the honest log's later heads
-(`RetiredLogKey`), and the honest log's heads, the thief's transition
-and gossip expose it, as for any fork. A retired key that leaks can
-still sign heads for sizes below its successor's start; clients past
-those sizes refuse them as `Rollback`, and auditors as forks. Operators
-should destroy retired keys.
+key. Clients that take it get `UnknownLogKey` for the honest log's later
+heads (the honest successor is not in their history); gossip with
+transitions exposes it as `ConflictingTransition`, as for any fork. A
+retired key that leaks can still sign heads for sizes below its
+successor's start; clients past those sizes refuse them as `Rollback`,
+and auditors as forks. Operators should destroy retired keys.
 
 **Out-of-band replacement.** When a log loses its key, or a stolen key
 was used for a transition, it cannot sign a trustworthy transition. The
 app's next release ships the new key with `LogKeys::pin(start_size,
-key)`, which follows the same ordering rules but needs no signature.
+key)`. A pin needs no signature, and it overrides what transitions said
+about its sizes: keys learned from transitions starting at `start_size`
+or later are dropped first, so a thief's transition (even one with
+`start_size` = 2^64 − 1, or a chain that filled the 64-key history)
+cannot block recovery. A pin never drops the shipped key or another pin.
 A transition from a key that a pinned key already replaced is refused
 (`BadTransition`).
 

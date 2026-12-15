@@ -307,9 +307,12 @@ impl LogKeys {
         &self.entries[i.saturating_sub(1)].key
     }
 
-    /// The transitions applied so far, oldest first. Persist them and
-    /// [`LogKeys::apply`] them again after a restart (they check
-    /// themselves, so storage needs no integrity protection for them).
+    /// The transitions applied so far, oldest first. Persist them in the
+    /// same record as the verifier's head and rebuild with
+    /// [`LogKeys::restore`] after a restart. Their signatures check
+    /// themselves, but storage must still stop them being dropped: a client
+    /// sent back to the shipped key can be handed a different successor by
+    /// anyone holding that (retired) key.
     pub fn transitions(&self) -> impl Iterator<Item = &KeyTransition> {
         self.entries.iter().filter_map(|e| e.via.as_ref())
     }
@@ -330,15 +333,86 @@ impl LogKeys {
     /// the log lost its key, or replaced a compromised one): heads of
     /// `start_size` entries or more must be signed by `key`.
     ///
+    /// Keys this history learned from transitions starting at
+    /// `start_size` or later are dropped first: a pin comes from the app's
+    /// own code, so it overrides what the log (or a thief holding a log
+    /// key) said about those sizes. Their transitions are then refused
+    /// ([`Error::BadTransition`]), and heads they signed no longer verify.
+    ///
     /// # Errors
     ///
-    /// [`Error::BadTransition`] if `start_size` is not above the newest
-    /// key's start, the key is already in the history, or the history is
-    /// full ([`MAX_LOG_KEYS`]).
+    /// [`Error::BadTransition`] if `start_size` is not above the start of
+    /// the shipped key or of an earlier pin, the key is already in the
+    /// (remaining) history, or the history is full ([`MAX_LOG_KEYS`]).
+    /// Nothing changes on error.
     pub fn pin(&mut self, start_size: u64, key: LogPublicKey) -> Result<()> {
-        self.check_new(start_size, &key)?;
-        self.entries.push(KeyEntry { start_size, key, via: None });
+        let keep = self.entries.partition_point(|e| e.start_size < start_size);
+        if self.entries[keep..].iter().any(|e| e.via.is_none()) {
+            return Err(Error::BadTransition);
+        }
+        let mut next = Self { entries: self.entries[..keep].to_vec() };
+        next.check_new(start_size, &key)?;
+        next.entries.push(KeyEntry { start_size, key, via: None });
+        *self = next;
         Ok(())
+    }
+
+    /// Rebuild a history after a restart: the key shipped with the app,
+    /// the keys the app pins (from its own code, never from storage), and
+    /// the transitions stored from [`LogKeys::transitions`]. Pins and
+    /// transitions are applied in order of their start, pins first on a
+    /// tie, so a pin lands in the same place as before. A stored
+    /// transition that a pin has since replaced is skipped.
+    ///
+    /// # Errors
+    ///
+    /// As [`LogKeys::pin`] and [`LogKeys::apply`].
+    pub fn restore(initial: LogPublicKey, pins: &[(u64, LogPublicKey)], transitions: &[KeyTransition]) -> Result<Self> {
+        enum Step<'a> {
+            Pin(u64, &'a LogPublicKey),
+            Apply(&'a KeyTransition),
+        }
+        let mut steps: Vec<Step<'_>> = pins.iter().map(|(s, k)| Step::Pin(*s, k)).collect();
+        steps.extend(transitions.iter().map(Step::Apply));
+        // Stable sort: pins (listed first) stay ahead of transitions with the same start.
+        steps.sort_by_key(|s| match s {
+            Step::Pin(start, _) => *start,
+            Step::Apply(t) => t.start_size,
+        });
+        let mut keys = Self::new(initial);
+        let mut pinned = false;
+        for step in steps {
+            match step {
+                Step::Pin(start, key) => {
+                    keys.pin(start, key.clone())?;
+                    pinned = true;
+                }
+                Step::Apply(t) => match keys.apply(t) {
+                    Ok(()) => {}
+                    Err(Error::BadTransition | Error::UnknownLogKey) if pinned => {}
+                    Err(e) => return Err(e),
+                },
+            }
+        }
+        Ok(keys)
+    }
+
+    /// This history with the transitions another client or auditor holds
+    /// added, to check a head they saw (gossip, SPEC §27.12). Gossip must
+    /// carry the transitions that lead to the head's key: a log that hands
+    /// different successors of one key to different clients is only
+    /// caught when the two transitions meet.
+    ///
+    /// # Errors
+    ///
+    /// As [`LogKeys::apply`]; [`Error::ConflictingTransition`] is evidence
+    /// that the log forked its key history.
+    pub fn with_peer_transitions(&self, peer: &[KeyTransition]) -> Result<Self> {
+        let mut keys = self.clone();
+        for t in peer {
+            keys.apply(t)?;
+        }
+        Ok(keys)
     }
 
     /// Apply a transition from the log. Applying one that is already in

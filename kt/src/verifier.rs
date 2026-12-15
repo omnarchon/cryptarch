@@ -25,7 +25,8 @@ pub const DEFAULT_MAX_AHEAD_MS: u64 = 10 * 60 * 1000;
 pub struct LogConfig {
     /// The log's signing keys: the key shipped with the app, then any
     /// successors (SPEC §27.12). Persist the transitions applied
-    /// ([`LogKeys::transitions`]) and apply them again on start-up.
+    /// ([`LogKeys::transitions`]) with the head, and rebuild the history
+    /// with [`LogKeys::restore`] on start-up.
     pub keys: LogKeys,
     /// A search answer whose newest entry is older than this is refused
     /// ([`Error::Stale`]), so a log cannot keep showing an old key forever.
@@ -125,6 +126,29 @@ impl Verifier {
         self.config.keys.apply(t)
     }
 
+    /// [`Verifier::check_peer_head`] for a head that comes with the peer's
+    /// key transitions ([`LogKeys::transitions`] of the peer), so heads
+    /// signed by keys this client has not seen are compared too (SPEC
+    /// §27.12). This client's own history does not change.
+    ///
+    /// # Errors
+    ///
+    /// As [`LogKeys::with_peer_transitions`] (a
+    /// [`Error::ConflictingTransition`] is evidence that the log forked its
+    /// key history: keep both transitions), then as [`compare_heads`].
+    pub fn check_peer_gossip(
+        &self,
+        peer: &TreeHead,
+        peer_transitions: &[KeyTransition],
+        consistency: &[Hash],
+    ) -> Result<bool> {
+        let keys = self.config.keys.with_peer_transitions(peer_transitions)?;
+        match &self.head {
+            None => peer.verify(&keys).map(|()| false),
+            Some(mine) => compare_heads(&keys, mine, peer, consistency).map(|()| true),
+        }
+    }
+
     /// Check that `u` is signed and extends the current head.
     fn check_update(&self, u: &HeadUpdate) -> Result<()> {
         u.head.verify(&self.config.keys)?;
@@ -183,6 +207,10 @@ impl Verifier {
     /// # Errors
     ///
     /// As [`compare_heads`].
+    ///
+    /// A peer head signed by a key this client does not know gives
+    /// [`Error::UnknownLogKey`]: ask the peer, not the log, for its
+    /// transitions and use [`Verifier::check_peer_gossip`].
     pub fn check_peer_head(&self, peer: &TreeHead, consistency: &[Hash]) -> Result<bool> {
         match &self.head {
             None => peer.verify(&self.config.keys).map(|()| false),
@@ -682,7 +710,21 @@ impl Auditor {
     /// As [`LogKeys::verify_head`]; [`Error::Fork`] if the log signed a
     /// different root for that size: keep both heads as evidence.
     pub fn vouch(&self, head: &TreeHead) -> Result<bool> {
-        head.verify(&self.config.keys)?;
+        self.vouch_with(&self.config.keys, head)
+    }
+
+    /// [`Auditor::vouch`] for a head that comes with the client's key
+    /// transitions, as [`Verifier::check_peer_gossip`].
+    ///
+    /// # Errors
+    ///
+    /// As [`LogKeys::with_peer_transitions`], then as [`Auditor::vouch`].
+    pub fn vouch_gossip(&self, head: &TreeHead, transitions: &[KeyTransition]) -> Result<bool> {
+        self.vouch_with(&self.config.keys.with_peer_transitions(transitions)?, head)
+    }
+
+    fn vouch_with(&self, keys: &LogKeys, head: &TreeHead) -> Result<bool> {
+        head.verify(keys)?;
         let Ok(size) = usize::try_from(head.tree_size) else { return Ok(false) };
         if size > self.leaves.len() {
             return Ok(false);

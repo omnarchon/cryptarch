@@ -81,7 +81,9 @@ impl ReferenceLog {
     ///
     /// # Errors
     ///
-    /// [`Error::BadTransition`] if `next` was used by this log before.
+    /// [`Error::BadTransition`] if `next` was used by this log before, if
+    /// no entry has been sealed yet (the first head must be signed by the
+    /// shipped key), or if the log already rotated since its last seal.
     pub fn rotate_key<R: CryptoRng + ?Sized>(&mut self, next: LogSigningKey, rng: &mut R) -> Result<KeyTransition> {
         let t = self.key.transition_to(&next, self.size() + 1, rng)?;
         self.keys.apply(&t)?;
