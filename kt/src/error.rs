@@ -44,6 +44,23 @@ pub enum Error {
     /// consistency proof. Not proof of anything yet; ask the log or an
     /// auditor for the proof.
     Unproven,
+    /// A tree head or key transition names a log key this client does not
+    /// know yet. Fetch the log's key transitions from the newest key the
+    /// client knows, apply them, and retry.
+    UnknownLogKey,
+    /// A tree head is signed by a known log key that does not sign heads
+    /// of that size: a retired key still in use, or a new key used before
+    /// its start. With the transition that retired the key, it is
+    /// evidence that the retired key is compromised or misused.
+    RetiredLogKey,
+    /// A key transition cannot be applied: it does not follow the newest
+    /// key, its start is not after the retiring key's start, or the key
+    /// history is full.
+    BadTransition,
+    /// The same retiring log key signed two different transitions: proof,
+    /// checkable by anyone, that the key is compromised or the log
+    /// equivocated. Keep both.
+    ConflictingTransition,
 }
 
 /// What kind of problem an [`Error`] is, for deciding what to tell the user.
@@ -69,14 +86,16 @@ impl Error {
     /// What kind of problem this is.
     pub fn kind(self) -> ErrorKind {
         match self {
-            Error::Fork | Error::UnexpectedValue => ErrorKind::Evidence,
+            Error::Fork | Error::UnexpectedValue | Error::ConflictingTransition => ErrorKind::Evidence,
             Error::Decode
             | Error::BadSignature
             | Error::Inconsistent
             | Error::BadInclusion
             | Error::BadPrefixProof
-            | Error::BadRange => ErrorKind::Misbehaviour,
-            Error::Rollback | Error::Unproven => ErrorKind::Transient,
+            | Error::BadRange
+            | Error::RetiredLogKey
+            | Error::BadTransition => ErrorKind::Misbehaviour,
+            Error::Rollback | Error::Unproven | Error::UnknownLogKey => ErrorKind::Transient,
             Error::Stale | Error::BadTimestamp => ErrorKind::Clock,
             Error::InvalidLabel | Error::ClassicLogKey => ErrorKind::Caller,
         }
@@ -105,6 +124,10 @@ impl fmt::Display for Error {
             Error::UnexpectedValue => "log holds a key the owner never published",
             Error::Fork => "log signed two different trees of the same size",
             Error::Unproven => "no valid proof that two tree heads are consistent",
+            Error::UnknownLogKey => "tree head is signed by a log key not known yet",
+            Error::RetiredLogKey => "tree head is signed by a log key not valid for its size",
+            Error::BadTransition => "log key transition does not follow the key history",
+            Error::ConflictingTransition => "log key signed two different transitions",
         };
         f.write_str(s)
     }

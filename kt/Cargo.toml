@@ -24,12 +24,17 @@ test-util = ["reference-log"]
 pqratchet = { version = "0.1.0-alpha", path = ".." }
 sha2 = { version = "0.11.3", default-features = false }
 rand_core = { version = "0.10.1", default-features = false }
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 chacha20 = { version = "0.10.2", default-features = false, features = ["rng"] }
 
 [[test]]
 name = "lying_server"
+required-features = ["test-util"]
+
+[[test]]
+name = "key_rotation"
 required-features = ["test-util"]
 
 [[test]]

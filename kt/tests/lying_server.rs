@@ -7,8 +7,8 @@ use chacha20::ChaCha20Rng;
 use pqratchet::{IdentityKey, IdentityKeyPair};
 use pqratchet_kt::reference::ReferenceLog;
 use pqratchet_kt::{
-    AuditResponse, Auditor, ContactVerification, Error, ErrorKind, HeadUpdate, LogCheck, LogConfig, LogEntry, Lookup,
-    Monitor, MonitorResponse, SearchResponse, Verifier, compare_heads,
+    AuditResponse, Auditor, ContactVerification, Error, ErrorKind, HeadUpdate, LogCheck, LogConfig, LogEntry,
+    LogPublicKey, LogSigningKey, Lookup, Monitor, MonitorResponse, SearchResponse, Verifier, compare_heads,
 };
 use rand_core::SeedableRng;
 
@@ -25,7 +25,7 @@ struct World {
 
 fn world() -> World {
     let mut rng = ChaCha20Rng::from_seed([42; 32]);
-    let log = ReferenceLog::new(IdentityKeyPair::generate(&mut rng)).expect("log");
+    let log = ReferenceLog::new(LogSigningKey::generate(&mut rng));
     let alice = IdentityKeyPair::generate(&mut rng).public().clone();
     let bob = IdentityKeyPair::generate(&mut rng).public().clone();
     let mallory = IdentityKeyPair::generate(&mut rng).public().clone();
@@ -33,11 +33,11 @@ fn world() -> World {
 }
 
 fn config(log: &ReferenceLog) -> LogConfig {
-    LogConfig::new(log.public_key().clone()).expect("config")
+    LogConfig::new(log.public_key().clone())
 }
 
 fn verifier(log: &ReferenceLog) -> Verifier {
-    Verifier::new(config(log)).expect("verifier")
+    Verifier::new(config(log))
 }
 
 /// Alice's monitor after she has published her key in the first epoch.
@@ -93,7 +93,7 @@ fn honest_log_works_end_to_end() {
     assert_eq!(bv.known_size(), 3);
 
     // An auditor following the log vouches for both clients' heads.
-    let mut auditor = Auditor::new(config(&w.log)).expect("auditor");
+    let mut auditor = Auditor::new(config(&w.log));
     auditor.update(&w.log.audit(0, usize::MAX).expect("audit"), T0 + 2 * HOUR).expect("audit ok");
     assert_eq!(auditor.vouch(bv.head().expect("head")), Ok(true));
     assert_eq!(auditor.vouch(av.head().expect("head")), Ok(true));
@@ -203,12 +203,12 @@ fn split_view_is_caught_by_gossip_auditors_and_consistency() {
     assert_eq!(bob_head.tree_size, alice_head.tree_size);
 
     // 1. Gossip: two signed heads, same size, different roots.
-    assert_eq!(compare_heads(w.log.public_key(), &bob_head, &alice_head, &[]), Err(Error::Fork));
+    assert_eq!(compare_heads(w.log.keys(), &bob_head, &alice_head, &[]), Err(Error::Fork));
     assert_eq!(bv.check_peer_head(&alice_head, &[]), Err(Error::Fork));
     assert_eq!(Error::Fork.kind(), ErrorKind::Evidence);
 
     // 2. An auditor following the honest log refutes Bob's head.
-    let mut auditor = Auditor::new(config(&w.log)).expect("auditor");
+    let mut auditor = Auditor::new(config(&w.log));
     auditor.update(&w.log.audit(0, usize::MAX).expect("audit"), T0 + HOUR).expect("audit ok");
     assert_eq!(auditor.vouch(&bob_head), Err(Error::Fork));
 
@@ -259,10 +259,14 @@ fn forged_heads_and_proofs_are_rejected() {
 
     // A head signed by another key.
     let mut rng = ChaCha20Rng::from_seed([5; 32]);
-    let mut imposter = ReferenceLog::new(IdentityKeyPair::generate(&mut rng)).expect("log");
+    let mut imposter = ReferenceLog::new(LogSigningKey::generate(&mut rng));
     imposter.publish(b"alice", &w.mallory, &mut rng).expect("p");
     imposter.seal(T0, &mut rng).expect("seal");
     let r = imposter.search(b"alice", 0).expect("search");
+    assert_eq!(verifier(&w.log).search(b"alice", &r, T0), Err(Error::UnknownLogKey));
+    // ... also when it claims the real key's id.
+    let mut r = r;
+    r.update.head.key_id = *w.log.public_key().id();
     assert_eq!(verifier(&w.log).search(b"alice", &r, T0), Err(Error::BadSignature));
 
     // A tampered root, entry or inclusion proof.
@@ -282,8 +286,7 @@ fn forged_heads_and_proofs_are_rejected() {
     // A classic (non-PQ) log key is refused outright.
     #[allow(deprecated)]
     let classic = IdentityKeyPair::generate_classic(&mut rng);
-    assert_eq!(LogConfig::new(classic.public().clone()), Err(Error::ClassicLogKey));
-    assert!(ReferenceLog::new(classic).is_err());
+    assert_eq!(LogPublicKey::new(classic.public().clone()), Err(Error::ClassicLogKey));
 }
 
 #[test]
@@ -321,7 +324,7 @@ fn timestamps_must_not_go_backwards() {
     let (mut am, mut av) = alice_setup(&mut w);
     w.log.seal(T0 - HOUR, &mut w.rng).expect("seal");
     assert_eq!(monitor_once(&w, &mut am, &mut av, T0), Err(Error::BadTimestamp));
-    let mut auditor = Auditor::new(config(&w.log)).expect("auditor");
+    let mut auditor = Auditor::new(config(&w.log));
     assert_eq!(auditor.update(&w.log.audit(0, usize::MAX).expect("audit"), T0), Err(Error::BadTimestamp));
 }
 
@@ -330,7 +333,7 @@ fn auditor_rejects_entries_that_do_not_match_the_root() {
     let mut w = world();
     alice_setup(&mut w);
     w.log.seal(T0 + 1, &mut w.rng).expect("seal");
-    let mut a = Auditor::new(config(&w.log)).expect("auditor");
+    let mut a = Auditor::new(config(&w.log));
     let mut r = w.log.audit(0, usize::MAX).expect("audit");
     r.entries[0].prefix_root[3] ^= 1;
     assert_eq!(a.update(&r, T0 + 1), Err(Error::Inconsistent));
@@ -440,7 +443,7 @@ fn review_p5_bad_gossip_proof_is_unproven() {
     alice_setup(&mut w);
     w.log.seal(T0 + 1, &mut w.rng).expect("seal");
     w.log.seal(T0 + 2, &mut w.rng).expect("seal");
-    let key = w.log.public_key().clone();
+    let key = w.log.keys().clone();
     let h1 = w.log.head_at(1).expect("h1").clone();
     let h3 = w.log.head_at(3).expect("h3").clone();
     assert_eq!(compare_heads(&key, &h1, &h3, &w.log.consistency(1, 3)), Ok(()));
@@ -475,7 +478,7 @@ fn review_p7_auditor_catches_up_in_batches() {
     for i in 1..10 {
         w.log.seal(T0 + i, &mut w.rng).expect("seal");
     }
-    let mut a = Auditor::new(config(&w.log)).expect("auditor");
+    let mut a = Auditor::new(config(&w.log));
     while a.size() < w.log.size() {
         a.update(&w.log.audit(a.size(), 3).expect("audit"), T0 + 10).expect("batch");
     }
@@ -484,7 +487,7 @@ fn review_p7_auditor_catches_up_in_batches() {
     // Oversized batches still do not decode.
     let entry = LogEntry { timestamp_ms: T0, prefix_root: [0; 32] };
     let big = AuditResponse { head: w.log.head().expect("h").clone(), start: 0, entries: vec![entry; 65_537] };
-    assert_eq!(AuditResponse::from_bytes(&big.to_bytes(), w.log.public_key()), Err(Error::Decode));
+    assert_eq!(AuditResponse::from_bytes(&big.to_bytes(), w.log.keys()), Err(Error::Decode));
 }
 
 /// p8: a lagging replica is transient, not a warning.
@@ -605,14 +608,14 @@ fn verifier_resumes_from_a_saved_head() {
     bv.search(b"alice", &w.log.search(b"alice", 0).expect("s"), T0).expect("ok");
     let saved = bv.head().expect("head").to_bytes();
     w.log.seal(T0 + HOUR, &mut w.rng).expect("seal");
-    let head = pqratchet_kt::TreeHead::from_bytes(&saved, w.log.public_key()).expect("decode");
+    let head = pqratchet_kt::TreeHead::from_bytes(&saved, w.log.keys()).expect("decode");
     let mut resumed = Verifier::resume(config(&w.log), head).expect("resume");
     let upd = HeadUpdate { head: w.log.head().expect("h").clone(), consistency: w.log.consistency(1, 2) };
     resumed.update_head(&upd).expect("extends");
     assert_eq!(resumed.known_size(), 2);
     // Resuming from a head signed by someone else fails.
     let mut rng = ChaCha20Rng::from_seed([8; 32]);
-    let mut other = ReferenceLog::new(IdentityKeyPair::generate(&mut rng)).expect("log");
+    let mut other = ReferenceLog::new(LogSigningKey::generate(&mut rng));
     let h = other.seal(T0, &mut rng).expect("seal");
-    assert_eq!(Verifier::resume(config(&w.log), h).err(), Some(Error::BadSignature));
+    assert_eq!(Verifier::resume(config(&w.log), h).err(), Some(Error::UnknownLogKey));
 }

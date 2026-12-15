@@ -259,8 +259,9 @@ impl IdentityKeyPair {
     }
 
     /// Sign a key-transparency tree head (SPEC §27) with this key, acting
-    /// as a log's signing key. Used by the `pqratchet-kt` crate; a user's
-    /// own identity should never be a log key.
+    /// as a log's signing key. Used by the `pqratchet-kt` crate, whose
+    /// `LogSigningKey` wraps it (SPEC §27.12); a user's own identity
+    /// should never be a log key.
     ///
     /// # Errors
     ///

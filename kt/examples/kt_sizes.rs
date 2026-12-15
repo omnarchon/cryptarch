@@ -4,12 +4,13 @@
 
 use chacha20::ChaCha20Rng;
 use pqratchet::IdentityKeyPair;
+use pqratchet_kt::LogSigningKey;
 use pqratchet_kt::reference::ReferenceLog;
 use rand_core::SeedableRng;
 
 fn main() -> Result<(), pqratchet_kt::Error> {
     let mut rng = ChaCha20Rng::from_seed([1; 32]);
-    let mut log = ReferenceLog::new(IdentityKeyPair::generate(&mut rng))?;
+    let mut log = ReferenceLog::new(LogSigningKey::generate(&mut rng));
     let key = IdentityKeyPair::generate(&mut rng).public().clone();
     let users = 10_000u32;
     for i in 0..users {

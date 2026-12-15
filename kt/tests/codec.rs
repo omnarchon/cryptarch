@@ -3,18 +3,18 @@
 use chacha20::ChaCha20Rng;
 use pqratchet::IdentityKeyPair;
 use pqratchet_kt::reference::ReferenceLog;
-use pqratchet_kt::{AuditResponse, Error, MonitorResponse, SearchResponse, TreeHead};
+use pqratchet_kt::{AuditResponse, Error, LogSigningKey, MonitorResponse, SearchResponse, TreeHead};
 use rand_core::{Rng, SeedableRng};
 
 #[test]
 fn round_trips_and_mutations() {
     let mut rng = ChaCha20Rng::from_seed([1; 32]);
-    let mut log = ReferenceLog::new(IdentityKeyPair::generate(&mut rng)).expect("log");
+    let mut log = ReferenceLog::new(LogSigningKey::generate(&mut rng));
     let alice = IdentityKeyPair::generate(&mut rng).public().clone();
     log.publish(b"alice", &alice, &mut rng).expect("publish");
     log.seal(1, &mut rng).expect("seal");
     log.seal(2, &mut rng).expect("seal");
-    let key = log.public_key().clone();
+    let key = log.keys().clone();
 
     let s = log.search(b"alice", 1).expect("search");
     let m = log.monitor(b"alice", 0, 0, 10).expect("monitor");
@@ -47,9 +47,12 @@ fn round_trips_and_mutations() {
         let mut extra = bytes.to_vec();
         extra.push(0);
         assert_eq!(decode(&extra), Some(Error::Decode));
-        let mut v2 = bytes.to_vec();
-        v2[0] = 2;
-        assert_eq!(decode(&v2), Some(Error::Decode));
+        // Version 1 (heads without a key id) and unknown versions.
+        for v in [1, 3] {
+            let mut other = bytes.to_vec();
+            other[0] = v;
+            assert_eq!(decode(&other), Some(Error::Decode));
+        }
     }
 
     // Random corruption never panics.

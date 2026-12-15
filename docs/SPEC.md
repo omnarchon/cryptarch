@@ -1065,8 +1065,9 @@ builds a log server against it (see §27.10, question 1). Nothing in
 `pqratchet` itself depends on the crate. The only change to the core
 crate is a new signing purpose, `Purpose::TransparencyTreeHead` (context
 `"pqratchet_v2_TransparencyTreeHead"`, hybrid keys only),
-`IdentityKeyPair::sign_tree_head` so a log can sign with a hybrid key,
-and `Purpose` becoming `#[non_exhaustive]`.
+`IdentityKeyPair::sign_tree_head`, which the crate's dedicated
+`LogSigningKey` (§27.12) wraps, and `Purpose` becoming
+`#[non_exhaustive]`.
 
 Goal (roadmap): a client can detect a server that hands out a key for a
 user that the user did not publish. "Done when: a test with a lying
@@ -1090,7 +1091,7 @@ candidate for review:
 | Signed `AuditorTreeHead`, bounded by `max_auditor_lag` (§11.3) | `Auditor::vouch` answers are unsigned; the auditor is a witness of the log tree only | Smaller first version; an auditor service needs signed answers. |
 | Compressed prefix tree | Full-depth (256) sparse Merkle tree, empty siblings marked in a bitmap | One fixed path per key; no special cases in the verifier. Same proof size in practice. |
 | Log tree hashing of its own | RFC 9162 §2.1 hashing and proofs (same left-balanced shape) | Well-known, widely implemented algorithms. |
-| Ed25519 or ECDSA tree-head signatures | Hybrid Ed25519 + ML-DSA-65 (RFC 10073, as §26.1) | Roadmap: the log's own signatures are hybrid. |
+| Ed25519 or ECDSA tree-head signatures | Hybrid Ed25519 + ML-DSA-65 (RFC 10073, as §26.1), by a dedicated log key; heads name their key, and the log rotates keys with transitions signed by both keys (§27.12) | Roadmap: the log's own signatures are hybrid. KEYTRANS changes keys through its configuration; ours is an in-band, client-checked handover. |
 | Deployment modes, max_ahead/max_behind in the signed configuration | One mode; time limits are client settings | Smaller first version. |
 
 Ciphersuite number signed into heads: `0xF001` (private use).
@@ -1143,24 +1144,28 @@ fixes at most one value per label.
 ### 27.5 Tree heads
 
 ```text
-TreeHeadTBS = "pqratchet_kt_v1_TreeHead" || u16 ciphersuite || u64 tree_size || root
-signature   = hybrid signature by the log key, purpose TransparencyTreeHead,
+key_id      = H("pqratchet_kt_v2_LogKeyId" || Enc(log key))
+TreeHeadTBS = "pqratchet_kt_v2_TreeHead" || u16 ciphersuite || key_id
+              || u64 tree_size || root
+signature   = hybrid signature by that log key, purpose TransparencyTreeHead,
               which by §26.1 covers Enc(log key) || TreeHeadTBS
 ```
 
-Clients ship with the log's public key, which must be hybrid; a classic
-log key is refused (`ClassicLogKey`). **Operating rule:** a log must seal
+Clients ship with the log's first public key, which must be hybrid; a
+classic log key is refused (`ClassicLogKey`). A head must be signed by
+the key that the client's key history (§27.12) assigns to its tree size. **Operating rule:** a log must seal
 an entry at least once per client `max_age_ms` (default 24 hours), even
 with no changes, or every search fails with `Stale`.
 
 ### 27.6 Messages
 
 Big-endian; `hashes` = u16 count then 32-byte hashes (at most 300);
-`bytes16` = u16 length then bytes. Every top-level message, and the
-stored `Monitor`, starts with a version byte, `0x01`.
+`bytes16` = u16 length then bytes. Every top-level message starts with
+a version byte, `0x02` (version 1 heads had no key id); the stored
+`Monitor` has its own version byte, `0x02`.
 
 ```text
-TreeHead        = u64 tree_size || root[32] || bytes16 signature
+TreeHead        = u64 tree_size || root[32] || key_id[32] || bytes16 signature
 HeadUpdate      = TreeHead || hashes consistency
 LogEntry        = u64 timestamp_ms || prefix_root[32]
 PrefixProof     = bitmap[32] || hashes siblings      (popcount(bitmap) = count)
@@ -1169,7 +1174,9 @@ Lookup          = 0x00 || PrefixProof
 SearchResponse  = 0x01 || HeadUpdate || LogEntry || hashes entry_proof || Lookup
 MonitorResponse = 0x01 || HeadUpdate || u64 start || u32 n || n × (LogEntry || hashes entry_proof || Lookup)
 AuditResponse   = 0x01 || TreeHead || u64 start || u32 n || n × LogEntry   (1 ≤ n ≤ 65536)
-TreeHead alone (gossip) = 0x01 || TreeHead
+TreeHead alone (gossip) = 0x02 || TreeHead
+KeyTransition   = 0x02 || from_key_id[32] || u64 start_size || bytes16 Enc(new key)
+                  || bytes16 old_signature || bytes16 new_signature
 ```
 
 Every request carries the client's known tree size so the log can send a
@@ -1180,7 +1187,9 @@ heads. Trailing bytes and unknown versions are errors.
 ### 27.7 Verification
 
 **27.7.1 Following heads.** A verifier stores the newest head it has
-checked. A new head must be signed by the log key; smaller is `Rollback`
+checked. A new head must be signed by the log key for its size (§27.12;
+an unknown key id is `UnknownLogKey`, a known key outside its range
+`RetiredLogKey`); smaller is `Rollback`
 (often a lagging replica); the same size with a different root is
 `Fork` (the two heads are evidence); larger needs a valid consistency
 proof (`Inconsistent` otherwise). The first head is taken on trust;
@@ -1255,10 +1264,11 @@ gossip heads with auditors or each other; without either, a fork aimed
 at one victim is not detected.
 
 **Error kinds.** `Error::kind()` sorts errors into `Evidence` (`Fork`,
-`UnexpectedValue`), `Misbehaviour` (malformed or unverifiable answers),
-`Transient` (`Rollback`, `Unproven`), `Clock` (`Stale`, `BadTimestamp`)
-and `Caller` (`InvalidLabel`, `ClassicLogKey`). Only the first two warn
-the user at once.
+`UnexpectedValue`, `ConflictingTransition`), `Misbehaviour` (malformed
+or unverifiable answers, `RetiredLogKey`, `BadTransition`), `Transient`
+(`Rollback`, `Unproven`, `UnknownLogKey`), `Clock` (`Stale`,
+`BadTimestamp`) and `Caller` (`InvalidLabel`, `ClassicLogKey`). Only the
+first two warn the user at once.
 
 ### 27.8 Safety numbers
 
@@ -1274,7 +1284,7 @@ app shows both.
 
 `cargo run --release --example kt_sizes --features reference-log`,
 10,000 users with hybrid keys, 100 entries: tree head 3,415 bytes
-(mostly the 3,373-byte signature), search answer about 6.25 KB (head, the
+(mostly the 3,373-byte signature; 3,448 with the key id), search answer about 6.3 KB (head, the
 1,985-byte key, about 14 prefix siblings and 7 log siblings), monitoring
 answer about 3 KB per entry. With hourly entries that is about 26 MB per
 user per year of monitoring, which is why the format is a prototype.
@@ -1293,9 +1303,11 @@ user per year of monitoring, which is why the format is a prototype.
    1 KB per entry.
 4. Signed auditor answers with a maximum lag, auditor persistence, and
    O(log n) `vouch` from cached subtree roots.
-5. A `LogSigningKey` type, so a log key cannot also be used as a user
-   identity (today that is only a doc comment), and a key id in heads
-   for log-key rotation.
+5. **Done (§27.12):** a `LogSigningKey` type, so a log key cannot also
+   be used as a user identity, and a key id in heads for log-key
+   rotation. Open: whether transitions should also be logged (a leaf
+   type or a field of `LogEntry`) so auditors witness them, rather than
+   only being served on request.
 6. How owners authenticate updates to the log is the server's job and
    out of scope; the reference log accepts any `publish`.
 7. ProVerif: the transparency argument is not yet modelled (Phase 2).
@@ -1304,8 +1316,68 @@ user per year of monitoring, which is why the format is a prototype.
 
 `kt/src/types.rs` (`vectors::known_answers`) freezes a search key, a
 commitment, `empty[256]`, a 3-leaf log root, a 2-leaf prefix root and a
-`TreeHeadTBS`. `kt/vectors/check_vectors.py` recomputes them from this
+`TreeHeadTBS` (with key id `04…04`). `kt/vectors/check_vectors.py` recomputes them from this
 section with Python's `hashlib`, and CI runs it.
+
+### 27.12 Log keys and rotation
+
+**A dedicated key type.** The log signs with a `LogSigningKey`, not an
+`IdentityKeyPair`: it can only sign tree heads and key transitions (it
+has no X25519 use, so it cannot run a handshake), and its stored secret
+is `"PQKTLOG1" || seed_ml || seed_ed` (72 bytes), which
+`IdentityKeyPair::from_secret_bytes` refuses, and the reverse. Clients
+hold the public half as a `LogPublicKey`, which is always hybrid.
+
+**Key history.** A client keeps a `LogKeys`: a list of `(start_size,
+key)` with strictly increasing starts, beginning with `(1, shipped key)`,
+at most 64 keys. The key for a head of size `n` is the one with the
+largest `start_size ≤ n`. A head naming any other key fails: unknown key
+ids with `UnknownLogKey` (transient: fetch the transitions and retry),
+known keys with `RetiredLogKey` (a retired key still signing, or a new
+key used before its start). So historical heads keep verifying under
+the key that signed them, and gossip and auditing work across
+rotations.
+
+**Planned rotation.** The log signs a transition with both keys:
+
+```text
+TransitionTBS = "pqratchet_kt_v2_KeyTransition" || u16 ciphersuite
+                || from_key_id[32] || u64 start_size || bytes16 Enc(new key)
+old_signature = signature by the retiring key, purpose TransparencyTreeHead
+new_signature = signature by the new key over the same body
+```
+
+The label keeps it apart from `TreeHeadTBS` under the shared purpose.
+The new key's signature shows its holder agreed to the handover. A log
+picks `start_size` = its current size + 1, stops signing with the old key
+at once, and serves its transitions to any client that names a key
+(`ReferenceLog::transitions(from)`). A client applies a transition when
+`from` is its newest key, both signatures verify, `start_size` is above
+that key's start and the new key is not already in its history.
+Applying the same statement again does nothing. A verifier or auditor
+also refuses a transition if the head it holds was signed by the
+retiring key at a size at or after `start_size` (`RetiredLogKey`): the
+two together show the old key signed past its retirement. Apps persist
+the transitions applied (`LogKeys::transitions`) and apply them again on
+start-up; they verify themselves, so storage needs no integrity
+protection for them.
+
+**Compromise.** Two different transitions signed by the same retiring
+key are `ConflictingTransition` (kind `Evidence`), checkable by anyone.
+A thief holding the current key can still sign a transition to their own
+key; clients that take it then refuse the honest log's later heads
+(`RetiredLogKey`), and the honest log's heads, the thief's transition
+and gossip expose it, as for any fork. A retired key that leaks can
+still sign heads for sizes below its successor's start; clients past
+those sizes refuse them as `Rollback`, and auditors as forks. Operators
+should destroy retired keys.
+
+**Out-of-band replacement.** When a log loses its key, or a stolen key
+was used for a transition, it cannot sign a trustworthy transition. The
+app's next release ships the new key with `LogKeys::pin(start_size,
+key)`, which follows the same ordering rules but needs no signature.
+A transition from a key that a pinned key already replaced is refused
+(`BadTransition`).
 
 ## 28. Group chats on MLS (v2, roadmap Phase 5)
 

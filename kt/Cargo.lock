@@ -358,6 +358,7 @@ dependencies = [
  "pqratchet",
  "rand_core",
  "sha2",
+ "zeroize",
 ]
 
 [[package]]

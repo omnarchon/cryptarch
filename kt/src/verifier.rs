@@ -8,6 +8,7 @@ use pqratchet::IdentityKey;
 use crate::codec::{Reader, put_bytes16, put_u32, put_u64};
 use crate::error::{Error, Result};
 use crate::hash::Hash;
+use crate::log_key::{KeyTransition, LogKeys, LogPublicKey};
 use crate::log_tree::{root, verify_consistency, verify_inclusion};
 use crate::prefix_tree::empty_hashes;
 use crate::types::{
@@ -22,8 +23,10 @@ pub const DEFAULT_MAX_AHEAD_MS: u64 = 10 * 60 * 1000;
 /// What a client knows about a log before it talks to it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LogConfig {
-    /// The log's signing key. Must be hybrid. Ship it with the app.
-    pub log_key: IdentityKey,
+    /// The log's signing keys: the key shipped with the app, then any
+    /// successors (SPEC §27.12). Persist the transitions applied
+    /// ([`LogKeys::transitions`]) and apply them again on start-up.
+    pub keys: LogKeys,
     /// A search answer whose newest entry is older than this is refused
     /// ([`Error::Stale`]), so a log cannot keep showing an old key forever.
     pub max_age_ms: u64,
@@ -32,16 +35,15 @@ pub struct LogConfig {
 }
 
 impl LogConfig {
-    /// A config with the default time limits.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::ClassicLogKey`] if `log_key` is not hybrid.
-    pub fn new(log_key: IdentityKey) -> Result<Self> {
-        if !log_key.is_hybrid() {
-            return Err(Error::ClassicLogKey);
-        }
-        Ok(Self { log_key, max_age_ms: DEFAULT_MAX_AGE_MS, max_ahead_ms: DEFAULT_MAX_AHEAD_MS })
+    /// A config with one log key and the default time limits.
+    pub fn new(log_key: LogPublicKey) -> Self {
+        Self::with_keys(LogKeys::new(log_key))
+    }
+
+    /// A config with a key history (the shipped key, keys pinned by app
+    /// updates, and stored transitions) and the default time limits.
+    pub fn with_keys(keys: LogKeys) -> Self {
+        Self { keys, max_age_ms: DEFAULT_MAX_AGE_MS, max_ahead_ms: DEFAULT_MAX_AHEAD_MS }
     }
 
     fn check_future(&self, ts: u64, now_ms: u64) -> Result<()> {
@@ -74,26 +76,20 @@ impl Verifier {
     /// is taken on trust; gossip ([`Verifier::check_peer_head`]) and
     /// auditors ([`Auditor`]) are what catch a log that forks a new
     /// client off from the start.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::ClassicLogKey`] if the config's key is not hybrid.
-    pub fn new(config: LogConfig) -> Result<Self> {
-        if !config.log_key.is_hybrid() {
-            return Err(Error::ClassicLogKey);
-        }
-        Ok(Self { config, head: None, empty: empty_hashes() })
+    pub fn new(config: LogConfig) -> Self {
+        Self { config, head: None, empty: empty_hashes() }
     }
 
     /// A verifier that continues from a head saved earlier.
     ///
+    /// Apply the stored key transitions to `config` first.
+    ///
     /// # Errors
     ///
-    /// As [`Verifier::new`], or [`Error::BadSignature`] if `head` is not
-    /// signed by the log.
+    /// As [`LogKeys::verify_head`] if `head` is not signed by the log.
     pub fn resume(config: LogConfig, head: TreeHead) -> Result<Self> {
-        let mut v = Self::new(config)?;
-        head.verify(&v.config.log_key)?;
+        let mut v = Self::new(config);
+        head.verify(&v.config.keys)?;
         v.head = Some(head);
         Ok(v)
     }
@@ -114,9 +110,24 @@ impl Verifier {
         self.head.as_ref().map_or(0, |h| h.tree_size)
     }
 
+    /// Apply a log key transition (SPEC §27.12), after
+    /// [`Error::UnknownLogKey`]: fetch the log's transitions from
+    /// [`LogKeys::current`] and apply them in order. Persist them.
+    ///
+    /// # Errors
+    ///
+    /// As [`LogKeys::apply`], or [`Error::RetiredLogKey`] if this
+    /// verifier's head was signed by the retiring key at or after the
+    /// transition's start (the head and the transition together are
+    /// evidence). Nothing changes on error.
+    pub fn add_transition(&mut self, t: &KeyTransition) -> Result<()> {
+        check_transition(self.head.as_ref(), t)?;
+        self.config.keys.apply(t)
+    }
+
     /// Check that `u` is signed and extends the current head.
     fn check_update(&self, u: &HeadUpdate) -> Result<()> {
-        u.head.verify(&self.config.log_key)?;
+        u.head.verify(&self.config.keys)?;
         match &self.head {
             None => Ok(()),
             Some(old) if u.head.tree_size < old.tree_size => Err(Error::Rollback),
@@ -174,8 +185,8 @@ impl Verifier {
     /// As [`compare_heads`].
     pub fn check_peer_head(&self, peer: &TreeHead, consistency: &[Hash]) -> Result<bool> {
         match &self.head {
-            None => peer.verify(&self.config.log_key).map(|()| false),
-            Some(mine) => compare_heads(&self.config.log_key, mine, peer, consistency).map(|()| true),
+            None => peer.verify(&self.config.keys).map(|()| false),
+            Some(mine) => compare_heads(&self.config.keys, mine, peer, consistency).map(|()| true),
         }
     }
 
@@ -192,20 +203,31 @@ impl Verifier {
     }
 }
 
-/// Check that two signed heads of the same log can both be honest.
+/// A retiring key must not have signed a head at or after its successor's start.
+fn check_transition(head: Option<&TreeHead>, t: &KeyTransition) -> Result<()> {
+    match head {
+        Some(h) if h.key_id == t.from && h.tree_size >= t.start_size => Err(Error::RetiredLogKey),
+        _ => Ok(()),
+    }
+}
+
+/// Check that two signed heads of the same log can both be honest. The
+/// heads may be signed by different keys of the log's history `keys`.
 ///
 /// # Errors
 ///
-/// * [`Error::BadSignature`] if either head is not signed by the log.
+/// * [`Error::BadSignature`], [`Error::UnknownLogKey`] or
+///   [`Error::RetiredLogKey`] if either head is not signed by the right
+///   log key (see [`LogKeys::verify_head`]).
 /// * [`Error::Fork`] if they have the same size and different roots: the
 ///   two heads together prove the log equivocated. Keep both.
 /// * [`Error::Unproven`] if they have different sizes and `consistency`
 ///   is not a valid proof between them. That proves nothing by itself
 ///   (the proof may just be missing or corrupted); get one from the log
 ///   or an auditor. A log that cannot produce one has forked.
-pub fn compare_heads(log_key: &IdentityKey, a: &TreeHead, b: &TreeHead, consistency: &[Hash]) -> Result<()> {
-    a.verify(log_key)?;
-    b.verify(log_key)?;
+pub fn compare_heads(keys: &LogKeys, a: &TreeHead, b: &TreeHead, consistency: &[Hash]) -> Result<()> {
+    a.verify(keys)?;
+    b.verify(keys)?;
     let (small, large) = if a.tree_size <= b.tree_size { (a, b) } else { (b, a) };
     if small.tree_size == large.tree_size {
         return if small.root == large.root { Ok(()) } else { Err(Error::Fork) };
@@ -585,15 +607,25 @@ pub struct Auditor {
 
 impl Auditor {
     /// An auditor that has seen nothing yet.
+    pub fn new(config: LogConfig) -> Self {
+        Self { config, leaves: Vec::new(), last_ts: 0, head: None }
+    }
+
+    /// The log's key history as this auditor knows it.
+    pub fn keys(&self) -> &LogKeys {
+        &self.config.keys
+    }
+
+    /// Apply a log key transition, as [`Verifier::add_transition`]. An
+    /// auditor replaying the log from the start needs every transition
+    /// before it reaches the entries the new key signed.
     ///
     /// # Errors
     ///
-    /// [`Error::ClassicLogKey`].
-    pub fn new(config: LogConfig) -> Result<Self> {
-        if !config.log_key.is_hybrid() {
-            return Err(Error::ClassicLogKey);
-        }
-        Ok(Self { config, leaves: Vec::new(), last_ts: 0, head: None })
+    /// As [`Verifier::add_transition`].
+    pub fn add_transition(&mut self, t: &KeyTransition) -> Result<()> {
+        check_transition(self.head.as_ref(), t)?;
+        self.config.keys.apply(t)
     }
 
     /// Entries checked so far; ask the log for entries from here.
@@ -617,7 +649,7 @@ impl Auditor {
     /// not end at the head; [`Error::BadTimestamp`]; [`Error::Inconsistent`]
     /// if the entries do not hash to the signed root.
     pub fn update(&mut self, resp: &AuditResponse, now_ms: u64) -> Result<()> {
-        resp.head.verify(&self.config.log_key)?;
+        resp.head.verify(&self.config.keys)?;
         let end = resp.start.checked_add(resp.entries.len() as u64).ok_or(Error::BadRange)?;
         if resp.start != self.size() || resp.entries.is_empty() || end != resp.head.tree_size {
             return Err(Error::BadRange);
@@ -647,10 +679,10 @@ impl Auditor {
     ///
     /// # Errors
     ///
-    /// [`Error::BadSignature`]; [`Error::Fork`] if the log signed a
+    /// As [`LogKeys::verify_head`]; [`Error::Fork`] if the log signed a
     /// different root for that size: keep both heads as evidence.
     pub fn vouch(&self, head: &TreeHead) -> Result<bool> {
-        head.verify(&self.config.log_key)?;
+        head.verify(&self.config.keys)?;
         let Ok(size) = usize::try_from(head.tree_size) else { return Ok(false) };
         if size > self.leaves.len() {
             return Ok(false);
