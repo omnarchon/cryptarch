@@ -140,3 +140,49 @@ fn fix_l1_restore_with_pins() {
     bad.start_size += 1;
     assert_eq!(LogKeys::restore(k[0].public().clone(), &[], &[bad]).err(), Some(Error::BadSignature));
 }
+
+/// H1 follow-up: the gossip bundle round-trips and carries the evidence.
+#[test]
+fn fix_h1_gossip_head_encoding() {
+    use pqratchet_kt::{GossipHead, MAX_GOSSIP_TRANSITIONS};
+    let mut r = rng(20);
+    let mut log = ReferenceLog::new(LogSigningKey::generate(&mut r));
+    let shipped = LogConfig::new(log.public_key().clone());
+    log.seal(T0, &mut r).expect("seal");
+    let mut evil = log.fork();
+    log.rotate_key(LogSigningKey::generate(&mut r), &mut r).expect("rotate");
+    evil.rotate_key(LogSigningKey::generate(&mut r), &mut r).expect("rotate");
+    log.seal(T0 + 1, &mut r).expect("seal");
+    evil.publish(b"x", &user(&mut r), &mut r).expect("p");
+    evil.seal(T0 + 1, &mut r).expect("seal");
+
+    let mut a = Verifier::new(shipped.clone());
+    assert!(a.gossip().is_none());
+    catch_up(&mut a, &log);
+    a.update_head(&pqratchet_kt::HeadUpdate { head: log.head().expect("h").clone(), consistency: vec![] }).expect("a");
+    let mut b = Verifier::new(shipped.clone());
+    catch_up(&mut b, &evil);
+    b.update_head(&pqratchet_kt::HeadUpdate { head: evil.head().expect("h").clone(), consistency: vec![] }).expect("b");
+
+    // Over the wire: Bob's bundle reaches Alice, who decodes it with her own keys.
+    let bytes = b.gossip().expect("g").to_bytes();
+    let g = GossipHead::from_bytes(&bytes, &a.config().keys).expect("decode");
+    assert_eq!(g.to_bytes(), bytes);
+    assert_eq!(g.transitions.len(), 1);
+    assert_eq!(a.check_gossip(&g, &[]), Err(Error::ConflictingTransition));
+    // An honest peer's bundle checks fine, even for a client that has not rotated.
+    let fresh = Verifier::new(shipped.clone());
+    let ga = GossipHead::from_bytes(&a.gossip().expect("g").to_bytes(), &shipped.keys).expect("decode");
+    assert_eq!(fresh.check_gossip(&ga, &[]), Ok(false));
+
+    // Strict decoding: truncations, trailing bytes, too many transitions.
+    for cut in 0..bytes.len() {
+        assert_eq!(GossipHead::from_bytes(&bytes[..cut], &shipped.keys), Err(Error::Decode));
+    }
+    let mut long = bytes.clone();
+    long.push(0);
+    assert_eq!(GossipHead::from_bytes(&long, &shipped.keys), Err(Error::Decode));
+    let mut no_t = GossipHead { head: g.head.clone(), transitions: vec![] }.to_bytes();
+    *no_t.last_mut().expect("n") = (MAX_GOSSIP_TRANSITIONS + 1) as u8;
+    assert_eq!(GossipHead::from_bytes(&no_t, &shipped.keys), Err(Error::Decode));
+}

@@ -52,7 +52,9 @@ pub mod reference;
 
 pub use error::{Error, ErrorKind, Result};
 pub use hash::Hash;
-pub use log_key::{KeyTransition, LogKeyId, LogKeys, LogPublicKey, LogSigningKey, MAX_LOG_KEYS};
+pub use log_key::{
+    GossipHead, KeyTransition, LogKeyId, LogKeys, LogPublicKey, LogSigningKey, MAX_GOSSIP_TRANSITIONS, MAX_LOG_KEYS,
+};
 pub use prefix_tree::PrefixProof;
 pub use status::{ContactVerification, LogCheck};
 pub use types::{

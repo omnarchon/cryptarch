@@ -8,7 +8,7 @@ use pqratchet::IdentityKey;
 use crate::codec::{Reader, put_bytes16, put_u32, put_u64};
 use crate::error::{Error, Result};
 use crate::hash::Hash;
-use crate::log_key::{KeyTransition, LogKeys, LogPublicKey};
+use crate::log_key::{GossipHead, KeyTransition, LogKeys, LogPublicKey};
 use crate::log_tree::{root, verify_consistency, verify_inclusion};
 use crate::prefix_tree::empty_hashes;
 use crate::types::{
@@ -147,6 +147,21 @@ impl Verifier {
             None => peer.verify(&keys).map(|()| false),
             Some(mine) => compare_heads(&keys, mine, peer, consistency).map(|()| true),
         }
+    }
+
+    /// [`Verifier::check_peer_gossip`] for a decoded [`GossipHead`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Verifier::check_peer_gossip`].
+    pub fn check_gossip(&self, peer: &GossipHead, consistency: &[Hash]) -> Result<bool> {
+        self.check_peer_gossip(&peer.head, &peer.transitions, consistency)
+    }
+
+    /// This client's head as a [`GossipHead`], to send to peers and
+    /// auditors. `None` before the first head.
+    pub fn gossip(&self) -> Option<GossipHead> {
+        self.head.as_ref().map(|h| GossipHead::new(h.clone(), &self.config.keys))
     }
 
     /// Check that `u` is signed and extends the current head.

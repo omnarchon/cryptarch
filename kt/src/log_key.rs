@@ -32,6 +32,8 @@ const TRANSITION_LABEL: &[u8] = b"pqratchet_kt_v2_KeyTransition";
 const SECRET_MAGIC: &[u8; 8] = b"PQKTLOG1";
 /// Most keys a [`LogKeys`] holds (the initial key and its successors).
 pub const MAX_LOG_KEYS: usize = 64;
+/// Most transitions a [`GossipHead`] carries: a full key history.
+pub const MAX_GOSSIP_TRANSITIONS: usize = MAX_LOG_KEYS - 1;
 
 /// A log's public signing key: a hybrid Ed25519 + ML-DSA-65 key (SPEC
 /// §26.1). Ship it with the app.
@@ -472,5 +474,62 @@ impl LogKeys {
     /// signatures have the same format.
     pub(crate) fn any(&self) -> &LogPublicKey {
         &self.entries[0].key
+    }
+}
+
+/// A tree head as clients and auditors gossip it: the head and the
+/// sender's key transitions, so a receiver that does not know the head's
+/// key can still check it, and a log that forked its key history is
+/// caught (SPEC §27.12). Check it with [`crate::Verifier::check_gossip`]
+/// or [`crate::Auditor::vouch_gossip`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GossipHead {
+    /// The head.
+    pub head: TreeHead,
+    /// The sender's transitions, oldest first ([`LogKeys::transitions`]).
+    pub transitions: Vec<KeyTransition>,
+}
+
+impl GossipHead {
+    /// `head` with every transition in `keys`, the sender's history.
+    pub fn new(head: TreeHead, keys: &LogKeys) -> Self {
+        Self { head, transitions: keys.transitions().cloned().collect() }
+    }
+
+    /// Encode:
+    /// `0x02 || TreeHead || u8 n || n × bytes16 Enc(KeyTransition)`, with
+    /// `n` at most [`MAX_GOSSIP_TRANSITIONS`].
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = alloc::vec![WIRE_VERSION];
+        self.head.write(&mut out);
+        let n = self.transitions.len().min(MAX_GOSSIP_TRANSITIONS);
+        out.push(n as u8);
+        for t in &self.transitions[..n] {
+            put_bytes16(&mut out, &t.to_bytes());
+        }
+        out
+    }
+
+    /// Decode a gossiped head of the log with key history `keys` (no
+    /// signature is checked).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Decode`], also for more than [`MAX_GOSSIP_TRANSITIONS`]
+    /// transitions.
+    pub fn from_bytes(bytes: &[u8], keys: &LogKeys) -> Result<Self> {
+        let mut r = Reader::new(bytes);
+        read_version(&mut r)?;
+        let head = TreeHead::read(&mut r, keys)?;
+        let n = usize::from(r.u8()?);
+        if n > MAX_GOSSIP_TRANSITIONS {
+            return Err(Error::Decode);
+        }
+        let mut transitions = Vec::with_capacity(n);
+        for _ in 0..n {
+            transitions.push(KeyTransition::from_bytes(r.bytes16()?)?);
+        }
+        r.finish()?;
+        Ok(Self { head, transitions })
     }
 }

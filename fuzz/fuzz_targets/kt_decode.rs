@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 use chacha20::ChaCha20Rng;
 use libfuzzer_sys::fuzz_target;
 use pqratchet_kt::{
-    AuditResponse, KeyTransition, LogKeys, LogSigningKey, Monitor, MonitorResponse, SearchResponse, TreeHead,
+    AuditResponse, GossipHead, KeyTransition, LogKeys, LogSigningKey, Monitor, MonitorResponse, SearchResponse, TreeHead,
 };
 use rand_core::SeedableRng;
 
@@ -29,6 +29,9 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(m.to_bytes(), data);
     }
     if let Ok(m) = TreeHead::from_bytes(data, key) {
+        assert_eq!(m.to_bytes(), data);
+    }
+    if let Ok(m) = GossipHead::from_bytes(data, key) {
         assert_eq!(m.to_bytes(), data);
     }
     if let Ok(m) = KeyTransition::from_bytes(data) {

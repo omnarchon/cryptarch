@@ -1175,6 +1175,7 @@ SearchResponse  = 0x01 || HeadUpdate || LogEntry || hashes entry_proof || Lookup
 MonitorResponse = 0x01 || HeadUpdate || u64 start || u32 n || n × (LogEntry || hashes entry_proof || Lookup)
 AuditResponse   = 0x01 || TreeHead || u64 start || u32 n || n × LogEntry   (1 ≤ n ≤ 65536)
 TreeHead alone (gossip) = 0x02 || TreeHead
+GossipHead      = 0x02 || TreeHead || u8 n || n × bytes16 KeyTransition   (n ≤ 63)
 KeyTransition   = 0x02 || from_key_id[32] || u64 start_size || bytes16 Enc(new key)
                   || bytes16 old_signature || bytes16 new_signature
 ```
@@ -1305,7 +1306,7 @@ user per year of monitoring, which is why the format is a prototype.
    O(log n) `vouch` from cached subtree roots.
 5. **Done (§27.12):** a `LogSigningKey` type, so a log key cannot also
    be used as a user identity, and a key id in heads for log-key
-   rotation. Open: whether transitions should also be logged (a leaf
+   rotation. Open (issue #38): whether transitions should also be logged (a leaf
    type or a field of `LogEntry`) so auditors witness them, rather than
    only being served on request.
 6. How owners authenticate updates to the log is the server's job and
@@ -1374,9 +1375,12 @@ clients, `Kb` for others) and then shows each group a different tree
 would otherwise never be caught, because neither group can check the
 other's heads. So a gossiped head travels with the sender's transitions,
 and the receiver checks it against its own history plus those
-(`Verifier::check_peer_gossip`, `Auditor::vouch_gossip`,
-`LogKeys::with_peer_transitions`). Two transitions from one key meet
-there as `ConflictingTransition`.
+(`GossipHead`, built by `Verifier::gossip` and checked with
+`Verifier::check_gossip` or `Auditor::vouch_gossip`). Two transitions
+from one key meet there as `ConflictingTransition`. Peers on app
+releases with different pins may still get `UnknownLogKey`; the pinned
+key ships with the app, not in the bundle. Recording transitions in the
+log itself, so every auditor witnesses them, is issue #38.
 
 **Compromise.** Two different transitions signed by the same retiring
 key are `ConflictingTransition` (kind `Evidence`), checkable by anyone.
