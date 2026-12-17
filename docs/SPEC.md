@@ -1272,7 +1272,8 @@ at one victim is not detected.
 `Misbehaviour` (malformed
 or unverifiable answers, `RetiredLogKey`, `BadTransition`), `Transient`
 (`Rollback`, `Unproven`, `UnknownLogKey`), `Clock` (`Stale`,
-`BadTimestamp`) and `Caller` (`InvalidLabel`, `ClassicLogKey`). Only the
+`BadTimestamp`) and `Caller` (`InvalidLabel`, `ClassicLogKey`,
+`StoredHistoryGap`). Only the
 first two warn the user at once.
 
 ### 27.8 Safety numbers
@@ -1343,7 +1344,8 @@ key used before its start) with `RetiredKeyStillSigning` when the head's
 signature verifies and a transition signed by that same key set the
 range. That is kind `Evidence`: the head and the transition
 (`LogKeys::evidence_for`) together prove the key signed outside a range
-it signed for itself. Otherwise (the range came from a pin, or the
+it signed for itself, and anyone holding the retiring key can check the
+pair without a key history (`KeyTransition::proves_out_of_range`). Otherwise (the range came from a pin, or the
 signature is bad) it is `RetiredLogKey`, kind `Misbehaviour`. So historical heads keep verifying under
 the key that signed them, and gossip and auditing work across
 rotations.
@@ -1369,10 +1371,13 @@ also refuses a transition if the head it holds was signed by the
 retiring key at a size at or after `start_size`
 (`RetiredKeyStillSigning`): the two together show the old key signed
 past its retirement. Apps persist
-the transitions applied (`LogKeys::transitions`) in the same record as
-the verifier's head, and rebuild the history on start-up with
-`LogKeys::restore(shipped key, pins, retired pins, transitions)`
-(retired pins: keys an earlier release pinned and a lower pin replaced). The signatures check
+the transitions applied (`LogKeys::transitions`) and the keys pins
+replaced (`LogKeys::replaced`) in the same record as the verifier's
+head, and rebuild the history on start-up with
+`LogKeys::restore(shipped key, pins, retired, transitions)`. `retired`
+is the stored replaced keys plus, from code, any key an earlier release
+pinned that a lower pin now replaces (left in `pins`, such a key stays in
+force after the lower pin). The signatures check
 themselves, but storage must still stop transitions being dropped: a
 client sent back to the shipped key can be handed a different successor
 by anyone who holds that retired key. Each app release should ship the
@@ -1421,10 +1426,15 @@ cannot block recovery. A pin never drops the shipped key or another pin.
 A transition from a key that a pinned key already replaced, or from or
 to a key the pin dropped, is refused (`BadTransition`), and a head
 signed by a dropped key is `RetiredLogKey`: an app holding a saved head
-such a key signed must drop it and start again. On restart,
-`LogKeys::restore` skips a stored transition only when a pin replaced
-its branch (after checking its signatures); any other gap in the stored
-transitions is an error, so lost records are not silently ignored.
+such a key signed must drop it and start again. Dropped keys stay
+refused across restarts because the app stores them (`LogKeys::replaced`)
+and passes them back to `restore`. At most 64 are kept; a pin that would
+drop more fails rather than forget one. On restart, `LogKeys::restore`
+skips a stored transition only when a pin replaced its branch (after
+checking its signatures). Any other gap is `StoredHistoryGap`, kind
+`Caller`: storage lost a transition or the app's pin lists are wrong.
+Fetching cannot help; the app drops the stored transitions and saved
+head, restores from its pins alone and starts again.
 
 ## 28. Group chats on MLS (v2, roadmap Phase 5)
 

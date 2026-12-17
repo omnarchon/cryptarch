@@ -79,9 +79,9 @@ fn fix_r2_restore_reports_a_gap_after_a_pin() {
     assert_eq!(full.current(), k2.public());
     assert_eq!(
         LogKeys::restore(k0.public().clone(), &pins, &[], core::slice::from_ref(&t2)),
-        Err(Error::UnknownLogKey)
+        Err(Error::StoredHistoryGap)
     );
-    assert_eq!(LogKeys::restore(k0.public().clone(), &[], &[], &[t2]), Err(Error::UnknownLogKey));
+    assert_eq!(LogKeys::restore(k0.public().clone(), &[], &[], &[t2]), Err(Error::StoredHistoryGap));
 }
 
 /// R2: a stored transition a pin replaced is skipped only once its

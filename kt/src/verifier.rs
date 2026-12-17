@@ -128,10 +128,14 @@ impl Verifier {
         add_transition(self.head.as_ref(), &mut self.config.keys, t)
     }
 
-    /// [`Verifier::check_peer_head`] for a head that comes with the peer's
-    /// key transitions ([`LogKeys::transitions`] of the peer), so heads
-    /// signed by keys this client has not seen are compared too (SPEC
-    /// §27.12). This client's own history does not change.
+    /// Compare this client's head with one another client or auditor saw
+    /// (gossip, SPEC §27.12), given the peer's key transitions
+    /// ([`LogKeys::transitions`] of the peer), so heads signed by keys this
+    /// client has not seen are compared too, and a log that forks its key
+    /// history is caught. `consistency` is the RFC 9162 proof between the
+    /// smaller and the larger head (empty if they are the same size).
+    /// `Ok(true)`: consistent; `Ok(false)`: this client has no head yet.
+    /// This client's own history does not change.
     ///
     /// # Errors
     ///

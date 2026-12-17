@@ -139,7 +139,7 @@ fn fix_l1_restore_with_pins() {
     let restored = LogKeys::restore(k[0].public().clone(), &pins, &[k[2].public().clone()], &saved).expect("restore");
     assert_eq!(restored.current(), rescue.public());
     // Without it, the orphaned k[2] -> k[3] looks like a lost record.
-    assert_eq!(LogKeys::restore(k[0].public().clone(), &pins, &[], &saved), Err(Error::UnknownLogKey));
+    assert_eq!(LogKeys::restore(k[0].public().clone(), &pins, &[], &saved), Err(Error::StoredHistoryGap));
     // A corrupted transition with no pin before it still fails.
     let mut bad = saved[0].clone();
     bad.start_size += 1;

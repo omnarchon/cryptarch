@@ -63,13 +63,22 @@ pub enum Error {
     /// [`crate::LogKeys::evidence_for`].
     RetiredKeyStillSigning,
     /// A key transition cannot be applied: it does not follow the newest
-    /// key, its start is not after the retiring key's start, or the key
-    /// history is full.
+    /// key, its start is not after the retiring key's start, it is from or
+    /// to a key a pin replaced, or the key history (or the list of
+    /// replaced keys) is full.
     BadTransition,
     /// The same retiring log key signed two different transitions: proof,
     /// checkable by anyone, that the key is compromised or the log
     /// equivocated. Keep both.
     ConflictingTransition,
+    /// [`crate::LogKeys::restore`] found a stored transition from a key
+    /// that is neither in the rebuilt history nor known to be replaced:
+    /// storage lost a transition, or the app's pin lists are wrong (a pin
+    /// that a lower pin replaced must move from `pins` to `retired`).
+    /// Fetching cannot fix it. Drop the stored transitions and the saved
+    /// head, restore from the app's own pins only, and start again with
+    /// [`crate::Verifier::new`].
+    StoredHistoryGap,
 }
 
 /// What kind of problem an [`Error`] is, for deciding what to tell the user.
@@ -108,7 +117,7 @@ impl Error {
             | Error::BadTransition => ErrorKind::Misbehaviour,
             Error::Rollback | Error::Unproven | Error::UnknownLogKey => ErrorKind::Transient,
             Error::Stale | Error::BadTimestamp => ErrorKind::Clock,
-            Error::InvalidLabel | Error::ClassicLogKey => ErrorKind::Caller,
+            Error::InvalidLabel | Error::ClassicLogKey | Error::StoredHistoryGap => ErrorKind::Caller,
         }
     }
 
@@ -140,6 +149,7 @@ impl fmt::Display for Error {
             Error::RetiredKeyStillSigning => "log key signed a tree head outside the range it signed for itself",
             Error::BadTransition => "log key transition does not follow the key history",
             Error::ConflictingTransition => "log key signed two different transitions",
+            Error::StoredHistoryGap => "stored log key transitions do not follow the app's pins",
         };
         f.write_str(s)
     }

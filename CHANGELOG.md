@@ -86,9 +86,13 @@ All notable changes are listed here. The format follows
   deprecated.
 - **Pins and restore.** `LogKeys::pin` overrides transitions for its
   sizes; keys it drops stay refused (`RetiredLogKey` for their heads,
-  `BadTransition` for their transitions).
-  `LogKeys::restore(shipped, pins, retired_pins, transitions)` rebuilds a
-  history after a restart and reports a lost stored transition.
+  `BadTransition` for their transitions), across restarts when the app
+  stores `LogKeys::replaced`.
+  `LogKeys::restore(shipped, pins, retired, transitions)` rebuilds a
+  history after a restart; a lost stored transition or wrong pin lists
+  give `StoredHistoryGap` (kind `Caller`).
+  `KeyTransition::proves_out_of_range` checks `RetiredKeyStillSigning`
+  evidence without a key history.
 - API: `LogConfig { keys }` replaces `log_key`; `LogConfig::new`,
   `Verifier::new`, `Auditor::new` and `ReferenceLog::new` no longer fail;
   decoders and `compare_heads` take `&LogKeys`.
