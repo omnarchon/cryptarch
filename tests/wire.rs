@@ -26,6 +26,7 @@ fn rng() -> rand_core::UnwrapErr<getrandom::SysRng> {
 fn message_layout_is_exactly_as_specified() {
     let m = Message {
         header: Header { dh: dh::PublicKey::from_bytes([0xAA; 32]), pn: 0x0102_0304, n: 5 },
+        salt: None,
         ciphertext: vec![0xCC; 17],
     };
     let got = wire::encode_message(&m).expect("encode");
@@ -35,9 +36,41 @@ fn message_layout_is_exactly_as_specified() {
     assert_eq!(wire::decode_incoming(&got).expect("incoming"), Incoming::Message(m));
 }
 
+/// A message with a restore salt (SPEC §30): kind `08`, salt after the header.
+#[test]
+fn salted_message_layout_is_exactly_as_specified() {
+    let m = Message {
+        header: Header { dh: dh::PublicKey::from_bytes([0xAA; 32]), pn: 0x0102_0304, n: 5 },
+        salt: Some([0x5A; 32]),
+        ciphertext: vec![0xCC; 17],
+    };
+    let got = wire::encode_message_version(&m, wire::VERSION_2).expect("encode");
+    let want = format!(
+        "0208{}{}{}{}{}{}",
+        "aa".repeat(32),
+        "01020304",
+        "00000005",
+        "5a".repeat(32),
+        "00000011",
+        "cc".repeat(17)
+    );
+    assert_eq!(hex::encode(&got), want);
+    assert_eq!(wire::kind(&got), Ok(Kind::SaltedMessage));
+    assert_eq!(wire::decode_message(&got).expect("decode"), m);
+    assert_eq!(wire::decode_incoming(&got).expect("incoming"), Incoming::Message(m));
+    // A salted kind with the salt missing does not parse.
+    let mut short = got.clone();
+    short.drain(42..74);
+    assert!(wire::decode_message(&short).is_err());
+}
+
 #[test]
 fn message_parsing_is_strict() {
-    let m = Message { header: Header { dh: dh::PublicKey::from_bytes([1; 32]), pn: 0, n: 0 }, ciphertext: vec![0; 16] };
+    let m = Message {
+        header: Header { dh: dh::PublicKey::from_bytes([1; 32]), pn: 0, n: 0 },
+        salt: None,
+        ciphertext: vec![0; 16],
+    };
     let good = wire::encode_message(&m).expect("encode");
     // Too-short ciphertext (no room for the tag).
     let short = Message { ciphertext: vec![0; 15], ..m.clone() };

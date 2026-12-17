@@ -226,6 +226,7 @@ pub extern "C" fn pq_error_message(code: u32) -> *const c_char {
         21 => b"saved state is not the newest saved state\0",
         22 => b"session is not padded\0",
         23 => b"sender does not match the sealed-sender envelope\0",
+        24 => b"session restored from a save its peer has moved past\0",
         99 => b"internal error\0",
         _ => b"unknown error code\0",
     };
@@ -696,7 +697,8 @@ pub unsafe extern "C" fn pq_session_export_with_marker(
 /// contact, kept where backups cannot roll it back, or NULL with length 0
 /// if there is none. An older blob, or a blob of any other session (an
 /// earlier one with this contact, or one with someone else), gives
-/// `PQ_ERROR_STALE_STATE`: continuing from it would reuse message keys.
+/// `PQ_ERROR_STALE_STATE`: continuing from it would lose messages, or
+/// decrypt nothing if it is older than a ratchet step.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pq_session_import(
     key: *const u8,
@@ -855,6 +857,7 @@ mod tests {
             PqError::StaleState,
             PqError::NotPadded,
             PqError::SenderMismatch,
+            PqError::SessionBehind,
             PqError::Internal,
         ];
         for e in all {

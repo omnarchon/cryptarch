@@ -60,7 +60,7 @@ test("conversation, errors and storage", () => {
   assert.ok(Session.importEncrypted(key, a.exportEncrypted(key), null));
 });
 
-// Review H1: an older blob would reuse message keys; it is refused.
+// Review H1: an older blob would lose messages; it is refused.
 test("restoring an older session blob is refused", () => {
   const { alice, bob, prekeys, upload } = setup();
   const s = Session.initiate(alice, upload.bundles[0], enc("hi"));

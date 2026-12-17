@@ -18,11 +18,19 @@
 //! 38-byte prefix is the associated data, so the kind and version cannot be
 //! swapped without detection.
 //!
-//! **Rollback warning.** Never restore an older blob of a session once a
-//! newer one exists. An old session state would reuse message keys it has
-//! already used, which breaks the encryption. Always overwrite the stored
-//! blob after every `encrypt` / `decrypt`, and delete old copies (backups
-//! included). This layer cannot detect rollback by itself.
+//! **Rollback.** This layer cannot tell an older blob from the newest one.
+//! A restored session never reuses a message key, even from an older blob:
+//! [`crate::Session::import_encrypted`] salts its message keys with fresh
+//! randomness until its next ratchet step (`docs/SPEC.md` §30). But the
+//! messages an older state had already sent are lost (the peer refuses
+//! their numbers as duplicates), and a state older than a ratchet step
+//! of its own (a reply the peer has read) cannot talk to the peer at all any more; in the Triple Ratchet, neither
+//! can one whose ML-KEM exchange the peer has already finished
+//! ([`Error::SessionBehind`], `docs/SPEC.md` §30.3). In the Triple
+//! Ratchet the peer then refuses the restored state's messages as
+//! duplicates, so only the restored side sees a clear error. So
+//! still overwrite the stored blob after every `encrypt` / `decrypt`, and
+//! delete old copies (backups included).
 
 use alloc::vec::Vec;
 use core::fmt;
@@ -150,7 +158,7 @@ pub fn fuzz_seal_and_import(key: &StorageKey, state: &[u8]) -> bool {
     impl rand_core::TryCryptoRng for Zero {}
     let mut ok = false;
     if let Ok(b) = seal(key, Kind::Session, state, &mut Zero) {
-        ok |= crate::Session::import_encrypted(key, &b).is_ok();
+        ok |= crate::Session::import_encrypted(key, &b, &mut Zero).is_ok();
     }
     if let Ok(b) = seal(key, Kind::PreKeys, state, &mut Zero) {
         ok |= crate::handshake::PreKeySecrets::import_encrypted(key, &b).is_ok();

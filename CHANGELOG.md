@@ -6,6 +6,55 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed: restoring a saved session no longer reuses message keys (issue #32; SPEC §30)
+- **Root cause of review finding H1 (PR #8).** Restoring a session blob
+  older than what was already sent (a backup restore, or a crash between
+  sending and saving) made the next message reuse a message key and nonce,
+  leaking the XOR of two plaintexts. `Session::import_encrypted` now draws
+  a fresh random **restore salt**; until the session's next DH ratchet
+  step, every message key is salted with it and the salt travels with the
+  message. No key is reused however often a blob is restored, with or
+  without the bindings' save marker, as long as `rng` is fresh. An older
+  blob still loses the messages it had already sent (`DuplicateMessage`),
+  and one older than a ratchet step of its own (a reply the peer has
+  read) breaks the session (`Decrypt` both ways); keep using the save marker (SPEC §30.3).
+- **Breaking:** `Session::import_encrypted(key, bytes, rng)` takes an RNG.
+  `ratchet::Message` and `pq_ratchet::TripleMessage` have a `salt` field.
+  New wire kinds `0x08` (salted ratchet message) and `0x09` (salted Triple
+  Ratchet message), and prekey-message flag bit 4 (salted body); older
+  receivers reject them, so upgrade both sides together. Unsalted classic
+  messages, the classic regression vectors and the classic storage format
+  are unchanged.
+- **Breaking (Triple Ratchet, `experimental-spqr`):** a restore in the
+  middle of an ML-KEM exchange could stall the post-quantum ratchet for
+  good, or rebuild a key or ciphertext from chunks of two (SPEC §30.6).
+  The key owner now keeps sending its key in `CtReceiving`, and every chunk
+  carries a 4-byte payload tag (post-quantum header 47 → 51 bytes with a
+  chunk; `pq_ratchet::Chunk` has a `tag` field). Decoders keep one payload
+  at a time and check its tag when rebuilding. The Triple Ratchet
+  regression vector changes; SCKA states with collected chunks save as new
+  tags 5 and 6, and older saves still load. Triple Ratchet peers from
+  before and after this change cannot read each other's messages at all
+  (salted or not): upgrade both sides together. Messages sent in
+  `CtReceiving` grow from a 13- to a 51-byte post-quantum header. A
+  rebuilt ML-KEM key that is invalid is now dropped (the exchange starts
+  collecting again) instead of failing every later message.
+- **Added:** `Error::SessionBehind` (`PqError::SessionBehind`, code 24, in
+  the bindings). A Triple Ratchet message that uses a post-quantum epoch
+  the session has not reached was reported as `DuplicateMessage`, which
+  apps drop as a replay; it means the session was restored from a save its
+  peer has moved past and will not read that peer again (SPEC §30.3). It is
+  reported before authentication, so anyone who can inject messages can
+  cause it: replace the session only when the peer's messages keep failing
+  with it and none of them decrypts in between.
+- Docs: an older blob is still not harmless. It loses messages, one older
+  than a ratchet step of its own breaks the session, and in the Triple Ratchet so does
+  one whose ML-KEM exchange the peer has already finished (SPEC §30.3). In
+  the Triple Ratchet only the restored side gets a clear error
+  (`SessionBehind`, or `Decrypt`): the peer refuses the restored side's
+  messages as `DuplicateMessage`, because the post-quantum check runs
+  before the DH ratchet.
+
 ### Added: language bindings (v2 roadmap, Phase 7; `bindings/`)
 - **One facade, four languages.** `pqratchet-embed` wraps the core in a
   small byte-oriented API (identities, prekey stores with ready-to-serve

@@ -19,6 +19,8 @@ pub(crate) const HASH: kdf::Hash = kdf::Hash::Sha256;
 pub(crate) const INFO_ROOT: &[u8] = b"pqratchet_DoubleRatchet_RootKey";
 /// HKDF info for the message-key expansion.
 pub(crate) const INFO_MESSAGE: &[u8] = b"pqratchet_DoubleRatchet_MessageKey";
+/// HKDF info for salting a message key after a restore (SPEC §30).
+pub(crate) const INFO_RESTORE_SALT: &[u8] = b"pqratchet_DoubleRatchet_RestoreSalt";
 
 const MESSAGE_KEY_INPUT: [u8; 1] = [0x01];
 const CHAIN_KEY_INPUT: [u8; 1] = [0x02];
@@ -35,6 +37,17 @@ pub(crate) fn kdf_ck(ck: &SharedSecret) -> (SharedSecret, SharedSecret) {
     let mk = mac::hmac_sha256(ck.as_bytes(), &MESSAGE_KEY_INPUT);
     let next = mac::hmac_sha256(ck.as_bytes(), &CHAIN_KEY_INPUT);
     (SharedSecret::from_bytes(*next), SharedSecret::from_bytes(*mk))
+}
+
+/// `mk' = HKDF-SHA-256(salt = restore salt, input = mk)` (SPEC §30): the
+/// message key a sender uses after its state was restored from storage.
+/// A fresh random salt per restore means that a restored (possibly older)
+/// state never encrypts under a message key it already used, while the
+/// receiver, who knows `mk` and sees the salt, derives the same `mk'`.
+pub(crate) fn salted(mk: &SharedSecret, salt: &[u8; 32]) -> Result<SharedSecret> {
+    let mut out = Zeroizing::new([0u8; 32]);
+    kdf::hkdf(HASH, Some(salt), mk.as_bytes(), INFO_RESTORE_SALT, out.as_mut())?;
+    Ok(SharedSecret::from_bytes(*out))
 }
 
 /// AEAD key and nonce for one message, wiped on drop.

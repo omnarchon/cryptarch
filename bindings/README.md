@@ -46,11 +46,19 @@ Rules every app must follow (same as the core crate):
 * Save a session after **every** `encrypt` and `decrypt` (before sending
   what `encrypt` returned), overwriting the old blob, and save the prekey
   store after every `acceptSession`.
-* **Never let an older blob come back.** Continuing a session from an older
-  blob encrypts new messages under message keys and nonces that were
-  already used, and two ciphertexts under one key and nonce give away the
-  XOR of their plaintexts. Phone backups, profile restores and a crash
-  between `encrypt` and its save all do this. So:
+* **Never let an older blob come back.** Phone backups, profile restores
+  and a crash between `encrypt` and its save all bring one back. A session
+  continued from an older blob loses messages: the ones sent since that
+  save take numbers the contact has already used, and are refused there.
+  If the blob is older than a reply sent after a message from the
+  contact, and the contact has read that reply (a ratchet step), it is
+  worse: neither side can decrypt the other any
+  more, and every message fails with `Decrypt`, as if it were forged.
+  (It does not reuse message keys any more: the core salts every restored
+  session's message keys with fresh randomness until its next ratchet
+  step, SPEC §30. Older versions of this library did reuse them, which
+  gave away the XOR of two plaintexts.) An older prekey store brings back
+  one-time prekeys that were already used and deleted. So:
   * exclude the blobs and the storage key from backups (iOS
     `isExcludedFromBackup` and a Keychain item with a `…ThisDeviceOnly`
     accessibility; Android `android:allowBackup="false"` or backup rules
@@ -69,9 +77,7 @@ Rules every app must follow (same as the core crate):
   plus a save counter. The id means a backup of an *earlier* session with
   the same contact, or a blob saved for another contact, is refused too,
   even though a new session's counter starts low. Both are authenticated
-  with the storage key, so they cannot be edited. A core change that makes a restored session take a fresh ratchet
-  step before sending would remove the risk at its root; that is tracked
-  separately.
+  with the storage key, so they cannot be edited.
 * Pin `remoteIdentity()` for each contact and pass it as `pinnedPeer`
   next time; compare safety numbers in person. Without a save marker,
   check `remoteIdentity()` after loading a blob, so a blob saved for one

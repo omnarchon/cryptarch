@@ -198,7 +198,7 @@ impl World {
             Op::SaveRestore(side) => {
                 let before = fingerprint(&self.s[*side]);
                 let blob = self.s[*side].export_encrypted(&self.storage, &mut self.rng).expect("export");
-                self.s[*side] = Session::import_encrypted(&self.storage, &blob).expect("import");
+                self.s[*side] = Session::import_encrypted(&self.storage, &blob, &mut self.rng).expect("import");
                 assert_eq!(fingerprint(&self.s[*side]), before, "save/restore changed the session");
             }
         }

@@ -118,7 +118,7 @@ impl Store {
 
     fn load_session(&self, peer: &IdentityKey) -> BoxResult<Option<Session>> {
         match fs::read(self.session_path(peer)) {
-            Ok(b) => Ok(Some(Session::import_encrypted(&self.key, &b)?)),
+            Ok(b) => Ok(Some(Session::import_encrypted(&self.key, &b, &mut rng())?)),
             Err(_) => Ok(None),
         }
     }

@@ -16,7 +16,7 @@
 //! | state | role | sends | waits for |
 //! |-------|------|-------|-----------|
 //! | `EkSending(e)` | key owner | `Ek` chunks | first `Ct` chunk of `e` |
-//! | `CtReceiving(e)` | key owner | `None` | enough `Ct` chunks of `e` → decapsulate, output key `e`, go to `WaitingForEk(e+1)` |
+//! | `CtReceiving(e)` | key owner | `Ek` chunks (SPEC §30.6) | enough `Ct` chunks of `e` → decapsulate, output key `e`, go to `WaitingForEk(e+1)` |
 //! | `WaitingForEk(e)` | encapsulator | `None` | enough `Ek` chunks of `e` → encapsulate, output key `e`, go to `CtSending(e)` |
 //! | `CtSending(e)` | encapsulator | `Ct` chunks | any message of epoch `e+1` → new key pair, go to `EkSending(e+1)` |
 //!
@@ -78,10 +78,27 @@ impl SckaMessage {
 }
 
 enum State {
-    EkSending { epoch: u64, dk: mlkem768::DecapsulationKey, ek: Encoder },
-    CtReceiving { epoch: u64, dk: mlkem768::DecapsulationKey, ct: Decoder },
-    WaitingForEk { epoch: u64, ek: Decoder },
-    CtSending { epoch: u64, ct: Encoder },
+    EkSending {
+        epoch: u64,
+        dk: mlkem768::DecapsulationKey,
+        ek: Encoder,
+    },
+    /// `ek` keeps sending the key (SPEC §30.6): a peer restored from an
+    /// older save may still be waiting for it.
+    CtReceiving {
+        epoch: u64,
+        dk: mlkem768::DecapsulationKey,
+        ek: Encoder,
+        ct: Decoder,
+    },
+    WaitingForEk {
+        epoch: u64,
+        ek: Decoder,
+    },
+    CtSending {
+        epoch: u64,
+        ct: Encoder,
+    },
 }
 
 /// One side's SCKA state. Not `Clone`; the decapsulation key wipes itself.
@@ -128,7 +145,8 @@ impl Scka {
         let (kind, chunk) = match &mut self.state {
             State::EkSending { ek, .. } => (SckaKind::Ek, Some(ek.next_chunk()?)),
             State::CtSending { ct, .. } => (SckaKind::Ct, Some(ct.next_chunk()?)),
-            State::CtReceiving { .. } | State::WaitingForEk { .. } => (SckaKind::None, None),
+            State::CtReceiving { ek, .. } => (SckaKind::Ek, Some(ek.next_chunk()?)),
+            State::WaitingForEk { .. } => (SckaKind::None, None),
         };
         Ok(SckaMessage { epoch, kind, chunk })
     }
@@ -144,11 +162,11 @@ impl Scka {
         msg.check()?;
         let chunk = msg.chunk.as_ref();
         match (&mut self.state, msg.kind, chunk) {
-            (State::EkSending { epoch, dk, .. }, SckaKind::Ct, Some(c)) if msg.epoch == *epoch => {
+            (State::EkSending { epoch, dk, ek }, SckaKind::Ct, Some(c)) if msg.epoch == *epoch => {
                 let mut ct = Decoder::new(CT_LEN);
                 ct.add(c)?;
-                let (epoch, dk) = (*epoch, dk.duplicate());
-                self.state = State::CtReceiving { epoch, dk, ct };
+                let (epoch, dk, ek) = (*epoch, dk.duplicate(), ek.clone());
+                self.state = State::CtReceiving { epoch, dk, ek, ct };
                 self.try_decapsulate()
             }
             (State::CtReceiving { epoch, ct, .. }, SckaKind::Ct, Some(c)) if msg.epoch == *epoch => {
@@ -159,7 +177,14 @@ impl Scka {
                 ek.add(c)?;
                 let Some(ek_bytes) = ek.finish()? else { return Ok(None) };
                 let epoch = *epoch;
-                let ek = mlkem768::EncapsulationKey::from_bytes(&ek_bytes)?;
+                // A restored peer may have made a new key pair for this
+                // epoch, and its chunks mixed with the old key's: such a mix
+                // is almost never a valid key. Start collecting again rather
+                // than failing every message from now on (SPEC §30.6).
+                let Ok(ek) = mlkem768::EncapsulationKey::from_bytes(&ek_bytes) else {
+                    *ek = Decoder::new(EK_LEN);
+                    return Ok(None);
+                };
                 let (ct, ss) = ek.encapsulate(rng);
                 let key = kdf::braid_key(&ss, epoch)?;
                 self.state = State::CtSending { epoch, ct: Encoder::new(ct) };
@@ -174,7 +199,7 @@ impl Scka {
     }
 
     fn try_decapsulate(&mut self) -> Result<Option<(u64, SharedSecret)>> {
-        let State::CtReceiving { epoch, dk, ct } = &self.state else { return Ok(None) };
+        let State::CtReceiving { epoch, dk, ct, .. } = &mut self.state else { return Ok(None) };
         let Some(ct_bytes) = ct.finish()? else { return Ok(None) };
         let epoch = *epoch;
         let ss = dk.decapsulate(&ct_bytes)?;
@@ -189,8 +214,8 @@ impl Scka {
             State::EkSending { epoch, dk, ek } => {
                 State::EkSending { epoch: *epoch, dk: dk.duplicate(), ek: ek.clone() }
             }
-            State::CtReceiving { epoch, dk, ct } => {
-                State::CtReceiving { epoch: *epoch, dk: dk.duplicate(), ct: ct.clone() }
+            State::CtReceiving { epoch, dk, ek, ct } => {
+                State::CtReceiving { epoch: *epoch, dk: dk.duplicate(), ek: ek.clone(), ct: ct.clone() }
             }
             State::WaitingForEk { epoch, ek } => State::WaitingForEk { epoch: *epoch, ek: ek.clone() },
             State::CtSending { epoch, ct } => State::CtSending { epoch: *epoch, ct: ct.clone() },
@@ -210,7 +235,8 @@ impl Scka {
 
     /// Exact length of [`Self::write_state`]'s output.
     pub(crate) fn state_len(&self) -> usize {
-        let chunks = |d: &Decoder| 2 + d.received() * (2 + chunk::CHUNK_LEN);
+        let chunks =
+            |d: &Decoder| d.tag().map_or(0, |_| chunk::CHUNK_TAG_LEN) + 2 + d.received() * (2 + chunk::CHUNK_LEN);
         1 + 8
             + match &self.state {
                 State::EkSending { .. } => mlkem768::SEED_LEN + 2,
@@ -222,9 +248,12 @@ impl Scka {
 
     /// `tag u8 | epoch u64 | fields`:
     /// * 1 `EkSending`: `dk seed (64) | next u16`
-    /// * 2 `CtReceiving`: `dk seed (64) | chunks`
+    /// * 2 `CtReceiving`: `dk seed (64) | chunks` (the key's chunk index is
+    ///   not saved: after a load it starts again from 0)
     /// * 3 `WaitingForEk`: `chunks`
     /// * 4 `CtSending`: `ct (1088) | next u16`
+    /// * 5 `CtReceiving` and 6 `WaitingForEk` once the payload's tag is
+    ///   known (SPEC §30.6): as 2 and 3, with `tag (4)` before `chunks`
     ///
     /// where `chunks = count u16 | count × (index u16 | data 32)`.
     pub(crate) fn write_state(&self, out: &mut Vec<u8>) -> Result<()> {
@@ -236,6 +265,12 @@ impl Scka {
             }
             Ok(())
         };
+        let put_tagged_chunks = |out: &mut Vec<u8>, d: &Decoder| -> Result<()> {
+            if let Some(t) = d.tag() {
+                out.extend_from_slice(&t);
+            }
+            put_chunks(out, d)
+        };
         match &self.state {
             State::EkSending { epoch, dk, ek } => {
                 out.push(1);
@@ -243,16 +278,16 @@ impl Scka {
                 out.extend_from_slice(dk.to_seed().as_ref());
                 out.extend_from_slice(&ek.next_index().to_be_bytes());
             }
-            State::CtReceiving { epoch, dk, ct } => {
-                out.push(2);
+            State::CtReceiving { epoch, dk, ct, .. } => {
+                out.push(if ct.tag().is_some() { 5 } else { 2 });
                 codec::put_u64(out, *epoch);
                 out.extend_from_slice(dk.to_seed().as_ref());
-                put_chunks(out, ct)?;
+                put_tagged_chunks(out, ct)?;
             }
             State::WaitingForEk { epoch, ek } => {
-                out.push(3);
+                out.push(if ek.tag().is_some() { 6 } else { 3 });
                 codec::put_u64(out, *epoch);
-                put_chunks(out, ek)?;
+                put_tagged_chunks(out, ek)?;
             }
             State::CtSending { epoch, ct } => {
                 out.push(4);
@@ -266,7 +301,8 @@ impl Scka {
 
     /// Strict inverse of [`Self::write_state`].
     pub(crate) fn read_state(r: &mut Reader<'_>) -> Result<Self> {
-        fn read_chunks(r: &mut Reader<'_>, len: usize) -> Result<Decoder> {
+        fn read_chunks(r: &mut Reader<'_>, len: usize, tagged: bool) -> Result<Decoder> {
+            let tag: Option<[u8; chunk::CHUNK_TAG_LEN]> = if tagged { Some(r.array()?) } else { None };
             let n = u16::from_be_bytes(r.array()?);
             if usize::from(n) > chunk::data_chunks(len) {
                 return Err(Error::Malformed);
@@ -274,7 +310,13 @@ impl Scka {
             let mut d = Decoder::new(len);
             for _ in 0..n {
                 let index = u16::from_be_bytes(r.array()?);
-                d.add(&Chunk { index, data: r.array()? })?;
+                // Chunks saved before tags get the tag of the first chunk
+                // that arrives later; `Decoder::finish` drops a mix.
+                d.add(&Chunk { index, tag: tag.unwrap_or_default(), data: r.array()? })?;
+            }
+            match tag {
+                Some(t) => d.set_tag(t),
+                None => d.clear_tag(),
             }
             if d.received() != usize::from(n) {
                 return Err(Error::Malformed); // duplicate index
@@ -292,11 +334,12 @@ impl Scka {
                 let ek = Encoder::from_parts(dk.encapsulation_key().to_bytes(), u16::from_be_bytes(r.array()?))?;
                 State::EkSending { epoch, dk, ek }
             }
-            2 => {
+            2 | 5 => {
                 let dk = mlkem768::DecapsulationKey::from_seed(&r.array()?);
-                State::CtReceiving { epoch, dk, ct: read_chunks(r, CT_LEN)? }
+                let ek = Encoder::new(dk.encapsulation_key().to_bytes());
+                State::CtReceiving { epoch, dk, ek, ct: read_chunks(r, CT_LEN, tag == 5)? }
             }
-            3 => State::WaitingForEk { epoch, ek: read_chunks(r, EK_LEN)? },
+            3 | 6 => State::WaitingForEk { epoch, ek: read_chunks(r, EK_LEN, tag == 6)? },
             4 => {
                 let ct = r.take(CT_LEN)?.to_vec();
                 State::CtSending { epoch, ct: Encoder::from_parts(ct, u16::from_be_bytes(r.array()?))? }
@@ -362,6 +405,58 @@ mod tests {
             b.receive(&m, &mut r).expect("recv");
             let m = b.send().expect("send");
             a.receive(&m, &mut r).expect("recv");
+        }
+    }
+
+    /// SPEC §30.6 (4): a rebuilt key that fails the FIPS 203 check is
+    /// dropped and collecting starts again, instead of failing this and
+    /// every later message; a valid key afterwards completes the exchange.
+    #[test]
+    fn an_invalid_key_is_dropped_and_collecting_starts_again() {
+        let mut r = rng();
+        let mut b = Scka::init_bob();
+        // 0xff bytes encode coefficients 4095 >= q: not a valid ML-KEM key.
+        let bad_bytes = alloc::vec![0xff; EK_LEN];
+        assert!(mlkem768::EncapsulationKey::from_bytes(&bad_bytes).is_err());
+        let mut bad = Encoder::new(bad_bytes);
+        for _ in 0..chunk::data_chunks(EK_LEN) {
+            let m = SckaMessage { epoch: 1, kind: SckaKind::Ek, chunk: Some(bad.next_chunk().expect("chunk")) };
+            assert_eq!(b.receive(&m, &mut r).expect("an invalid key is not an error").map(|k| k.0), None);
+        }
+        let State::WaitingForEk { epoch: 1, ek } = &b.state else { panic!("still waiting for epoch 1") };
+        assert_eq!((ek.received(), ek.tag()), (0, None), "collecting starts again");
+        let mut a = Scka::init_alice(&mut r);
+        let mut done = None;
+        for _ in 0..chunk::data_chunks(EK_LEN) {
+            done = b.receive(&a.send().expect("send"), &mut r).expect("recv");
+        }
+        assert_eq!(done.map(|k| k.0), Some(1), "a valid key then completes epoch 1");
+    }
+
+    /// A decoder that dropped a mixed payload keeps its tag and holds no
+    /// chunks; that state (5 or 6 with a count of 0) saves and loads, and
+    /// `state_len` matches what is written.
+    #[test]
+    fn a_tagged_decoder_with_no_chunks_roundtrips() {
+        let mut r = rng();
+        let mut d = Decoder::new(EK_LEN);
+        d.set_tag([1, 2, 3, 4]);
+        let dk = mlkem768::DecapsulationKey::generate(&mut r);
+        let ek = Encoder::new(dk.encapsulation_key().to_bytes());
+        let mut ct = Decoder::new(CT_LEN);
+        ct.set_tag([5, 6, 7, 8]);
+        for state in [State::WaitingForEk { epoch: 3, ek: d }, State::CtReceiving { epoch: 4, dk, ek, ct }] {
+            let s = Scka { state };
+            let mut bytes = Vec::new();
+            s.write_state(&mut bytes).expect("write");
+            assert_eq!(bytes.len(), s.state_len());
+            assert!(matches!(bytes[0], 5 | 6));
+            let mut rd = Reader::new(&bytes);
+            let back = Scka::read_state(&mut rd).expect("read");
+            rd.finish().expect("no trailing bytes");
+            let mut again = Vec::new();
+            back.write_state(&mut again).expect("write");
+            assert_eq!(bytes, again);
         }
     }
 }

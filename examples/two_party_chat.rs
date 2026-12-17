@@ -51,7 +51,7 @@ fn main() -> Result<(), pqratchet::Error> {
     let saved = bob.export_encrypted(&storage_key, &mut rng)?;
     drop(bob);
     println!("Bob saves his session ({} encrypted bytes) and restarts.", saved.len());
-    let mut bob = Session::import_encrypted(&storage_key, &saved)?;
+    let mut bob = Session::import_encrypted(&storage_key, &saved, &mut rng)?;
 
     show("Bob", &bob.decrypt(&sent[0], &mut rng)?);
     show("Bob", &bob.decrypt(&sent[1], &mut rng)?);

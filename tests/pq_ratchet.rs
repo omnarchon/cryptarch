@@ -263,11 +263,11 @@ fn save_and_restore_mid_exchange() {
     let key = StorageKey::generate(&mut rng());
     for i in 0..300 {
         if i % 7 == 0 {
-            a = Session::import_encrypted(&key, &a.export_encrypted(&key, &mut rng()).expect("export"))
+            a = Session::import_encrypted(&key, &a.export_encrypted(&key, &mut rng()).expect("export"), &mut rng())
                 .expect("import");
         }
         if i % 5 == 0 {
-            b = Session::import_encrypted(&key, &b.export_encrypted(&key, &mut rng()).expect("export"))
+            b = Session::import_encrypted(&key, &b.export_encrypted(&key, &mut rng()).expect("export"), &mut rng())
                 .expect("import");
         }
         let m = a.encrypt(format!("{i}").as_bytes()).expect("enc");
@@ -408,7 +408,8 @@ fn random_conversations() {
                     }
                 }
                 _ => {
-                    a = Session::import_encrypted(&key, &a.export_encrypted(&key, &mut rng()).expect("e")).expect("i");
+                    a = Session::import_encrypted(&key, &a.export_encrypted(&key, &mut rng()).expect("e"), &mut rng())
+                        .expect("i");
                 }
             }
             // Messages still queued at a cap are lost in transit.

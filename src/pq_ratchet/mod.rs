@@ -60,7 +60,7 @@ pub(crate) mod kdf;
 mod spqr;
 
 pub use braid::{SckaKind, SckaMessage};
-pub use chunk::{CHUNK_LEN, Chunk};
+pub use chunk::{CHUNK_LEN, CHUNK_TAG_LEN, Chunk};
 pub use spqr::PqHeader;
 
 use alloc::vec::Vec;
@@ -74,16 +74,17 @@ use crate::handshake::{self, InitialMessage, PreKeyBundle, PreKeySecrets};
 use crate::keys::IdentityKeyPair;
 use crate::primitives::aead::{Aead, ChaCha20Poly1305};
 use crate::primitives::{SharedSecret, dh};
-use crate::ratchet::{DoubleRatchet, HEADER_LEN, Header, RatchetConfig, concat_bytes};
+use crate::ratchet::{DoubleRatchet, HEADER_LEN, Header, RatchetConfig, SALT_LEN, concat_bytes};
 use spqr::Spqr;
 
 /// Length of an encoded [`PqHeader`] without a chunk (`epoch | n | kind`).
 pub const PQ_HEADER_MIN_LEN: usize = 8 + 4 + 1;
 /// Length of an encoded [`PqHeader`] with a chunk.
-pub const PQ_HEADER_MAX_LEN: usize = PQ_HEADER_MIN_LEN + 2 + CHUNK_LEN;
+pub const PQ_HEADER_MAX_LEN: usize = PQ_HEADER_MIN_LEN + 2 + CHUNK_TAG_LEN + CHUNK_LEN;
 
 impl PqHeader {
-    /// `epoch u64 | n u32 | kind u8 | [chunk index u16 | chunk 32]`.
+    /// `epoch u64 | n u32 | kind u8 | [chunk index u16 | payload tag 4 |
+    /// chunk 32]` (the tag since SPEC §30.6).
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(PQ_HEADER_MAX_LEN);
         codec::put_u64(&mut out, self.scka.epoch);
@@ -91,6 +92,7 @@ impl PqHeader {
         out.push(self.scka.kind as u8);
         if let Some(c) = &self.scka.chunk {
             out.extend_from_slice(&c.index.to_be_bytes());
+            out.extend_from_slice(&c.tag);
             out.extend_from_slice(&c.data);
         }
         out
@@ -107,7 +109,7 @@ impl PqHeader {
         };
         let chunk = match kind {
             SckaKind::None => None,
-            _ => Some(Chunk { index: u16::from_be_bytes(r.array()?), data: r.array()? }),
+            _ => Some(Chunk { index: u16::from_be_bytes(r.array()?), tag: r.array()?, data: r.array()? }),
         };
         let h = Self { scka: SckaMessage { epoch, kind, chunk }, n };
         h.scka.check()?;
@@ -125,16 +127,22 @@ pub struct TripleMessage {
     pub header: Header,
     /// The post-quantum header (SCKA message and chain position).
     pub pq: PqHeader,
+    /// The restore salt, as [`crate::ratchet::Message::salt`] (SPEC §30).
+    pub salt: Option<[u8; SALT_LEN]>,
     /// AEAD ciphertext with its 16-byte tag.
     pub ciphertext: Vec<u8>,
 }
 
 impl TripleMessage {
-    /// `ec_header (40) || pq_header (13 or 47)`: what `CONCAT` binds.
+    /// `ec_header (40) || pq_header (13 or 51) [|| salt (32)]`: what
+    /// `CONCAT` binds.
     pub fn header_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(HEADER_LEN + PQ_HEADER_MAX_LEN);
+        let mut out = Vec::with_capacity(HEADER_LEN + PQ_HEADER_MAX_LEN + SALT_LEN);
         out.extend_from_slice(&self.header.to_bytes());
         out.extend_from_slice(&self.pq.to_bytes());
+        if let Some(salt) = &self.salt {
+            out.extend_from_slice(salt);
+        }
         out
     }
 }
@@ -260,8 +268,8 @@ impl TripleRatchet {
         }
         let mut pq = self.pq.duplicate_without_skipped();
         let (pq_header, pq_mk) = pq.send_key()?;
-        let msg = self.ec.encrypt_with(|ec_mk, header, ad| {
-            let mut m = TripleMessage { header: *header, pq: pq_header, ciphertext: Vec::new() };
+        let msg = self.ec.encrypt_with(|ec_mk, header, salt, ad| {
+            let mut m = TripleMessage { header: *header, pq: pq_header, salt: salt.copied(), ciphertext: Vec::new() };
             let k = kdf::hybrid(ec_mk, &pq_mk)?;
             m.ciphertext = ChaCha20Poly1305::seal(&k.key, &k.nonce, &concat_bytes(ad, &m.header_bytes())?, plaintext)?;
             Ok(m)
@@ -280,6 +288,8 @@ impl TripleRatchet {
     ///
     /// [`Error::Decrypt`] if the message does not authenticate (tampered, or not for this session),
     /// [`Error::DuplicateMessage`] if it was already decrypted or its key has expired,
+    /// [`Error::SessionBehind`] if it uses a post-quantum epoch this side has not reached (it
+    /// was restored from a save the peer has moved past, SPEC §30.3),
     /// [`Error::TooManySkippedMessages`] if it would skip more than `max_skip` messages, and
     /// [`Error::Malformed`] for an inconsistent header. The state is unchanged on any error.
     pub fn decrypt<R: CryptoRng + ?Sized>(&mut self, message: &TripleMessage, rng: &mut R) -> Result<Vec<u8>> {
@@ -299,6 +309,7 @@ impl TripleRatchet {
         let header_bytes = message.header_bytes();
         let plaintext = self.ec.decrypt_with(
             &message.header,
+            message.salt.as_ref(),
             |ec_mk, ad| {
                 let k = kdf::hybrid(ec_mk, &pq_mk)?;
                 let plaintext = zeroize::Zeroizing::new(ChaCha20Poly1305::open(
@@ -320,6 +331,18 @@ impl TripleRatchet {
     /// Whether [`Self::encrypt`] can be called.
     pub fn can_send(&self) -> bool {
         self.ec.can_send()
+    }
+
+    /// See [`DoubleRatchet::salt_after_restore`]. The post-quantum key is
+    /// rolled back with the rest of the state, but every message key is
+    /// `KDF_HYBRID(salted ec key, pq key)`, so salting the Double Ratchet
+    /// key is enough.
+    pub(crate) fn salt_after_restore<R: CryptoRng + ?Sized>(&mut self, rng: &mut R) {
+        self.ec.salt_after_restore(rng);
+    }
+
+    pub(crate) fn is_salted(&self) -> bool {
+        self.ec.is_salted()
     }
 
     /// The newest post-quantum epoch (0 until the first ML-KEM exchange

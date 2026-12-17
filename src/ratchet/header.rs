@@ -14,6 +14,9 @@ use crate::primitives::dh;
 /// Length of an encoded [`Header`].
 pub const HEADER_LEN: usize = 32 + 4 + 4;
 
+/// Length of a restore salt ([`Message::salt`], SPEC §30).
+pub const SALT_LEN: usize = 32;
+
 /// The unencrypted header of a ratchet message [DR §3.1].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Header {
@@ -57,6 +60,11 @@ impl Header {
 pub struct Message {
     /// The header, authenticated but not encrypted.
     pub header: Header,
+    /// The restore salt (SPEC §30): set on the messages a session sends
+    /// after it was restored from storage, until its next ratchet step.
+    /// The message key is salted with it, so a restored older state never
+    /// reuses a message key. Authenticated with the header.
+    pub salt: Option<[u8; SALT_LEN]>,
     /// The AEAD ciphertext with its 16-byte tag appended.
     pub ciphertext: Vec<u8>,
 }
@@ -64,6 +72,11 @@ pub struct Message {
 impl Message {
     /// Bare ratchet encoding: `header || ciphertext` (no version byte).
     /// For transport, prefer [`crate::wire`].
+    ///
+    /// The bare encoding has no room for a restore salt: it is left out,
+    /// and [`Self::from_bytes`] always gives `salt: None`. A
+    /// [`super::DoubleRatchet`] only salts messages when a
+    /// [`crate::Session`] restored it, and sessions use [`crate::wire`].
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(HEADER_LEN + self.ciphertext.len());
         out.extend_from_slice(&self.header.to_bytes());
@@ -81,14 +94,23 @@ impl Message {
             return Err(Error::InvalidLength);
         }
         let header = Header::from_bytes(&bytes[..HEADER_LEN])?;
-        Ok(Self { header, ciphertext: bytes[HEADER_LEN..].to_vec() })
+        Ok(Self { header, salt: None, ciphertext: bytes[HEADER_LEN..].to_vec() })
     }
 }
 
-/// `CONCAT(AD, header)` [DR §3.4]: `len(AD) as u32 BE || AD || header`.
+/// `CONCAT(AD, header)` [DR §3.4]: `len(AD) as u32 BE || AD || header`,
+/// with the restore salt (if any) after the header (SPEC §30).
 /// The length prefix keeps the split unambiguous whatever AD the app uses.
-pub(crate) fn concat(ad: &[u8], header: &Header) -> Result<Vec<u8>> {
-    concat_bytes(ad, &header.to_bytes())
+pub(crate) fn concat(ad: &[u8], header: &Header, salt: Option<&[u8; SALT_LEN]>) -> Result<Vec<u8>> {
+    match salt {
+        None => concat_bytes(ad, &header.to_bytes()),
+        Some(s) => {
+            let mut h = [0u8; HEADER_LEN + SALT_LEN];
+            h[..HEADER_LEN].copy_from_slice(&header.to_bytes());
+            h[HEADER_LEN..].copy_from_slice(s);
+            concat_bytes(ad, &h)
+        }
+    }
 }
 
 /// `CONCAT` for any encoded header (the Triple Ratchet's is longer).

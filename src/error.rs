@@ -68,6 +68,18 @@ pub enum Error {
     /// A sealed-sender recipient key is past its `not_after` time
     /// (SPEC §29.5). Fetch the recipient's current key.
     KeyExpired,
+    /// Triple Ratchet: the message uses a post-quantum epoch this session
+    /// has not reached. The session was restored from a save its peer has
+    /// already moved past, and it will not read that peer's messages again
+    /// (SPEC §30.3). Nothing was changed.
+    ///
+    /// Like [`Error::Decrypt`], this is reported before the message is
+    /// authenticated, so anyone who can inject messages can cause it. Do
+    /// not replace the session on one such error. Offer to only when the
+    /// peer's messages keep failing with it and none of the peer's messages
+    /// decrypts in between: a genuine message that still decrypts means
+    /// the failures are forgeries.
+    SessionBehind,
 }
 
 impl fmt::Display for Error {
@@ -95,6 +107,7 @@ impl fmt::Display for Error {
             Error::NotPadded => "session is not padded",
             Error::SenderMismatch => "sealed sender does not match the session",
             Error::KeyExpired => "recipient key has expired",
+            Error::SessionBehind => "session restored from a save its peer has moved past",
         };
         f.write_str(s)
     }

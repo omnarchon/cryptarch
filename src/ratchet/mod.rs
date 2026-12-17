@@ -53,7 +53,7 @@ pub(crate) mod kdf;
 
 #[cfg(feature = "experimental-spqr")]
 pub(crate) use header::concat_bytes;
-pub use header::{HEADER_LEN, Header, Message};
+pub use header::{HEADER_LEN, Header, Message, SALT_LEN};
 #[cfg(feature = "experimental-spqr")]
 pub(crate) use kdf::AeadKey;
 
@@ -140,6 +140,11 @@ pub struct DoubleRatchet {
     epoch: u64,
     /// `MKSKIPPED`, oldest first.
     skipped: VecDeque<SkippedKey>,
+    /// The restore salt (SPEC §30): drawn fresh each time a session is
+    /// restored from storage, mixed into every message key of the current
+    /// sending chain, and dropped when the next DH ratchet step starts a
+    /// new one. Never saved, so every restore draws a new one.
+    send_salt: Option<[u8; SALT_LEN]>,
 }
 
 impl ZeroizeOnDrop for DoubleRatchet {}
@@ -189,6 +194,7 @@ impl DoubleRatchet {
             pn: 0,
             epoch: 0,
             skipped: VecDeque::new(),
+            send_salt: None,
         })
     }
 
@@ -215,6 +221,7 @@ impl DoubleRatchet {
             pn: 0,
             epoch: 0,
             skipped: VecDeque::new(),
+            send_salt: None,
         }
     }
 
@@ -277,26 +284,31 @@ impl DoubleRatchet {
     /// [`Error::CounterExhausted`] after 2^32 - 1 messages on one chain, and [`Error::Encrypt`] if
     /// the AEAD fails.
     pub fn encrypt(&mut self, plaintext: &[u8]) -> Result<Message> {
-        self.encrypt_with(|mk, header, ad| {
-            let ciphertext = seal(mk, ad, header, plaintext)?;
-            Ok(Message { header: *header, ciphertext })
+        self.encrypt_with(|mk, header, salt, ad| {
+            let ciphertext = seal(mk, ad, header, salt, plaintext)?;
+            Ok(Message { header: *header, salt: salt.copied(), ciphertext })
         })
     }
 
-    /// The sending half of `RatchetEncrypt`: `seal` gets the message key,
-    /// the header and `AD`, and the chain moves on only if it succeeds.
-    /// The Triple Ratchet uses this to mix in its post-quantum key.
+    /// The sending half of `RatchetEncrypt`: `seal` gets the message key
+    /// (already salted if this chain has a restore salt), the header, the
+    /// salt to send with it and `AD`, and the chain moves on only if it
+    /// succeeds. The Triple Ratchet uses this to mix in its post-quantum key.
     pub(crate) fn encrypt_with<T>(
         &mut self,
-        seal: impl FnOnce(&SharedSecret, &Header, &[u8]) -> Result<T>,
+        seal: impl FnOnce(&SharedSecret, &Header, Option<&[u8; SALT_LEN]>, &[u8]) -> Result<T>,
     ) -> Result<T> {
         let ck = self.cks.as_ref().ok_or(Error::NoSendingChain)?;
         if self.ns == u32::MAX {
             return Err(Error::CounterExhausted);
         }
         let (next_ck, mk) = kdf::kdf_ck(ck);
+        let mk = match &self.send_salt {
+            Some(salt) => kdf::salted(&mk, salt)?,
+            None => mk,
+        };
         let header = Header { dh: self.dhs_public, pn: self.pn, n: self.ns };
-        let out = seal(&mk, &header, &self.ad)?;
+        let out = seal(&mk, &header, self.send_salt.as_ref(), &self.ad)?;
         // Commit: the old chain key and `mk` are wiped as they drop.
         self.cks = Some(next_ck);
         self.ns += 1;
@@ -314,7 +326,8 @@ impl DoubleRatchet {
     /// [`Error::TooManySkippedMessages`] if it would skip more than `max_skip` messages, and
     /// [`Error::Malformed`] for an inconsistent header. The state is unchanged on any error.
     pub fn decrypt<R: CryptoRng + ?Sized>(&mut self, message: &Message, rng: &mut R) -> Result<Vec<u8>> {
-        self.decrypt_with(&message.header, |mk, ad| open(mk, ad, &message.header, &message.ciphertext), rng)
+        let salt = message.salt.as_ref();
+        self.decrypt_with(&message.header, salt, |mk, ad| open(mk, ad, &message.header, salt, &message.ciphertext), rng)
     }
 
     /// [`Self::decrypt`], with `check` run on the plaintext before anything
@@ -326,10 +339,12 @@ impl DoubleRatchet {
         check: impl FnOnce(&[u8]) -> Result<T>,
         rng: &mut R,
     ) -> Result<T> {
+        let salt = message.salt.as_ref();
         self.decrypt_with(
             &message.header,
+            salt,
             |mk, ad| {
-                let plaintext = zeroize::Zeroizing::new(open(mk, ad, &message.header, &message.ciphertext)?);
+                let plaintext = zeroize::Zeroizing::new(open(mk, ad, &message.header, salt, &message.ciphertext)?);
                 check(&plaintext)
             },
             rng,
@@ -337,17 +352,23 @@ impl DoubleRatchet {
     }
 
     /// The receiving half of `RatchetDecrypt`: works out the message key
-    /// for `header`, hands it (and `AD`) to `open`, and commits the new
-    /// state only if `open` succeeds.
+    /// for `header` (salted with the message's restore `salt`, if it has
+    /// one), hands it (and `AD`) to `open`, and commits the new state only
+    /// if `open` succeeds.
     pub(crate) fn decrypt_with<T, R: CryptoRng + ?Sized>(
         &mut self,
         header: &Header,
+        salt: Option<&[u8; SALT_LEN]>,
         open: impl FnOnce(&SharedSecret, &[u8]) -> Result<T>,
         rng: &mut R,
     ) -> Result<T> {
         if header.n == u32::MAX {
             return Err(Error::CounterExhausted);
         }
+        let open = |mk: &SharedSecret, ad: &[u8]| match salt {
+            Some(s) => open(&kdf::salted(mk, s)?, ad),
+            None => open(mk, ad),
+        };
 
         // 1. A message we skipped earlier.
         let dh_bytes = header.dh.to_bytes();
@@ -420,9 +441,34 @@ impl DoubleRatchet {
         self.dhs = new_dhs;
         self.rk = new_rk;
         self.cks = Some(new_cks);
+        // The new sending chain comes from a fresh DH key: no salt needed.
+        self.send_salt = None;
         self.ckr = Some(next_ckr);
         self.prune();
         Ok(plaintext)
+    }
+
+    /// Called when a session is restored from storage (SPEC §30): draw a
+    /// fresh restore salt for the current sending chain. The saved state
+    /// may be older than what was already sent (a backup restore, or a
+    /// crash between sending and saving); without the salt, the next
+    /// message would reuse a message key and nonce already used for a
+    /// different plaintext.
+    pub(crate) fn salt_after_restore<R: CryptoRng + ?Sized>(&mut self, rng: &mut R) {
+        if self.cks.is_none() {
+            // Nothing to send on yet; the first sending chain will come from
+            // a fresh DH key.
+            self.send_salt = None;
+            return;
+        }
+        let mut salt = [0u8; SALT_LEN];
+        rng.fill_bytes(&mut salt);
+        self.send_salt = Some(salt);
+    }
+
+    /// Whether messages sent now carry a restore salt (SPEC §30).
+    pub(crate) fn is_salted(&self) -> bool {
+        self.send_salt.is_some()
     }
 
     /// Whether [`Self::encrypt`] can be called.
@@ -558,7 +604,22 @@ impl DoubleRatchet {
             }
             skipped.push_back(SkippedKey { dh, n, epoch: key_epoch, mk });
         }
-        Ok(Self { config, ad, dhs_public: dhs.public_key(), dhs, dhr, rk, cks, ckr, ns, nr, pn, epoch, skipped })
+        Ok(Self {
+            config,
+            ad,
+            dhs_public: dhs.public_key(),
+            dhs,
+            dhr,
+            rk,
+            cks,
+            ckr,
+            ns,
+            nr,
+            pn,
+            epoch,
+            skipped,
+            send_salt: None,
+        })
     }
 
     /// Test-only: does any secret currently held equal `secret`?
@@ -584,14 +645,26 @@ fn put_opt(out: &mut Vec<u8>, v: Option<&[u8; 32]>) {
     }
 }
 
-fn seal(mk: &SharedSecret, ad: &[u8], header: &Header, plaintext: &[u8]) -> Result<Vec<u8>> {
+fn seal(
+    mk: &SharedSecret,
+    ad: &[u8],
+    header: &Header,
+    salt: Option<&[u8; SALT_LEN]>,
+    plaintext: &[u8],
+) -> Result<Vec<u8>> {
     let k = kdf::message_keys(mk)?;
-    ChaCha20Poly1305::seal(&k.key, &k.nonce, &header::concat(ad, header)?, plaintext)
+    ChaCha20Poly1305::seal(&k.key, &k.nonce, &header::concat(ad, header, salt)?, plaintext)
 }
 
-fn open(mk: &SharedSecret, ad: &[u8], header: &Header, ciphertext: &[u8]) -> Result<Vec<u8>> {
+fn open(
+    mk: &SharedSecret,
+    ad: &[u8],
+    header: &Header,
+    salt: Option<&[u8; SALT_LEN]>,
+    ciphertext: &[u8],
+) -> Result<Vec<u8>> {
     let k = kdf::message_keys(mk)?;
-    ChaCha20Poly1305::open(&k.key, &k.nonce, &header::concat(ad, header)?, ciphertext)
+    ChaCha20Poly1305::open(&k.key, &k.nonce, &header::concat(ad, header, salt)?, ciphertext)
 }
 
 #[cfg(test)]

@@ -343,3 +343,46 @@ fn a_cover_prekey_message_starts_a_session_with_no_plaintext() -> Result<()> {
     assert_eq!(text(r.session.decrypt(st.session.encrypt(s(b"real"))?)?), b"real");
     Ok(())
 }
+
+/// Length of the AEAD body (without its tag) of a session message: the
+/// `ct_len` field holds body and tag together.
+fn framed(w: &[u8]) -> usize {
+    (2..w.len() - 4)
+        .find(|&i| u32::from_be_bytes(w[i..i + 4].try_into().expect("4 bytes")) as usize == w.len() - i - 4)
+        .map(|i| w.len() - i - 4 - 16)
+        .expect("ct_len")
+}
+
+/// Review H1 (PR #8), issue #32: even when the app skips the save-marker
+/// check (no marker kept, so `None`), restoring an older blob and sending
+/// no longer reuses a keystream. The core salts a restored session's
+/// message keys (SPEC §30).
+#[test]
+fn restoring_an_old_blob_without_a_marker_does_not_reuse_the_keystream() -> Result<()> {
+    let (alice, bob, store, upload) = setup();
+    let st = initiate_session(&alice, upload.bundles[0].clone(), s(b"hi"), opts())?;
+    let b = accept_session(&bob, &store, st.message, opts())?.session;
+    let a = st.session;
+    a.decrypt(b.encrypt(s(b"hello"))?)?;
+
+    let key = generate_storage_key();
+    let backup = a.export_encrypted(key.clone())?;
+    let p1: &[u8] = b"see you at the cafe at 10, ok?";
+    let p2: &[u8] = b"my new PIN for the vault: 7391";
+    let w1 = a.encrypt(s(p1))?;
+    let old = Session::import_encrypted(key, backup, None)?;
+    let w2 = old.encrypt(s(p2))?;
+
+    // Padded messages put the plaintext at the start of the frame, so look
+    // for p1 XOR p2 anywhere in c1 XOR c2, not just before the tag.
+    let (c1, c2) = (&w1[w1.len() - 16 - framed(&w1)..w1.len() - 16], &w2[w2.len() - 16 - framed(&w2)..w2.len() - 16]);
+    let xc: Vec<u8> = c1.iter().zip(c2).map(|(x, y)| x ^ y).collect();
+    let xp: Vec<u8> = p1.iter().zip(p2).map(|(x, y)| x ^ y).collect();
+    assert!(!xc.windows(xp.len()).any(|w| w == xp.as_slice()), "keystream reused");
+
+    assert_eq!(text(b.decrypt(w1)?), p1);
+    assert_eq!(b.decrypt(w2).err(), Some(PqError::DuplicateMessage));
+    let w3 = old.encrypt(s(b"again"))?;
+    assert_eq!(text(b.decrypt(w3)?), b"again");
+    Ok(())
+}

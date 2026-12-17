@@ -95,7 +95,7 @@ assert_eq!(alice.safety_number(), bob.safety_number());
 // Save after every change, encrypted under a key the app keeps safe.
 let key = StorageKey::generate(&mut rng);
 let saved = alice.export_encrypted(&key, &mut rng)?;
-let alice = Session::import_encrypted(&key, &saved)?;
+let alice = Session::import_encrypted(&key, &saved, &mut rng)?;
 # let _ = alice;
 # Ok::<(), pqratchet::Error>(())
 ```

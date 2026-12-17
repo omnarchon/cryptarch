@@ -157,7 +157,14 @@ impl Spqr {
             delta.used = Some(i);
             skipped[i].mk.duplicate()
         } else {
-            let chain = &mut self.chains.iter_mut().find(|c| c.epoch == key_epoch).ok_or(Error::DuplicateMessage)?.recv;
+            // A key epoch past our newest is never a duplicate: the peer
+            // finished an exchange this state has not, so it was restored
+            // from a save the peer has moved past (SPEC §30.3).
+            let newest = self.epoch();
+            let Some(chains) = self.chains.iter_mut().find(|c| c.epoch == key_epoch) else {
+                return Err(if key_epoch > newest { Error::SessionBehind } else { Error::DuplicateMessage });
+            };
+            let chain = &mut chains.recv;
             if n <= chain.n {
                 return Err(Error::DuplicateMessage);
             }

@@ -167,7 +167,7 @@ fn session(c: &mut Criterion) {
         });
         let blob = alice.export_encrypted(&key, &mut r).unwrap();
         g.bench_function(BenchmarkId::new("import_encrypted", label), |bn| {
-            bn.iter(|| Session::import_encrypted(&key, black_box(&blob)).unwrap())
+            bn.iter(|| Session::import_encrypted(&key, black_box(&blob), &mut rng()).unwrap())
         });
     }
     g.finish();

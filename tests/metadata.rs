@@ -185,13 +185,15 @@ fn padded_sessions_save_and_restore() {
         let (a, first) =
             Session::initiate_with_options(&alice_id, &b.upload.next_bundle(), b"one", &opts, &mut rng()).expect("i");
         // Alice saved while still awaiting a reply (pending prekey message).
-        let mut a = Session::import_encrypted(&key, &a.export_encrypted(&key, &mut rng()).expect("e")).expect("i");
+        let mut a =
+            Session::import_encrypted(&key, &a.export_encrypted(&key, &mut rng()).expect("e"), &mut rng()).expect("i");
         assert!(a.awaiting_reply());
         assert_eq!(a.padding(), Some(Padding::Block(64)));
         let second = a.encrypt(b"two").expect("enc");
         let (s, t) = Session::accept(&b.id, &mut b.prekeys, &second, &mut rng()).expect("accept");
         assert_eq!(t, b"two");
-        let mut s = Session::import_encrypted(&key, &s.export_encrypted(&key, &mut rng()).expect("e")).expect("i");
+        let mut s =
+            Session::import_encrypted(&key, &s.export_encrypted(&key, &mut rng()).expect("e"), &mut rng()).expect("i");
         assert_eq!(s.padding(), Some(Padding::default()));
         assert_eq!(s.decrypt(&first, &mut rng()).expect("dec"), b"one");
         let reply = s.encrypt(b"three").expect("enc");
@@ -464,7 +466,7 @@ fn recipient_keys_save_and_restore() {
         .export_encrypted(&key, &mut rng())
         .expect("export");
     assert_eq!(RecipientKeyPair::import_encrypted(&key, &session_blob).err(), Some(Error::Malformed));
-    assert_eq!(Session::import_encrypted(&key, &blob).err(), Some(Error::Malformed));
+    assert_eq!(Session::import_encrypted(&key, &blob, &mut rng()).err(), Some(Error::Malformed));
     assert!(!format!("{restored:?}").contains(&format!("{:?}", key.to_bytes())));
 }
 
