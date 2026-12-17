@@ -153,8 +153,10 @@ impl Decoder {
     ///
     /// A chunk with another payload's tag means the sender was restored
     /// from an older save and made a new key or ciphertext (SPEC §30.6).
-    /// The newer payload wins: everything held so far is dropped, so two
-    /// payloads are never mixed.
+    /// Everything held so far is dropped, so two payloads are never mixed.
+    /// Nothing orders two payloads, so the last one to arrive wins: a late
+    /// chunk of the replaced payload wipes the new one's progress (SPEC
+    /// §30.6, rule 3).
     pub(crate) fn add(&mut self, chunk: &Chunk) -> Result<()> {
         if usize::from(chunk.index) >= total_chunks(self.len) {
             return Err(Error::Malformed);

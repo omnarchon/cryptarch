@@ -455,8 +455,11 @@ binding that the spec's table does not list.
   otherwise walk the receiving chain of epoch `e − 1` to `n`, storing the
   keys passed over. `n` at or below the chain's counter →
   `DuplicateMessage`; more than `max_skip` steps →
-  `TooManySkippedMessages`; no chain for that epoch → `DuplicateMessage`
-  (the epoch was retired). Then feed the SCKA message to the SCKA; if it
+  `TooManySkippedMessages`; no chain for an epoch older than the newest →
+  `DuplicateMessage` (the epoch was retired); no chain for an epoch newer
+  than the newest → `SessionBehind` (the peer finished an exchange this
+  state has not: it was restored from a save the peer has moved past,
+  §30.3). Then feed the SCKA message to the SCKA; if it
   outputs a new key for epoch `e'`, require `e' = newest + 1` and
   `RK, CK_A→B, CK_B→A = KDF_SCKA_RK(RK, key, e')`.
 * Clearing [DR §5.7]: chains of the **two** newest epochs are kept; older
@@ -1841,12 +1844,30 @@ was saved:
   peer's, so neither side can read the other again: every message in both
   directions fails with `Decrypt`, the error a forged message gets. The
   session has to be replaced.
-* **Triple Ratchet: part of an ML-KEM exchange.** If the restored side
-  had only collected chunks, or made a ciphertext the peer never finished
-  reading, the exchange picks up again (§30.6). If the peer already used a
-  key or ciphertext the restored side has now made afresh, the two sides'
-  post-quantum keys differ and the session fails with `Decrypt`, as after
-  a DH step. It never silently stops advancing.
+* **Triple Ratchet: part of an ML-KEM exchange.** What counts is whether
+  the peer has finished the epoch the restored side was in.
+  * The peer has not: the restored side had collected chunks, or made a
+    ciphertext, that the peer is still waiting for. The exchange picks up
+    again (§30.6).
+  * The peer has finished it with a key or ciphertext the restored side
+    now makes afresh (the restored key owner makes a new key pair, which
+    the peer's ciphertext does not match). The two sides' post-quantum keys
+    differ, and the restored side's messages fail with `Decrypt` at the
+    peer.
+  * The peer has finished it, and the restored side has not: for example
+    the encapsulator restored to `WaitingForEk(e)` after the key owner had
+    read its ciphertext, or the key owner restored to `CtReceiving(e)`
+    after the encapsulator had moved on to `EkSending(e + 1)`. The peer's
+    messages now use an epoch the restored side never reaches (the
+    encapsulation randomness, or the ciphertext, is gone), so every one
+    fails with `SessionBehind`, while the restored side's messages are
+    still read. No DH step is needed for this. The post-quantum ratchet
+    stops on both sides.
+
+  The session has to be replaced in the last two cases. `SessionBehind`
+  is reported before the message is authenticated (like `Decrypt`), so a
+  forged message can get it too: replace the session only when the peer's
+  messages keep failing with it, not on one.
 
 The restore salt is only as fresh as the `rng` given to
 `Session::import_encrypted`: an RNG seeded the same way on two restores
@@ -1895,15 +1916,31 @@ the clashing indices never arrive), which rebuilt a wrong payload.
    chunks of its key in `CtReceiving(e)` too, instead of `None`. A peer in
    `CtSending(e)` ignores them; a restored peer still in `WaitingForEk(e)`
    finishes the key. The chunk index is not saved in this state; it starts
-   again at 0 after a load.
+   again at 0 after a load. Messages sent in `CtReceiving` now carry a
+   38-byte chunk where they carried none (post-quantum header 51 bytes
+   instead of 13). The chunks are the public key, which the header already
+   showed in `EkSending`, so nothing new is revealed.
 2. **Chunks carry a payload tag.** Every chunk carries
    `tag = SHA-256("pqratchet_SCKA_ChunkTag" || payload)[0..4]` after its
    index. A decoder collects one tag at a time; a chunk with another tag
-   (or a known index with other data) means a newer payload, and replaces
-   what was collected. A rebuilt payload whose tag does not match is
-   dropped and collecting starts again. An invalid ML-KEM key from a
-   rebuild is dropped the same way instead of failing every message.
-   The tag is authenticated with the rest of the header; it is not a MAC.
+   (or a known index with other data) replaces what was collected. A
+   rebuilt payload whose tag does not match is dropped and collecting
+   starts again. The tag is authenticated with the rest of the header; it
+   is not a MAC.
+3. **The last payload to arrive wins.** A decoder cannot tell which of two
+   payloads is newer: nothing in a chunk survives a restore that would
+   order them. Normally the replaced payload's chunks have all arrived
+   before the new one's, and a late one only costs the chunks collected
+   so far. But a payload still in flight from before the restore, if
+   delivered late and in bulk (34 ciphertext chunks in a row after the
+   new ones, for example from a long offline queue), is rebuilt instead
+   of the new one, and the two sides' keys then differ (`Decrypt`, §30.3).
+4. **An invalid ML-KEM key is dropped.** A rebuilt key that fails the
+   FIPS 203 check is discarded, and collecting starts again, instead of
+   failing every later message. With tags this needs a mix loaded from a
+   save made before them, or a faulty peer. A peer that sends an invalid
+   key now stalls the post-quantum ratchet without an error; it could
+   already stall it by sending no chunks.
 
 Saves made before this change load: their decoders have no tag until the
 next chunk arrives, and a mix is caught by the tag check on rebuild.

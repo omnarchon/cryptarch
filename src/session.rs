@@ -707,7 +707,8 @@ impl Session {
     /// [`Error::Malformed`] / [`Error::UnsupportedVersion`] / [`Error::MessageTooLarge`] for bytes
     /// that do not parse, [`Error::WrongSession`] for a prekey message of another handshake, and
     /// the ratchet's errors: [`Error::Decrypt`], [`Error::DuplicateMessage`],
-    /// [`Error::TooManySkippedMessages`]. The session is unchanged on any error.
+    /// [`Error::TooManySkippedMessages`], and (Triple Ratchet)
+    /// [`Error::SessionBehind`]. The session is unchanged on any error.
     pub fn decrypt<R: CryptoRng + ?Sized>(&mut self, bytes: &[u8], rng: &mut R) -> Result<Vec<u8>> {
         self.decrypt_received(bytes, rng).map(Received::into_plaintext)
     }
@@ -954,8 +955,11 @@ impl Session {
     /// An older blob is still not harmless. Messages it had already sent
     /// are lost (the peer reports [`Error::DuplicateMessage`] for their
     /// numbers), and a blob older than a ratchet step can no longer talk to
-    /// the peer at all ([`Error::Decrypt`] both ways; SPEC §30.3). Keeping
-    /// only the newest save remains the rule.
+    /// the peer at all ([`Error::Decrypt`] both ways; SPEC §30.3). In the
+    /// Triple Ratchet, a blob whose post-quantum exchange the peer has
+    /// already finished no longer reads that peer's messages
+    /// ([`Error::SessionBehind`]). Keeping only the newest save remains the
+    /// rule.
     ///
     /// # Errors
     ///

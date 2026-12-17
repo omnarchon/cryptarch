@@ -342,3 +342,80 @@ fn a_restore_mid_exchange_does_not_stall_the_post_quantum_ratchet() {
     assert_eq!(lost, 12);
     assert!(alice.pq_epoch().expect("pq") >= 3 && bob.pq_epoch().expect("pq") >= 3, "the exchange goes on");
 }
+
+#[cfg(feature = "experimental-spqr")]
+fn pq_pair() -> (Session, Session) {
+    let alice_id = IdentityKeyPair::generate(&mut rng());
+    let bob_id = IdentityKeyPair::generate(&mut rng());
+    let (mut upload, mut prekeys) = PreKeySecrets::generate(&bob_id, PreKeyOptions::default(), &mut rng());
+    let (alice, first) = Session::initiate_pq(&alice_id, &upload.next_bundle(), b"m0", &mut rng()).expect("init");
+    let (bob, _) = Session::accept(&bob_id, &mut prekeys, &first, &mut rng()).expect("accept");
+    (alice, bob)
+}
+
+/// Sends `rounds` messages each way between `peer` and `restored`, and
+/// checks the peer's all fail with `SessionBehind` while the restored
+/// side's are read (apart from `lost` numbers it had already used).
+#[cfg(feature = "experimental-spqr")]
+fn assert_one_way_dead(peer: &mut Session, restored: &mut Session, rounds: usize, lost: usize) {
+    let (pe, re) = (peer.pq_epoch(), restored.pq_epoch());
+    let mut refused = 0;
+    for i in 0..rounds {
+        let m = peer.encrypt(b"unreadable").expect("enc");
+        assert_eq!(restored.decrypt(&m, &mut rng()), Err(Error::SessionBehind), "message {i}");
+        let r = restored.encrypt(format!("r{i}").as_bytes()).expect("enc");
+        match peer.decrypt(&r, &mut rng()) {
+            Ok(p) => assert_eq!(p, format!("r{i}").as_bytes()),
+            Err(Error::DuplicateMessage) => refused += 1,
+            Err(e) => panic!("{e:?}"),
+        }
+    }
+    assert_eq!(refused, lost);
+    assert_eq!((peer.pq_epoch(), restored.pq_epoch()), (pe, re), "the post-quantum ratchet stops");
+}
+
+/// SPEC §30.3: the encapsulator (Bob) is restored to `WaitingForEk(1)`
+/// with 36 of Alice's 37 key chunks, after Alice had read his ciphertext
+/// and finished epoch 1. No DH step happened. Alice's messages now use an
+/// epoch Bob never reaches: `SessionBehind`, not `DuplicateMessage` (which
+/// apps drop as a replay).
+#[cfg(feature = "experimental-spqr")]
+#[test]
+fn a_restored_encapsulator_the_peer_moved_past_reports_session_behind() {
+    let (mut alice, mut bob) = pq_pair();
+    for i in 1..36 {
+        bob.decrypt(&alice.encrypt(format!("m{i}").as_bytes()).expect("enc"), &mut rng()).expect("dec");
+    }
+    let key = StorageKey::generate(&mut rng());
+    let saved = save(&bob, &key);
+    bob.decrypt(&alice.encrypt(b"m36").expect("enc"), &mut rng()).expect("dec");
+    for i in 0..40 {
+        alice.decrypt(&bob.encrypt(format!("ct{i}").as_bytes()).expect("enc"), &mut rng()).expect("dec");
+    }
+    assert_eq!(alice.pq_epoch(), Some(1), "Alice finished epoch 1");
+    let mut bob = restore(&saved, &key);
+    assert_one_way_dead(&mut alice, &mut bob, 60, 40);
+}
+
+/// SPEC §30.3: the key owner (Alice) is restored to `CtReceiving(1)` after
+/// she had finished epoch 1 and Bob had moved on to `EkSending(2)`.
+#[cfg(feature = "experimental-spqr")]
+#[test]
+fn a_restored_key_owner_the_peer_moved_past_reports_session_behind() {
+    let (mut alice, mut bob) = pq_pair();
+    for i in 1..40 {
+        bob.decrypt(&alice.encrypt(format!("m{i}").as_bytes()).expect("enc"), &mut rng()).expect("dec");
+    }
+    for i in 0..10 {
+        alice.decrypt(&bob.encrypt(format!("ct{i}").as_bytes()).expect("enc"), &mut rng()).expect("dec");
+    }
+    let key = StorageKey::generate(&mut rng());
+    let saved = save(&alice, &key);
+    for i in 10..40 {
+        alice.decrypt(&bob.encrypt(format!("ct{i}").as_bytes()).expect("enc"), &mut rng()).expect("dec");
+    }
+    bob.decrypt(&alice.encrypt(b"epoch 2").expect("enc"), &mut rng()).expect("dec");
+    assert_eq!(bob.pq_epoch(), Some(1));
+    let mut alice = restore(&saved, &key);
+    assert_one_way_dead(&mut bob, &mut alice, 60, 1);
+}

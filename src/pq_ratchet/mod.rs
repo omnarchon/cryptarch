@@ -288,6 +288,8 @@ impl TripleRatchet {
     ///
     /// [`Error::Decrypt`] if the message does not authenticate (tampered, or not for this session),
     /// [`Error::DuplicateMessage`] if it was already decrypted or its key has expired,
+    /// [`Error::SessionBehind`] if it uses a post-quantum epoch this side has not reached (it
+    /// was restored from a save the peer has moved past, SPEC §30.3),
     /// [`Error::TooManySkippedMessages`] if it would skip more than `max_skip` messages, and
     /// [`Error::Malformed`] for an inconsistent header. The state is unchanged on any error.
     pub fn decrypt<R: CryptoRng + ?Sized>(&mut self, message: &TripleMessage, rng: &mut R) -> Result<Vec<u8>> {

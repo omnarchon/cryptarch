@@ -69,8 +69,9 @@ protect against, and what the code delivers as of 0.1.0-alpha (M0 to M5).
   fresh randomness until its next ratchet step (SPEC §30), so an older blob
   restored from a backup never reuses a message key. It is not harmless:
   messages it had already sent are lost, and a blob older than a ratchet
-  step (or, in the Triple Ratchet, part of an ML-KEM exchange) breaks the
-  session or stops its post-quantum healing (SPEC §30.3). Applications
+  step breaks the session. In the Triple Ratchet, so does a blob whose
+  ML-KEM exchange the peer has already finished: the peer's messages then
+  fail with `SessionBehind` (SPEC §30.3). Applications
   should still overwrite the blob after every change and keep no older
   copies (the bindings' save marker enforces this), and must pass a fresh
   RNG to `import_encrypted`. The `StorageKey` is the application's to protect (platform

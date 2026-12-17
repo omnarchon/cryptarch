@@ -168,6 +168,15 @@ enum PqError
    */
   PQ_ERROR_SENDER_MISMATCH = 23,
   /**
+   * Post-quantum sessions: the message uses a key exchange this session
+   * never reached, because it was restored from a save the contact has
+   * moved past. It will not read that contact's messages again. Checked
+   * before the message is authenticated, so a forged message can get it
+   * too: offer to start a new session only when the contact's messages
+   * keep failing with it.
+   */
+  PQ_ERROR_SESSION_BEHIND = 24,
+  /**
    * A bug or an unexpected state inside the library. Please report it.
    */
   PQ_ERROR_INTERNAL = 99,

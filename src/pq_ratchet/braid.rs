@@ -407,4 +407,56 @@ mod tests {
             a.receive(&m, &mut r).expect("recv");
         }
     }
+
+    /// SPEC §30.6 (4): a rebuilt key that fails the FIPS 203 check is
+    /// dropped and collecting starts again, instead of failing this and
+    /// every later message; a valid key afterwards completes the exchange.
+    #[test]
+    fn an_invalid_key_is_dropped_and_collecting_starts_again() {
+        let mut r = rng();
+        let mut b = Scka::init_bob();
+        // 0xff bytes encode coefficients 4095 >= q: not a valid ML-KEM key.
+        let bad_bytes = alloc::vec![0xff; EK_LEN];
+        assert!(mlkem768::EncapsulationKey::from_bytes(&bad_bytes).is_err());
+        let mut bad = Encoder::new(bad_bytes);
+        for _ in 0..chunk::data_chunks(EK_LEN) {
+            let m = SckaMessage { epoch: 1, kind: SckaKind::Ek, chunk: Some(bad.next_chunk().expect("chunk")) };
+            assert_eq!(b.receive(&m, &mut r).expect("an invalid key is not an error").map(|k| k.0), None);
+        }
+        let State::WaitingForEk { epoch: 1, ek } = &b.state else { panic!("still waiting for epoch 1") };
+        assert_eq!((ek.received(), ek.tag()), (0, None), "collecting starts again");
+        let mut a = Scka::init_alice(&mut r);
+        let mut done = None;
+        for _ in 0..chunk::data_chunks(EK_LEN) {
+            done = b.receive(&a.send().expect("send"), &mut r).expect("recv");
+        }
+        assert_eq!(done.map(|k| k.0), Some(1), "a valid key then completes epoch 1");
+    }
+
+    /// A decoder that dropped a mixed payload keeps its tag and holds no
+    /// chunks; that state (5 or 6 with a count of 0) saves and loads, and
+    /// `state_len` matches what is written.
+    #[test]
+    fn a_tagged_decoder_with_no_chunks_roundtrips() {
+        let mut r = rng();
+        let mut d = Decoder::new(EK_LEN);
+        d.set_tag([1, 2, 3, 4]);
+        let dk = mlkem768::DecapsulationKey::generate(&mut r);
+        let ek = Encoder::new(dk.encapsulation_key().to_bytes());
+        let mut ct = Decoder::new(CT_LEN);
+        ct.set_tag([5, 6, 7, 8]);
+        for state in [State::WaitingForEk { epoch: 3, ek: d }, State::CtReceiving { epoch: 4, dk, ek, ct }] {
+            let s = Scka { state };
+            let mut bytes = Vec::new();
+            s.write_state(&mut bytes).expect("write");
+            assert_eq!(bytes.len(), s.state_len());
+            assert!(matches!(bytes[0], 5 | 6));
+            let mut rd = Reader::new(&bytes);
+            let back = Scka::read_state(&mut rd).expect("read");
+            rd.finish().expect("no trailing bytes");
+            let mut again = Vec::new();
+            back.write_state(&mut again).expect("write");
+            assert_eq!(bytes, again);
+        }
+    }
 }

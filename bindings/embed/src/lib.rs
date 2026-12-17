@@ -155,6 +155,13 @@ pub enum PqError {
     /// A prekey message came from another identity than the sealed-sender
     /// envelope named.
     SenderMismatch = 23,
+    /// Post-quantum sessions: the message uses a key exchange this session
+    /// never reached, because it was restored from a save the contact has
+    /// moved past. It will not read that contact's messages again. Checked
+    /// before the message is authenticated, so a forged message can get it
+    /// too: offer to start a new session only when the contact's messages
+    /// keep failing with it.
+    SessionBehind = 24,
     /// A bug or an unexpected state inside the library. Please report it.
     Internal = 99,
 }
@@ -191,6 +198,7 @@ impl PqError {
             PqError::StaleState => "saved state is not the newest saved state",
             PqError::NotPadded => "session is not padded",
             PqError::SenderMismatch => "sender does not match the sealed-sender envelope",
+            PqError::SessionBehind => "session restored from a save its peer has moved past",
             PqError::Internal => "internal error",
         }
     }
@@ -228,6 +236,7 @@ impl From<pqratchet::Error> for PqError {
             E::IdentityChanged => PqError::IdentityChanged,
             E::NotPadded => PqError::NotPadded,
             E::SenderMismatch => PqError::SenderMismatch,
+            E::SessionBehind => PqError::SessionBehind,
             // KdfOutputLength, and anything a newer core adds before this
             // facade learns about it.
             _ => PqError::Internal,
