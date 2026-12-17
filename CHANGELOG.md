@@ -87,7 +87,8 @@ All notable changes are listed here. The format follows
 - **Pins and restore.** `LogKeys::pin` overrides transitions for its
   sizes; keys it drops stay refused (`RetiredLogKey` for their heads,
   `BadTransition` for their transitions), across restarts when the app
-  stores `LogKeys::replaced`.
+  stores `LogKeys::replaced` (up to `MAX_REPLACED_KEYS`, 256; past that
+  the oldest is forgotten, so a pin never fails for lack of room).
   `LogKeys::restore(shipped, pins, retired, transitions)` rebuilds a
   history after a restart; a lost stored transition or wrong pin lists
   give `StoredHistoryGap` (kind `Caller`).

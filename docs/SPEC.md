@@ -1428,8 +1428,10 @@ to a key the pin dropped, is refused (`BadTransition`), and a head
 signed by a dropped key is `RetiredLogKey`: an app holding a saved head
 such a key signed must drop it and start again. Dropped keys stay
 refused across restarts because the app stores them (`LogKeys::replaced`)
-and passes them back to `restore`. At most 64 are kept; a pin that would
-drop more fails rather than forget one. On restart, `LogKeys::restore`
+and passes them back to `restore`. At most 256 are kept, room for several
+pins that each drop a full history; past that the oldest is forgotten
+(its heads become `UnknownLogKey`) rather than a pin failing, so a thief
+who filled the list cannot block the app's recovery. On restart, `LogKeys::restore`
 skips a stored transition only when a pin replaced its branch (after
 checking its signatures). Any other gap is `StoredHistoryGap`, kind
 `Caller`: storage lost a transition or the app's pin lists are wrong.

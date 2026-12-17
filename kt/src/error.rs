@@ -64,8 +64,7 @@ pub enum Error {
     RetiredKeyStillSigning,
     /// A key transition cannot be applied: it does not follow the newest
     /// key, its start is not after the retiring key's start, it is from or
-    /// to a key a pin replaced, or the key history (or the list of
-    /// replaced keys) is full.
+    /// to a key a pin replaced, or the key history is full.
     BadTransition,
     /// The same retiring log key signed two different transitions: proof,
     /// checkable by anyone, that the key is compromised or the log

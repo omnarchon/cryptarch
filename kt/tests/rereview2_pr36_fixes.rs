@@ -2,7 +2,7 @@
 
 use chacha20::ChaCha20Rng;
 use pqratchet_kt::{
-    Error, ErrorKind, KeyTransition, LogConfig, LogKeys, LogPublicKey, LogSigningKey, MAX_LOG_KEYS, Verifier,
+    Error, ErrorKind, KeyTransition, LogConfig, LogKeys, LogPublicKey, LogSigningKey, MAX_REPLACED_KEYS, Verifier,
 };
 use rand_core::SeedableRng;
 
@@ -73,29 +73,30 @@ fn fix_f2_restore_gap_is_a_caller_error() {
     assert!(ok.replaced().any(|k| k == k2.public()));
 }
 
-/// N1: the list of replaced keys never forgets one; past the limit a pin
-/// or restore fails and nothing changes.
+/// N1 (revised in the third re-review, G1): the replaced-key list never
+/// makes a pin or restore fail. Past `MAX_REPLACED_KEYS` the oldest key is
+/// forgotten, and it fails safe: its heads are `UnknownLogKey`.
 #[test]
-fn fix_n1_replaced_list_refuses_instead_of_evicting() {
+fn fix_n1_replaced_list_never_blocks_a_pin() {
     let mut r = rng(53);
     let k0 = LogSigningKey::generate(&mut r);
-    let retired: Vec<LogPublicKey> =
-        (0..MAX_LOG_KEYS).map(|_| LogSigningKey::generate(&mut r).public().clone()).collect();
-    let mut keys = LogKeys::restore(k0.public().clone(), &[], &retired, &[]).expect("full list");
-    assert_eq!(keys.replaced().count(), MAX_LOG_KEYS);
+    let retired: Vec<LogSigningKey> = (0..=MAX_REPLACED_KEYS).map(|_| LogSigningKey::generate(&mut r)).collect();
+    let pubs: Vec<LogPublicKey> = retired.iter().map(|k| k.public().clone()).collect();
+    let mut keys = LogKeys::restore(k0.public().clone(), &[], &pubs, &[]).expect("over the cap still restores");
+    assert_eq!(keys.replaced().count(), MAX_REPLACED_KEYS);
+    // The oldest was forgotten, the newest kept.
+    let oldest = retired[0].sign_head(10, &[1; 32], &mut r).expect("h");
+    let newest = retired[MAX_REPLACED_KEYS].sign_head(10, &[1; 32], &mut r).expect("h");
+    assert_eq!(keys.verify_head(&oldest), Err(Error::UnknownLogKey));
+    assert_eq!(keys.verify_head(&newest), Err(Error::RetiredLogKey));
 
-    let mut too_many = retired.clone();
-    too_many.push(LogSigningKey::generate(&mut r).public().clone());
-    assert_eq!(LogKeys::restore(k0.public().clone(), &[], &too_many, &[]), Err(Error::BadTransition));
-
-    // A pin that would drop one more key is refused, unchanged.
+    // A pin that drops one more key still works and keeps the list at the cap.
     let k1 = LogSigningKey::generate(&mut r);
     keys.apply(&k0.transition_to(&k1, 50, &mut r).expect("t")).expect("apply");
-    let before = keys.clone();
-    assert_eq!(keys.pin(50, LogSigningKey::generate(&mut r).public().clone()), Err(Error::BadTransition));
-    assert_eq!(keys, before);
-    // A pin that drops nothing still works.
-    keys.pin(60, LogSigningKey::generate(&mut r).public().clone()).expect("drops nothing");
+    keys.pin(50, LogSigningKey::generate(&mut r).public().clone()).expect("pin");
+    assert_eq!(keys.replaced().count(), MAX_REPLACED_KEYS);
+    let k1_head = k1.sign_head(60, &[2; 32], &mut r).expect("h");
+    assert_eq!(keys.verify_head(&k1_head), Err(Error::RetiredLogKey));
 }
 
 /// N3: the pair `evidence_for` returns checks on its own, without a key
@@ -133,4 +134,61 @@ fn fix_n3_evidence_checks_standalone() {
     let mut tampered = t.clone();
     tampered.start_size = 60;
     assert!(!tampered.proves_out_of_range(k0.public(), &mid_new));
+}
+
+/// Third re-review N2: `proves_out_of_range` checks that `from` is the key
+/// the transition names. A key that signed a body naming another key's id,
+/// and a head under that id, proves nothing when passed as `from`.
+#[test]
+fn fix_proves_out_of_range_checks_from_id() {
+    let mut r = rng(55);
+    let k0 = LogSigningKey::generate(&mut r);
+    let k1 = LogSigningKey::generate(&mut r);
+    let other = LogSigningKey::generate(&mut r);
+    let other_pair = pqratchet::IdentityKeyPair::from_secret_bytes(&other.to_secret_bytes()[8..]).expect("pair");
+    // `other` and k1 sign a transition that names k0 as the retiring key.
+    let mut t = k0.transition_to(&k1, 50, &mut r).expect("t");
+    let body = KeyTransition::tbs(k0.public().id(), 50, k1.public());
+    t.old_signature = other_pair.sign_tree_head(&body, &mut r).expect("sig");
+    // ...and a head of size 60 under k0's id.
+    let head0 = k0.sign_head(60, &[6; 32], &mut r).expect("h");
+    let mut head = head0.clone();
+    head.signature =
+        other_pair.sign_tree_head(&pqratchet_kt::TreeHead::tbs(60, &head0.root, &head0.key_id), &mut r).expect("sig");
+    // Every signature verifies under `other`, but `other` is not k0.
+    assert!(!t.proves_out_of_range(other.public(), &head));
+}
+
+/// Third re-review G1: a thief who filled the history before the first
+/// rescue pin cannot make a second rescue pin, or the restore that applies
+/// it, fail.
+#[test]
+fn fix_second_rescue_pin_after_full_history() {
+    fn chain(keys: &mut LogKeys, from: &LogSigningKey, start: u64, n: usize, r: &mut ChaCha20Rng) {
+        let mut cur = LogSigningKey::generate(r);
+        keys.apply(&from.transition_to(&cur, start, r).expect("t")).expect("apply");
+        for i in 1..n {
+            let next = LogSigningKey::generate(r);
+            keys.apply(&cur.transition_to(&next, start + i as u64, r).expect("t")).expect("apply");
+            cur = next;
+        }
+    }
+    let mut r = rng(56);
+    let k0 = LogSigningKey::generate(&mut r);
+    let mut keys = LogKeys::new(k0.public().clone());
+    chain(&mut keys, &k0, 10, pqratchet_kt::MAX_LOG_KEYS - 1, &mut r);
+    let rescue1 = LogSigningKey::generate(&mut r);
+    keys.pin(10, rescue1.public().clone()).expect("first rescue pin");
+    chain(&mut keys, &rescue1, 500, 2, &mut r);
+    let stored: Vec<KeyTransition> = keys.transitions().cloned().collect();
+    let retired: Vec<LogPublicKey> = keys.replaced().cloned().collect();
+
+    let rescue2 = LogSigningKey::generate(&mut r);
+    keys.pin(500, rescue2.public().clone()).expect("second rescue pin");
+    assert_eq!(keys.current(), rescue2.public());
+    assert_eq!(keys.replaced().count(), pqratchet_kt::MAX_LOG_KEYS + 1);
+
+    let pins = [(10u64, rescue1.public().clone()), (500u64, rescue2.public().clone())];
+    let restored = LogKeys::restore(k0.public().clone(), &pins, &retired, &stored).expect("restore");
+    assert_eq!(restored, keys);
 }

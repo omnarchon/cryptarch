@@ -35,6 +35,12 @@ pub const MAX_LOG_KEYS: usize = 64;
 /// Most transitions a [`GossipHead`] carries: a full key history.
 pub const MAX_GOSSIP_TRANSITIONS: usize = MAX_LOG_KEYS - 1;
 
+/// The most keys [`LogKeys::replaced`] holds: room for several pins that
+/// each drop a full history. Past it the oldest is forgotten (its heads
+/// become [`Error::UnknownLogKey`] again) rather than a pin failing, so a
+/// thief who filled the list cannot block the app's recovery.
+pub const MAX_REPLACED_KEYS: usize = 4 * MAX_LOG_KEYS;
+
 /// A log's public signing key: a hybrid Ed25519 + ML-DSA-65 key (SPEC
 /// §26.1). Ship it with the app.
 #[derive(Clone, PartialEq, Eq)]
@@ -308,8 +314,8 @@ struct KeyEntry {
 pub struct LogKeys {
     entries: Vec<KeyEntry>,
     /// Keys an app pin replaced (dropped from `entries`), newest last, at
-    /// most [`MAX_LOG_KEYS`] (a pin that would pass that fails instead of
-    /// forgetting the oldest). Heads they sign are refused as
+    /// most [`MAX_REPLACED_KEYS`] (past that the oldest is forgotten, so a
+    /// pin never fails for lack of room). Heads they sign are refused as
     /// [`Error::RetiredLogKey`], and transitions from or to them as
     /// [`Error::BadTransition`].
     replaced: Vec<LogPublicKey>,
@@ -366,17 +372,20 @@ impl LogKeys {
         self.replaced.iter()
     }
 
-    /// Never forgets a key: past [`MAX_LOG_KEYS`] it fails, so the key
-    /// stays refused rather than becoming unknown again.
-    fn add_replaced(&mut self, key: LogPublicKey) -> Result<()> {
+    /// Past [`MAX_REPLACED_KEYS`] the oldest key is forgotten. Never fails:
+    /// a pin is the app's way to recover from a stolen log key, and a thief
+    /// who filled this list must not be able to block it. A forgotten key
+    /// still fails safe: its heads are [`Error::UnknownLogKey`], a
+    /// transition from it does not apply (it is not in the history), and
+    /// a transition to it needs the current key's signature.
+    fn add_replaced(&mut self, key: LogPublicKey) {
         if self.is_replaced(&key.id) {
-            return Ok(());
+            return;
         }
-        if self.replaced.len() >= MAX_LOG_KEYS {
-            return Err(Error::BadTransition);
+        if self.replaced.len() >= MAX_REPLACED_KEYS {
+            self.replaced.remove(0);
         }
         self.replaced.push(key);
-        Ok(())
     }
 
     fn check_new(&self, start_size: u64, key: &LogPublicKey) -> Result<()> {
@@ -406,9 +415,10 @@ impl LogKeys {
     ///
     /// [`Error::BadTransition`] if `start_size` is not above the start of
     /// the shipped key or of an earlier pin, the key is already in the
-    /// (remaining) history or was replaced, the history is full
-    /// ([`MAX_LOG_KEYS`]), or the keys replaced so far would pass
-    /// [`MAX_LOG_KEYS`]. Nothing changes on error.
+    /// (remaining) history or was replaced, or the history is full
+    /// ([`MAX_LOG_KEYS`]). Nothing changes on error. A full
+    /// [`LogKeys::replaced`] list never makes a pin fail (see
+    /// [`MAX_REPLACED_KEYS`]).
     ///
     /// A pin never replaces an earlier pin here. A release that moves a
     /// pin lower does so in [`LogKeys::restore`]: it lists the new pin in
@@ -421,7 +431,7 @@ impl LogKeys {
         let mut next = Self { entries: self.entries[..keep].to_vec(), replaced: self.replaced.clone() };
         next.check_new(start_size, &key)?;
         for e in &self.entries[keep..] {
-            next.add_replaced(e.key.clone())?;
+            next.add_replaced(e.key.clone());
         }
         next.entries.push(KeyEntry { start_size, key, via: None });
         *self = next;
@@ -437,7 +447,12 @@ impl LogKeys {
     ///   saved in the same record as the transitions, plus any key an
     ///   earlier release pinned that a lower pin in `pins` now replaces
     ///   (from code: move such a pin from `pins` to here; left in `pins`
-    ///   it stays in force after the lower pin instead of being replaced);
+    ///   it stays in force after the lower pin instead of being replaced).
+    ///   `restore` can only catch a pin missing from both lists when a
+    ///   stored transition comes from it ([`Error::StoredHistoryGap`]);
+    ///   with none, the old pin is simply forgotten and its heads are
+    ///   [`Error::UnknownLogKey`] rather than [`Error::RetiredLogKey`].
+    ///   Past [`MAX_REPLACED_KEYS`] the oldest are forgotten;
     /// * `transitions`: those stored from [`LogKeys::transitions`].
     ///
     /// Pins and transitions are applied in order of their start, pins
@@ -453,9 +468,7 @@ impl LogKeys {
     ///   Storage lost a transition or the pin lists are wrong; fetching
     ///   cannot help. Drop the stored transitions and saved head, restore
     ///   with `transitions` empty, and start with [`crate::Verifier::new`].
-    /// * [`Error::BadTransition`] if `retired` holds more than
-    ///   [`MAX_LOG_KEYS`] keys; otherwise as [`LogKeys::pin`] and
-    ///   [`LogKeys::apply`].
+    /// * Otherwise as [`LogKeys::pin`] and [`LogKeys::apply`].
     pub fn restore(
         initial: LogPublicKey,
         pins: &[(u64, LogPublicKey)],
@@ -476,7 +489,7 @@ impl LogKeys {
         let mut keys = Self::new(initial);
         for k in retired {
             if !keys.knows(&k.id) && !pins.iter().any(|(_, p)| p.id == k.id) {
-                keys.add_replaced(k.clone())?;
+                keys.add_replaced(k.clone());
             }
         }
         for step in steps {
@@ -486,7 +499,7 @@ impl LogKeys {
                     Some(from) => {
                         t.verify(&from)?;
                         if !keys.knows(&t.to.id) {
-                            keys.add_replaced(t.to.clone())?;
+                            keys.add_replaced(t.to.clone());
                         }
                     }
                     None => keys.apply(t).map_err(|e| match e {
