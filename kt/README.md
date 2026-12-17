@@ -14,9 +14,13 @@ for Alice:
   key she never published appears: `Monitor`. Her app must also warn if
   monitoring falls behind (`Monitor::checked_through_ms`).
 - **Clients and auditors** check that everyone sees the same log:
-  `Verifier::check_peer_head`, `compare_heads`, `Auditor`.
+  `Verifier::check_gossip`, `compare_heads`, `Auditor::vouch_gossip`.
 
-Log signatures are hybrid Ed25519 + ML-DSA-65. The design follows the
+Log signatures are hybrid Ed25519 + ML-DSA-65, by a dedicated
+`LogSigningKey` that can never double as a user identity. Every tree head
+names its key, and a log rotates keys with a `KeyTransition` signed by the
+old and the new key; clients keep the key history in `LogKeys` (SPEC
+§27.12). The design follows the
 shape of IETF KEYTRANS, with the differences listed in
 [SPEC §27](../docs/SPEC.md#27-key-transparency-v2-roadmap-phase-4); the
 largest is that labels are not hidden behind a VRF. Clients must derive
@@ -38,5 +42,9 @@ there (unlogged fake key, logged fake key then reverted, same-version
 swap, removal, squatting, split view, rollback, stale answers, forged
 heads and proofs, frozen or stalled monitoring) and checks that a client
 catches it, plus regression tests for the PR 5 review.
+`tests/key_rotation.rs` covers key rotation: clients, monitors and
+auditors following a rotation, persistence, a retired key that keeps
+signing, two transitions from one key, malformed transitions and keys
+pinned by an app update.
 
 Licensed under Apache-2.0 or MIT, at your option.

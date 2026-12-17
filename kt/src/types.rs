@@ -9,6 +9,7 @@ use pqratchet::keys::IdentitySignature;
 use crate::codec::{Reader, put_bytes16, put_hashes, put_u16, put_u32, put_u64};
 use crate::error::{Error, Result};
 use crate::hash::{Hash, log_leaf, sha256};
+use crate::log_key::{LogKeyId, LogKeys};
 use crate::prefix_tree::PrefixProof;
 
 /// Ciphersuite number signed into every tree head: SHA-256 trees, hybrid
@@ -16,7 +17,8 @@ use crate::prefix_tree::PrefixProof;
 pub const CIPHERSUITE: u16 = 0xF001;
 
 /// Version byte at the start of every encoded message (SPEC §27.6).
-pub const WIRE_VERSION: u8 = 1;
+/// 2: tree heads carry the signing key's id (SPEC §27.12).
+pub const WIRE_VERSION: u8 = 2;
 
 /// Read and check the version byte.
 pub(crate) fn read_version(r: &mut Reader<'_>) -> Result<()> {
@@ -38,7 +40,7 @@ pub(crate) fn read_identity(r: &mut Reader<'_>) -> Result<IdentityKey> {
 /// Longest label, in bytes.
 pub const MAX_LABEL_LEN: usize = 255;
 
-const TBS_LABEL: &[u8] = b"pqratchet_kt_v1_TreeHead";
+const TBS_LABEL: &[u8] = b"pqratchet_kt_v2_TreeHead";
 const INDEX_LABEL: &[u8] = b"pqratchet_kt_v1_SearchKey";
 const COMMIT_LABEL: &[u8] = b"pqratchet_kt_v1_Commitment";
 
@@ -102,55 +104,49 @@ pub struct TreeHead {
     pub tree_size: u64,
     /// Log tree root.
     pub root: Hash,
-    /// Hybrid signature by the log key over [`TreeHead::tbs`].
+    /// Id of the log key that signed it ([`crate::LogPublicKey::id`]).
+    pub key_id: LogKeyId,
+    /// Hybrid signature by that key over [`TreeHead::tbs`].
     pub signature: IdentitySignature,
 }
 
 impl TreeHead {
     /// The signed body:
-    /// `"pqratchet_kt_v1_TreeHead" || u16 ciphersuite || u64 tree_size || root`.
+    /// `"pqratchet_kt_v2_TreeHead" || u16 ciphersuite || key_id || u64 tree_size || root`.
     /// (The hybrid signature itself also covers `Enc(log key)`.)
-    pub fn tbs(tree_size: u64, root: &Hash) -> Vec<u8> {
-        let mut m = Vec::with_capacity(TBS_LABEL.len() + 2 + 8 + 32);
+    pub fn tbs(tree_size: u64, root: &Hash, key_id: &LogKeyId) -> Vec<u8> {
+        let mut m = Vec::with_capacity(TBS_LABEL.len() + 2 + 32 + 8 + 32);
         m.extend_from_slice(TBS_LABEL);
         put_u16(&mut m, CIPHERSUITE);
+        m.extend_from_slice(key_id);
         put_u64(&mut m, tree_size);
         m.extend_from_slice(root);
         m
     }
 
-    /// Check the signature under `log_key`.
+    /// Check the signature: the head must name the key that `keys` says
+    /// signs heads of its size.
     ///
     /// # Errors
     ///
-    /// [`Error::ClassicLogKey`] or [`Error::BadSignature`].
-    pub fn verify(&self, log_key: &IdentityKey) -> Result<()> {
-        if !log_key.is_hybrid() {
-            return Err(Error::ClassicLogKey);
-        }
-        if self.tree_size == 0 {
-            return Err(Error::BadSignature);
-        }
-        log_key
-            .verify(
-                pqratchet::keys::Purpose::TransparencyTreeHead,
-                &Self::tbs(self.tree_size, &self.root),
-                &self.signature,
-            )
-            .map_err(|_| Error::BadSignature)
+    /// As [`LogKeys::verify_head`].
+    pub fn verify(&self, keys: &LogKeys) -> Result<()> {
+        keys.verify_head(self)
     }
 
     pub(crate) fn write(&self, out: &mut Vec<u8>) {
         put_u64(out, self.tree_size);
         out.extend_from_slice(&self.root);
+        out.extend_from_slice(&self.key_id);
         put_bytes16(out, &self.signature.to_bytes());
     }
 
-    pub(crate) fn read(r: &mut Reader<'_>, log_key: &IdentityKey) -> Result<Self> {
+    pub(crate) fn read(r: &mut Reader<'_>, keys: &LogKeys) -> Result<Self> {
         let tree_size = r.u64()?;
         let root = r.hash()?;
-        let signature = log_key.signature_from_slice(r.bytes16()?).map_err(|_| Error::Decode)?;
-        Ok(Self { tree_size, root, signature })
+        let key_id = r.hash()?;
+        let signature = keys.any().read_signature(r.bytes16()?)?;
+        Ok(Self { tree_size, root, key_id, signature })
     }
 
     /// Encode for gossip with other clients or auditors.
@@ -160,15 +156,16 @@ impl TreeHead {
         out
     }
 
-    /// Decode a tree head signed by `log_key` (the signature is not checked).
+    /// Decode a tree head of the log with key history `keys` (the
+    /// signature is not checked).
     ///
     /// # Errors
     ///
     /// [`Error::Decode`].
-    pub fn from_bytes(bytes: &[u8], log_key: &IdentityKey) -> Result<Self> {
+    pub fn from_bytes(bytes: &[u8], keys: &LogKeys) -> Result<Self> {
         let mut r = Reader::new(bytes);
         read_version(&mut r)?;
-        let h = Self::read(&mut r, log_key)?;
+        let h = Self::read(&mut r, keys)?;
         r.finish()?;
         Ok(h)
     }
@@ -263,8 +260,8 @@ impl HeadUpdate {
         self.head.write(out);
         put_hashes(out, &self.consistency);
     }
-    pub(crate) fn read(r: &mut Reader<'_>, log_key: &IdentityKey) -> Result<Self> {
-        Ok(Self { head: TreeHead::read(r, log_key)?, consistency: r.hashes()? })
+    pub(crate) fn read(r: &mut Reader<'_>, keys: &LogKeys) -> Result<Self> {
+        Ok(Self { head: TreeHead::read(r, keys)?, consistency: r.hashes()? })
     }
 }
 
@@ -332,16 +329,16 @@ impl SearchResponse {
         out
     }
 
-    /// Decode an answer from the log with key `log_key`.
+    /// Decode an answer from the log with key history `keys`.
     ///
     /// # Errors
     ///
     /// [`Error::Decode`].
-    pub fn from_bytes(bytes: &[u8], log_key: &IdentityKey) -> Result<Self> {
+    pub fn from_bytes(bytes: &[u8], keys: &LogKeys) -> Result<Self> {
         let mut r = Reader::new(bytes);
         read_version(&mut r)?;
         let v = Self {
-            update: HeadUpdate::read(&mut r, log_key)?,
+            update: HeadUpdate::read(&mut r, keys)?,
             entry: LogEntry::read(&mut r)?,
             entry_proof: r.hashes()?,
             lookup: Lookup::read(&mut r)?,
@@ -369,15 +366,15 @@ impl MonitorResponse {
         out
     }
 
-    /// Decode an answer from the log with key `log_key`.
+    /// Decode an answer from the log with key history `keys`.
     ///
     /// # Errors
     ///
     /// [`Error::Decode`].
-    pub fn from_bytes(bytes: &[u8], log_key: &IdentityKey) -> Result<Self> {
+    pub fn from_bytes(bytes: &[u8], keys: &LogKeys) -> Result<Self> {
         let mut r = Reader::new(bytes);
         read_version(&mut r)?;
-        let update = HeadUpdate::read(&mut r, log_key)?;
+        let update = HeadUpdate::read(&mut r, keys)?;
         let start = r.u64()?;
         let n = r.u32()?;
         if n > MAX_ENTRIES {
@@ -408,15 +405,15 @@ impl AuditResponse {
         out
     }
 
-    /// Decode an answer from the log with key `log_key`.
+    /// Decode an answer from the log with key history `keys`.
     ///
     /// # Errors
     ///
     /// [`Error::Decode`].
-    pub fn from_bytes(bytes: &[u8], log_key: &IdentityKey) -> Result<Self> {
+    pub fn from_bytes(bytes: &[u8], keys: &LogKeys) -> Result<Self> {
         let mut r = Reader::new(bytes);
         read_version(&mut r)?;
-        let head = TreeHead::read(&mut r, log_key)?;
+        let head = TreeHead::read(&mut r, keys)?;
         let start = r.u64()?;
         let n = r.u32()?;
         if n > MAX_ENTRIES {
@@ -468,7 +465,7 @@ mod vectors {
                 LogEntry { timestamp_ms: 3, prefix_root: [3; 32] }.leaf_hash(),
             ])),
             hex(&build::root(&[([0x00; 32], [1; 32]), ([0x80; 32], [2; 32])], &empty_hashes())),
-            hex(&TreeHead::tbs(3, &[9; 32])),
+            hex(&TreeHead::tbs(3, &[9; 32], &[4; 32])),
         ];
         let want = [
             "cff12af99be0e4d9c156f551324c77f98a3180c11e82f8cbabe7d6a7577dbe86",
@@ -476,7 +473,7 @@ mod vectors {
             "cd79c8a48e07b8bb22867112887b9119fae6c630fde88aef82c0ab4a4a73ed68",
             "e3178708ea9f9135c540d0dd5581d6494c8ba6ab1ec8887580bae1ce347f0abe",
             "899fa99e16fbe3ab499599fd8ae2e2e82f3baadac92c588ebfde81de194b1f1a",
-            "7071726174636865745f6b745f76315f5472656548656164f00100000000000000030909090909090909090909090909090909090909090909090909090909090909",
+            "7071726174636865745f6b745f76325f5472656548656164f001040404040404040404040404040404040404040404040404040404040404040400000000000000030909090909090909090909090909090909090909090909090909090909090909",
         ];
         assert_eq!(got.iter().map(|s| s.as_str()).collect::<Vec<_>>(), want);
     }

@@ -62,6 +62,42 @@ All notable changes are listed here. The format follows
   members, concurrent commits and a 1,000-member group; measured sizes
   (a key package is about 14 KB, an application message about 2.6 KB).
 
+### Changed (breaking, key transparency): log signing keys and rotation (SPEC §27.12, issue #24)
+- **Dedicated log key.** `pqratchet-kt` logs sign with `LogSigningKey`, which
+  can only sign tree heads and key transitions; its stored secret has a
+  `PQKTLOG1` prefix, so it cannot be loaded as a user identity, or the
+  reverse. Clients hold `LogPublicKey` (always hybrid).
+- **Key id in tree heads** (wire version 2): heads carry
+  `key_id = SHA-256("pqratchet_kt_v2_LogKeyId" || Enc(key))`, also signed
+  in `TreeHeadTBS` (label now `pqratchet_kt_v2_TreeHead`).
+- **Rotation.** `KeyTransition`, signed by the old and the new key, hands
+  heads from a given tree size on to the new key; `LogKeys` holds a
+  client's key history (`apply`, `pin` for keys shipped in an app update,
+  `transitions` to persist). `Verifier::add_transition`,
+  `Auditor::add_transition`, `ReferenceLog::rotate_key / transitions`.
+  New errors: `UnknownLogKey` (transient), `RetiredLogKey`,
+  `BadTransition`, `ConflictingTransition` and `RetiredKeyStillSigning`
+  (evidence: a key signed a head outside the range a transition it signed
+  gave it; `LogKeys::evidence_for` returns that transition).
+- **Gossip carries transitions.** `GossipHead` (a head plus the sender's
+  transitions), `Verifier::gossip / check_gossip / check_peer_gossip` and
+  `Auditor::vouch_gossip`, so a log that forks its key history, or rotates
+  for only some clients, is caught. `Verifier::check_peer_head` is
+  deprecated.
+- **Pins and restore.** `LogKeys::pin` overrides transitions for its
+  sizes; keys it drops stay refused (`RetiredLogKey` for their heads,
+  `BadTransition` for their transitions), across restarts when the app
+  stores `LogKeys::replaced` (up to `MAX_REPLACED_KEYS`, 256; past that
+  the oldest is forgotten, so a pin never fails for lack of room).
+  `LogKeys::restore(shipped, pins, retired, transitions)` rebuilds a
+  history after a restart; a lost stored transition or wrong pin lists
+  give `StoredHistoryGap` (kind `Caller`).
+  `KeyTransition::proves_out_of_range` checks `RetiredKeyStillSigning`
+  evidence without a key history.
+- API: `LogConfig { keys }` replaces `log_key`; `LogConfig::new`,
+  `Verifier::new`, `Auditor::new` and `ReferenceLog::new` no longer fail;
+  decoders and `compare_heads` take `&LogKeys`.
+
 ### Added: key transparency (v2 roadmap, Phase 4; SPEC §27)
 - **New crate `pqratchet-kt`** (`kt/`, not published yet): a client-side
   verifier for a key-transparency log of hybrid identity keys. Search

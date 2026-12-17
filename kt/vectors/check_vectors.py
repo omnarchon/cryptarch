@@ -42,8 +42,9 @@ def compute():
     out.append(H(b"\x11", single(bytes(32), bytes([1]) * 32, 1),
                  single(bytes([0x80]) * 32, bytes([2]) * 32, 1)).hex())
     # TreeHeadTBS (SPEC §27.5).
-    out.append((b"pqratchet_kt_v1_TreeHead" + (0xF001).to_bytes(2, "big") + (3).to_bytes(8, "big")
-                + bytes([9]) * 32).hex())
+    # key_id = 04..04, tree_size = 3, root = 09..09.
+    out.append((b"pqratchet_kt_v2_TreeHead" + (0xF001).to_bytes(2, "big") + bytes([4]) * 32
+                + (3).to_bytes(8, "big") + bytes([9]) * 32).hex())
     return out
 
 

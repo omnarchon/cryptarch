@@ -8,11 +8,12 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::fmt;
 
-use pqratchet::{IdentityKey, IdentityKeyPair};
+use pqratchet::IdentityKey;
 use rand_core::CryptoRng;
 
 use crate::error::{Error, Result};
 use crate::hash::Hash;
+use crate::log_key::{KeyTransition, LogKeys, LogPublicKey, LogSigningKey};
 use crate::log_tree::{build, root};
 use crate::prefix_tree::{build as pt, empty_hashes};
 use crate::types::{
@@ -30,7 +31,9 @@ struct Value {
 
 /// An in-memory key-transparency log.
 pub struct ReferenceLog {
-    key: IdentityKeyPair,
+    key: LogSigningKey,
+    /// Every key the log has used, and the transitions between them.
+    keys: LogKeys,
     /// Current (unsealed) state: search key -> value.
     current: BTreeMap<Hash, Value>,
     /// State as of each sealed entry.
@@ -49,15 +52,9 @@ impl fmt::Debug for ReferenceLog {
 
 impl ReferenceLog {
     /// A new, empty log signing with `key`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::ClassicLogKey`] if `key` is not hybrid.
-    pub fn new(key: IdentityKeyPair) -> Result<Self> {
-        if !key.is_hybrid() {
-            return Err(Error::ClassicLogKey);
-        }
-        Ok(Self {
+    pub fn new(key: LogSigningKey) -> Self {
+        Self {
+            keys: LogKeys::new(key.public().clone()),
             key,
             current: BTreeMap::new(),
             epochs: Vec::new(),
@@ -65,22 +62,57 @@ impl ReferenceLog {
             leaves: Vec::new(),
             heads: Vec::new(),
             empty: empty_hashes(),
-        })
+        }
     }
 
-    /// The log's public key, for clients' [`crate::LogConfig`].
-    pub fn public_key(&self) -> &IdentityKey {
+    /// The log's current public key. Clients ship with the first one, for
+    /// [`crate::LogConfig::new`].
+    pub fn public_key(&self) -> &LogPublicKey {
         self.key.public()
+    }
+
+    /// The log's whole key history.
+    pub fn keys(&self) -> &LogKeys {
+        &self.keys
+    }
+
+    /// Move to signing key `next` from the next sealed entry on, and
+    /// return the transition (also kept for [`ReferenceLog::transitions`]).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadTransition`] if `next` was used by this log before, if
+    /// no entry has been sealed yet (the first head must be signed by the
+    /// shipped key), or if the log already rotated since its last seal.
+    pub fn rotate_key<R: CryptoRng + ?Sized>(&mut self, next: LogSigningKey, rng: &mut R) -> Result<KeyTransition> {
+        let t = self.key.transition_to(&next, self.size() + 1, rng)?;
+        self.keys.apply(&t)?;
+        self.key = next;
+        Ok(t)
+    }
+
+    /// Answer "how did the log move on from key `from`?": every transition
+    /// after it, oldest first. Empty if `from` is the current key.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownLogKey`] if `from` was never this log's key.
+    pub fn transitions(&self, from: &crate::LogKeyId) -> Result<Vec<KeyTransition>> {
+        if !self.keys.knows(from) {
+            return Err(Error::UnknownLogKey);
+        }
+        Ok(self.keys.transitions().skip_while(|t| t.from != *from).cloned().collect())
     }
 
     /// An exact copy of this log, including its signing key. Tests use it
     /// to play a log that shows different clients different histories.
     #[cfg(feature = "test-util")]
     pub fn fork(&self) -> Self {
-        let key = IdentityKeyPair::from_secret_bytes(&self.key.to_secret_bytes())
+        let key = LogSigningKey::from_secret_bytes(&self.key.to_secret_bytes())
             .unwrap_or_else(|_| unreachable!("a key's own encoding always parses"));
         Self {
             key,
+            keys: self.keys.clone(),
             current: self.current.clone(),
             epochs: self.epochs.clone(),
             entries: self.entries.clone(),
@@ -154,8 +186,7 @@ impl ReferenceLog {
         self.epochs.push(self.current.clone());
         let tree_size = self.entries.len() as u64;
         let r = root(&self.leaves);
-        let signature = self.key.sign_tree_head(&TreeHead::tbs(tree_size, &r), rng).map_err(|_| Error::BadSignature)?;
-        let head = TreeHead { tree_size, root: r, signature };
+        let head = self.key.sign_head(tree_size, &r, rng)?;
         self.heads.push(head.clone());
         Ok(head)
     }

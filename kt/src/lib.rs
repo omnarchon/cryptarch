@@ -17,14 +17,16 @@
 //!   must also warn if monitoring falls behind
 //!   ([`Monitor::checked_through_ms`]), since a log can stop answering.
 //! * Clients and auditors check that everyone sees the same log
-//!   ([`Verifier::check_peer_head`], [`Auditor`]), so the server cannot
+//!   ([`Verifier::check_gossip`], [`Auditor`]), so the server cannot
 //!   show Bob one log and Alice another.
 //!
 //! The structure follows the IETF KEYTRANS working group's design: a log
 //! tree whose entries are prefix-tree roots, signed tree heads, and
 //! commitments to values. It is a deliberately smaller subset; SPEC §27
 //! lists every difference. The log's signatures are hybrid Ed25519 +
-//! ML-DSA-65, like pqratchet identities.
+//! ML-DSA-65, by a dedicated [`LogSigningKey`] that is never a user
+//! identity; every tree head names its key, and a log rotates keys with a
+//! [`KeyTransition`] signed by both the old and the new key.
 //!
 //! This crate is the client side plus a reference log
 //! ([`reference::ReferenceLog`], feature `reference-log`) for tests.
@@ -38,6 +40,7 @@ extern crate alloc;
 mod codec;
 mod error;
 mod hash;
+mod log_key;
 mod log_tree;
 mod prefix_tree;
 pub mod status;
@@ -49,6 +52,10 @@ pub mod reference;
 
 pub use error::{Error, ErrorKind, Result};
 pub use hash::Hash;
+pub use log_key::{
+    GossipHead, KeyTransition, LogKeyId, LogKeys, LogPublicKey, LogSigningKey, MAX_GOSSIP_TRANSITIONS, MAX_LOG_KEYS,
+    MAX_REPLACED_KEYS,
+};
 pub use prefix_tree::PrefixProof;
 pub use status::{ContactVerification, LogCheck};
 pub use types::{

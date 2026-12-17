@@ -44,6 +44,40 @@ pub enum Error {
     /// consistency proof. Not proof of anything yet; ask the log or an
     /// auditor for the proof.
     Unproven,
+    /// A tree head or key transition names a log key this client does not
+    /// know yet. Fetch the log's key transitions from the newest key the
+    /// client knows, apply them, and retry.
+    UnknownLogKey,
+    /// A tree head is signed by a log key that does not sign heads of
+    /// that size, and this is not provable to others: the key's range was
+    /// set by an app pin, the head's signature does not verify, or the key
+    /// is one a pin replaced (drop a saved head it signed). When a signed
+    /// transition set the range, the error is
+    /// [`Error::RetiredKeyStillSigning`] instead.
+    RetiredLogKey,
+    /// A tree head is validly signed by a log key outside the range that
+    /// a transition signed by the same key gave it: a retired key still
+    /// signing, or a new key signing before its start. Proof, checkable by
+    /// anyone, that the key is compromised or the log equivocated (for
+    /// example rotated for only some clients). Keep the head and
+    /// [`crate::LogKeys::evidence_for`].
+    RetiredKeyStillSigning,
+    /// A key transition cannot be applied: it does not follow the newest
+    /// key, its start is not after the retiring key's start, it is from or
+    /// to a key a pin replaced, or the key history is full.
+    BadTransition,
+    /// The same retiring log key signed two different transitions: proof,
+    /// checkable by anyone, that the key is compromised or the log
+    /// equivocated. Keep both.
+    ConflictingTransition,
+    /// [`crate::LogKeys::restore`] found a stored transition from a key
+    /// that is neither in the rebuilt history nor known to be replaced:
+    /// storage lost a transition, or the app's pin lists are wrong (a pin
+    /// that a lower pin replaced must move from `pins` to `retired`).
+    /// Fetching cannot fix it. Drop the stored transitions and the saved
+    /// head, restore from the app's own pins only, and start again with
+    /// [`crate::Verifier::new`].
+    StoredHistoryGap,
 }
 
 /// What kind of problem an [`Error`] is, for deciding what to tell the user.
@@ -69,16 +103,20 @@ impl Error {
     /// What kind of problem this is.
     pub fn kind(self) -> ErrorKind {
         match self {
-            Error::Fork | Error::UnexpectedValue => ErrorKind::Evidence,
+            Error::Fork | Error::UnexpectedValue | Error::ConflictingTransition | Error::RetiredKeyStillSigning => {
+                ErrorKind::Evidence
+            }
             Error::Decode
             | Error::BadSignature
             | Error::Inconsistent
             | Error::BadInclusion
             | Error::BadPrefixProof
-            | Error::BadRange => ErrorKind::Misbehaviour,
-            Error::Rollback | Error::Unproven => ErrorKind::Transient,
+            | Error::BadRange
+            | Error::RetiredLogKey
+            | Error::BadTransition => ErrorKind::Misbehaviour,
+            Error::Rollback | Error::Unproven | Error::UnknownLogKey => ErrorKind::Transient,
             Error::Stale | Error::BadTimestamp => ErrorKind::Clock,
-            Error::InvalidLabel | Error::ClassicLogKey => ErrorKind::Caller,
+            Error::InvalidLabel | Error::ClassicLogKey | Error::StoredHistoryGap => ErrorKind::Caller,
         }
     }
 
@@ -105,6 +143,12 @@ impl fmt::Display for Error {
             Error::UnexpectedValue => "log holds a key the owner never published",
             Error::Fork => "log signed two different trees of the same size",
             Error::Unproven => "no valid proof that two tree heads are consistent",
+            Error::UnknownLogKey => "tree head is signed by a log key not known yet",
+            Error::RetiredLogKey => "tree head is signed by a log key not valid for its size",
+            Error::RetiredKeyStillSigning => "log key signed a tree head outside the range it signed for itself",
+            Error::BadTransition => "log key transition does not follow the key history",
+            Error::ConflictingTransition => "log key signed two different transitions",
+            Error::StoredHistoryGap => "stored log key transitions do not follow the app's pins",
         };
         f.write_str(s)
     }
