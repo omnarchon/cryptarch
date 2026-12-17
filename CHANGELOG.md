@@ -16,8 +16,8 @@ All notable changes are listed here. The format follows
   message. No key is reused however often a blob is restored, with or
   without the bindings' save marker, as long as `rng` is fresh. An older
   blob still loses the messages it had already sent (`DuplicateMessage`),
-  and one older than a ratchet step breaks the session (`Decrypt` both
-  ways); keep using the save marker (SPEC §30.3).
+  and one older than a ratchet step of its own (a reply the peer has
+  read) breaks the session (`Decrypt` both ways); keep using the save marker (SPEC §30.3).
 - **Breaking:** `Session::import_encrypted(key, bytes, rng)` takes an RNG.
   `ratchet::Message` and `pq_ratchet::TripleMessage` have a `salt` field.
   New wire kinds `0x08` (salted ratchet message) and `0x09` (salted Triple
@@ -48,7 +48,7 @@ All notable changes are listed here. The format follows
   cause it: replace the session only when the peer's messages keep failing
   with it and none of them decrypts in between.
 - Docs: an older blob is still not harmless. It loses messages, one older
-  than a ratchet step breaks the session, and in the Triple Ratchet so does
+  than a ratchet step of its own breaks the session, and in the Triple Ratchet so does
   one whose ML-KEM exchange the peer has already finished (SPEC §30.3). In
   the Triple Ratchet only the restored side gets a clear error
   (`SessionBehind`, or `Decrypt`): the peer refuses the restored side's

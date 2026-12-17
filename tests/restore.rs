@@ -301,6 +301,46 @@ fn restoring_across_a_ratchet_step_breaks_the_session() {
     }
 }
 
+/// SPEC §30.3: a DH step only the peer took is not a break. Alice is saved,
+/// sends "one", and Bob replies on a new ratchet key. Restored Alice still
+/// holds the key Bob stepped from, so she reads Bob, and Bob reads her. A
+/// message she sends before reading Bob's step reuses the number of "one"
+/// on her old chain and is lost; in the Triple Ratchet the post-quantum
+/// counter of "one" is reused either way. The messages after that are read.
+#[test]
+fn a_dh_step_only_the_peer_took_is_redone_on_restore() {
+    for (name, start) in starts() {
+        for sends_first in [false, true] {
+            let (mut alice, mut bob) = established(start);
+            let key = StorageKey::generate(&mut rng());
+            let backup = save(&alice, &key);
+            bob.decrypt(&alice.encrypt(b"one").expect("enc"), &mut rng()).expect("dec");
+            let r = bob.encrypt(b"two").expect("enc");
+
+            let mut old = restore(&backup, &key);
+            if sends_first {
+                let lost = old.encrypt(b"lost").expect("enc");
+                assert_eq!(bob.decrypt(&lost, &mut rng()), Err(Error::DuplicateMessage), "{name}");
+            }
+            assert_eq!(old.decrypt(&r, &mut rng()).expect("restored Alice redoes Bob's step"), b"two", "{name}");
+            if name == "post-quantum" && !sends_first {
+                // The post-quantum counters run across DH chains, so the
+                // first message on the new chain reuses the number of "one".
+                let lost = old.encrypt(b"lost").expect("enc");
+                assert_eq!(bob.decrypt(&lost, &mut rng()), Err(Error::DuplicateMessage), "{name}");
+            }
+            for i in 0..10 {
+                let m = old.encrypt(format!("a{i}").as_bytes()).expect("enc");
+                let got = bob.decrypt(&m, &mut rng()).expect("Bob reads restored Alice");
+                assert_eq!(got, format!("a{i}").as_bytes(), "{name}");
+                let m = bob.encrypt(format!("b{i}").as_bytes()).expect("enc");
+                let got = old.decrypt(&m, &mut rng()).expect("restored Alice reads Bob");
+                assert_eq!(got, format!("b{i}").as_bytes(), "{name}");
+            }
+        }
+    }
+}
+
 /// Review of PR #37, M3 (SPEC §30.6): Bob restores a save from the middle of
 /// an ML-KEM exchange (36 of Alice's 37 key chunks; he had since made a
 /// ciphertext and sent part of it). Before §30.6 Alice had stopped sending

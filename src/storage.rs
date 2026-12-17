@@ -24,7 +24,7 @@
 //! randomness until its next ratchet step (`docs/SPEC.md` §30). But the
 //! messages an older state had already sent are lost (the peer refuses
 //! their numbers as duplicates), and a state older than a ratchet step
-//! cannot talk to the peer at all any more; in the Triple Ratchet, neither
+//! of its own (a reply the peer has read) cannot talk to the peer at all any more; in the Triple Ratchet, neither
 //! can one whose ML-KEM exchange the peer has already finished
 //! ([`Error::SessionBehind`], `docs/SPEC.md` §30.3). In the Triple
 //! Ratchet the peer then refuses the restored state's messages as

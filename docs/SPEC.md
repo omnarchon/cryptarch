@@ -1840,17 +1840,27 @@ was saved:
   anyone else. Messages after them are read normally. (Triple Ratchet: the
   post-quantum counters are rolled back too, so the same number of messages
   is refused again on the restored side's next chain.)
-* **A DH ratchet step.** The restored state's root key is behind the
-  peer's, so neither side can read the other again: every message in both
-  directions fails with `Decrypt`, the error a forged message gets. The
-  session has to be replaced. In the Triple Ratchet the post-quantum checks
-  (§20) run before the DH ratchet, so the errors differ. The restored side
-  gets `SessionBehind` once the peer has finished an ML-KEM exchange it has
-  not, and `Decrypt` otherwise. The peer gets `DuplicateMessage` for the
-  restored side's messages: for every one once their post-quantum epoch is
-  retired, otherwise for as many as the restored side had already sent in
-  that epoch (the post-quantum counters run per epoch, across DH steps),
-  and `Decrypt` after that.
+* **A DH ratchet step by the restored side.** After the save, the restored
+  side replied on a new ratchet key and the peer read that reply. The
+  restored state's root key is behind the peer's, so neither side can read
+  the other again: every message in both directions fails with `Decrypt`,
+  the error a forged message gets. The session has to be replaced. In the
+  Triple Ratchet the post-quantum checks (§20) run before the DH ratchet,
+  so the errors differ. The restored side gets `SessionBehind` once the
+  peer has finished an ML-KEM exchange it has not, and `Decrypt` otherwise.
+  The peer gets `DuplicateMessage` for the restored side's messages: for
+  every one once their post-quantum epoch is retired, otherwise for as many
+  as the restored side had sent in that epoch since the save (the
+  post-quantum counters run per epoch, across DH steps), and `Decrypt`
+  after that.
+
+  A DH step only the peer took does not break the Double Ratchet: the
+  restored side still holds the ratchet key the peer stepped from, so it
+  takes the same step again when the peer's next message arrives and reads
+  it. The peer reads the restored side's messages, except as many as it
+  had sent since the save, which are lost as in the first case (in the
+  Double Ratchet only those sent on its old chain, before it read the
+  peer's step). In the Triple Ratchet the ML-KEM cases below still apply.
 * **Triple Ratchet: part of an ML-KEM exchange.** What counts is whether
   the peer has finished the epoch the restored side was in.
   * The peer has not: the restored side had collected chunks, or made a
@@ -1868,10 +1878,10 @@ was saved:
     messages now use an epoch the restored side never reaches (the
     encapsulation randomness, or the ciphertext, is gone), so every one
     fails with `SessionBehind`. The restored side's messages are still
-    read if the save is one exchange back and no DH step happened in
-    between. Once the peer has finished a second exchange, it has retired
-    the epoch the restored side sends in and refuses every one of them as
-    `DuplicateMessage`. No DH step is needed for this. The post-quantum
+    read if the save is one exchange back and the restored side took no
+    DH step in between. Once the peer has finished a second exchange, it
+    has retired the epoch the restored side sends in and refuses every one
+    of them as `DuplicateMessage`. No DH step is needed for this. The post-quantum
     ratchet stops on both sides.
 
   The session has to be replaced in the last two cases. Only the restored

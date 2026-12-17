@@ -954,8 +954,8 @@ impl Session {
     ///
     /// An older blob is still not harmless. Messages it had already sent
     /// are lost (the peer reports [`Error::DuplicateMessage`] for their
-    /// numbers), and a blob older than a ratchet step can no longer talk to
-    /// the peer at all ([`Error::Decrypt`] both ways; SPEC §30.3). In the
+    /// numbers), and a blob older than a ratchet step of its own (a reply
+    /// the peer has read) can no longer talk to the peer at all ([`Error::Decrypt`] both ways; SPEC §30.3). In the
     /// Triple Ratchet, a blob whose post-quantum exchange the peer has
     /// already finished no longer reads that peer's messages
     /// ([`Error::SessionBehind`]). There the post-quantum check runs before
