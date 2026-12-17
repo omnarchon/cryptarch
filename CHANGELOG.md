@@ -44,11 +44,16 @@ All notable changes are listed here. The format follows
   the session has not reached was reported as `DuplicateMessage`, which
   apps drop as a replay; it means the session was restored from a save its
   peer has moved past and will not read that peer again (SPEC §30.3). It is
-  reported before authentication, so replace the session only when the
-  peer's messages keep failing with it.
+  reported before authentication, so anyone who can inject messages can
+  cause it: replace the session only when the peer's messages keep failing
+  with it and none of them decrypts in between.
 - Docs: an older blob is still not harmless. It loses messages, one older
   than a ratchet step breaks the session, and in the Triple Ratchet so does
-  one whose ML-KEM exchange the peer has already finished (SPEC §30.3).
+  one whose ML-KEM exchange the peer has already finished (SPEC §30.3). In
+  the Triple Ratchet only the restored side gets a clear error
+  (`SessionBehind`, or `Decrypt`): the peer refuses the restored side's
+  messages as `DuplicateMessage`, because the post-quantum check runs
+  before the DH ratchet.
 
 ### Added: language bindings (v2 roadmap, Phase 7; `bindings/`)
 - **One facade, four languages.** `pqratchet-embed` wraps the core in a

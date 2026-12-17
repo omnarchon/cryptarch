@@ -171,9 +171,10 @@ enum PqError
    * Post-quantum sessions: the message uses a key exchange this session
    * never reached, because it was restored from a save the contact has
    * moved past. It will not read that contact's messages again. Checked
-   * before the message is authenticated, so a forged message can get it
-   * too: offer to start a new session only when the contact's messages
-   * keep failing with it.
+   * before the message is authenticated, so anyone who can inject
+   * messages can cause it: offer to start a new session only when the
+   * contact's messages keep failing with it and none of them decrypts in
+   * between.
    */
   PQ_ERROR_SESSION_BEHIND = 24,
   /**

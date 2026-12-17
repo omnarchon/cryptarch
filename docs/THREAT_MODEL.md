@@ -71,7 +71,10 @@ protect against, and what the code delivers as of 0.1.0-alpha (M0 to M5).
   messages it had already sent are lost, and a blob older than a ratchet
   step breaks the session. In the Triple Ratchet, so does a blob whose
   ML-KEM exchange the peer has already finished: the peer's messages then
-  fail with `SessionBehind` (SPEC §30.3). Applications
+  fail with `SessionBehind` (SPEC §30.3). In the Triple Ratchet the peer
+  refuses a broken restored session's messages as `DuplicateMessage`, which
+  apps usually ignore, so only the restored side learns that the session
+  is broken. Applications
   should still overwrite the blob after every change and keep no older
   copies (the bindings' save marker enforces this), and must pass a fresh
   RNG to `import_encrypted`. The `StorageKey` is the application's to protect (platform

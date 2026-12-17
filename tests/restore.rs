@@ -419,3 +419,38 @@ fn a_restored_key_owner_the_peer_moved_past_reports_session_behind() {
     let mut alice = restore(&saved, &key);
     assert_one_way_dead(&mut bob, &mut alice, 60, 1);
 }
+
+/// SPEC §30.3: a save two exchanges back. Bob is saved while still
+/// collecting Alice's first key, and both sides then finish epochs 1 and
+/// 2 (with DH steps in between). Restored Bob gets `SessionBehind`; Alice
+/// has retired the epoch Bob sends in and cannot tell his messages from
+/// late ones, so she refuses every one as `DuplicateMessage`.
+#[cfg(feature = "experimental-spqr")]
+#[test]
+fn a_restore_two_exchanges_back_is_refused_as_duplicates_by_the_peer() {
+    let (mut alice, mut bob) = pq_pair();
+    for i in 1..20 {
+        bob.decrypt(&alice.encrypt(format!("m{i}").as_bytes()).expect("enc"), &mut rng()).expect("dec");
+    }
+    let key = StorageKey::generate(&mut rng());
+    let saved = save(&bob, &key);
+    let mut rounds = 0;
+    while alice.pq_epoch() < Some(2) || bob.pq_epoch() < Some(2) {
+        for _ in 0..40 {
+            bob.decrypt(&alice.encrypt(b"a").expect("enc"), &mut rng()).expect("dec");
+        }
+        for _ in 0..40 {
+            alice.decrypt(&bob.encrypt(b"b").expect("enc"), &mut rng()).expect("dec");
+        }
+        rounds += 1;
+        assert!(rounds < 20, "the exchanges finish");
+    }
+    let mut bob = restore(&saved, &key);
+    assert_eq!(bob.pq_epoch(), Some(0));
+    for i in 0..40 {
+        let m = alice.encrypt(b"unreadable").expect("enc");
+        assert_eq!(bob.decrypt(&m, &mut rng()), Err(Error::SessionBehind), "message {i} to Bob");
+        let r = bob.encrypt(b"refused").expect("enc");
+        assert_eq!(alice.decrypt(&r, &mut rng()), Err(Error::DuplicateMessage), "message {i} from Bob");
+    }
+}

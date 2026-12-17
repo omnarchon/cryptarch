@@ -1843,7 +1843,14 @@ was saved:
 * **A DH ratchet step.** The restored state's root key is behind the
   peer's, so neither side can read the other again: every message in both
   directions fails with `Decrypt`, the error a forged message gets. The
-  session has to be replaced.
+  session has to be replaced. In the Triple Ratchet the post-quantum checks
+  (§20) run before the DH ratchet, so the errors differ. The restored side
+  gets `SessionBehind` once the peer has finished an ML-KEM exchange it has
+  not, and `Decrypt` otherwise. The peer gets `DuplicateMessage` for the
+  restored side's messages: for every one once their post-quantum epoch is
+  retired, otherwise for as many as the restored side had already sent in
+  that epoch (the post-quantum counters run per epoch, across DH steps),
+  and `Decrypt` after that.
 * **Triple Ratchet: part of an ML-KEM exchange.** What counts is whether
   the peer has finished the epoch the restored side was in.
   * The peer has not: the restored side had collected chunks, or made a
@@ -1860,14 +1867,22 @@ was saved:
     after the encapsulator had moved on to `EkSending(e + 1)`. The peer's
     messages now use an epoch the restored side never reaches (the
     encapsulation randomness, or the ciphertext, is gone), so every one
-    fails with `SessionBehind`, while the restored side's messages are
-    still read. No DH step is needed for this. The post-quantum ratchet
-    stops on both sides.
+    fails with `SessionBehind`. The restored side's messages are still
+    read if the save is one exchange back and no DH step happened in
+    between. Once the peer has finished a second exchange, it has retired
+    the epoch the restored side sends in and refuses every one of them as
+    `DuplicateMessage`. No DH step is needed for this. The post-quantum
+    ratchet stops on both sides.
 
-  The session has to be replaced in the last two cases. `SessionBehind`
-  is reported before the message is authenticated (like `Decrypt`), so a
-  forged message can get it too: replace the session only when the peer's
-  messages keep failing with it, not on one.
+  The session has to be replaced in the last two cases. Only the restored
+  side gets a clear error: the peer cannot tell its messages from late
+  ones and refuses them as `DuplicateMessage`, which applications usually
+  drop. An application that sees nothing but `DuplicateMessage` from one
+  contact for a long run, with nothing decrypting in between, should treat
+  that session as broken. `SessionBehind` is reported before the message
+  is authenticated (like `Decrypt`), so anyone who can inject messages can
+  cause it: replace the session only when the peer's messages keep failing
+  with it and none of them decrypts in between, not on one.
 
 The restore salt is only as fresh as the `rng` given to
 `Session::import_encrypted`: an RNG seeded the same way on two restores

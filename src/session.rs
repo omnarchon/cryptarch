@@ -958,8 +958,11 @@ impl Session {
     /// the peer at all ([`Error::Decrypt`] both ways; SPEC §30.3). In the
     /// Triple Ratchet, a blob whose post-quantum exchange the peer has
     /// already finished no longer reads that peer's messages
-    /// ([`Error::SessionBehind`]). Keeping only the newest save remains the
-    /// rule.
+    /// ([`Error::SessionBehind`]). There the post-quantum check runs before
+    /// the DH ratchet, so the peer refuses a broken restored session's
+    /// messages as [`Error::DuplicateMessage`], not [`Error::Decrypt`]: only
+    /// the restored side gets a clear error. Keeping only the newest save
+    /// remains the rule.
     ///
     /// # Errors
     ///

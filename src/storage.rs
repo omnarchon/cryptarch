@@ -26,7 +26,9 @@
 //! their numbers as duplicates), and a state older than a ratchet step
 //! cannot talk to the peer at all any more; in the Triple Ratchet, neither
 //! can one whose ML-KEM exchange the peer has already finished
-//! ([`Error::SessionBehind`], `docs/SPEC.md` §30.3). So
+//! ([`Error::SessionBehind`], `docs/SPEC.md` §30.3). In the Triple
+//! Ratchet the peer then refuses the restored state's messages as
+//! duplicates, so only the restored side sees a clear error. So
 //! still overwrite the stored blob after every `encrypt` / `decrypt`, and
 //! delete old copies (backups included).
 

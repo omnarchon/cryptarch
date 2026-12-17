@@ -74,9 +74,11 @@ pub enum Error {
     /// (SPEC §30.3). Nothing was changed.
     ///
     /// Like [`Error::Decrypt`], this is reported before the message is
-    /// authenticated, so a forged message can get it too. Do not replace
-    /// the session on one such error; offer to when every message from the
-    /// peer keeps failing with it.
+    /// authenticated, so anyone who can inject messages can cause it. Do
+    /// not replace the session on one such error. Offer to only when the
+    /// peer's messages keep failing with it and none of the peer's messages
+    /// decrypts in between: a genuine message that still decrypts means
+    /// the failures are forgeries.
     SessionBehind,
 }
 
