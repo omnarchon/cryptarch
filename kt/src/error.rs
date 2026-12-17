@@ -48,12 +48,20 @@ pub enum Error {
     /// know yet. Fetch the log's key transitions from the newest key the
     /// client knows, apply them, and retry.
     UnknownLogKey,
-    /// A tree head is signed by a known log key that does not sign heads
-    /// of that size: a retired key still in use, or a new key used before
-    /// its start. The head together with the transition that set the
-    /// key's range ([`crate::LogKeys::transitions`]) is evidence that the
-    /// key is compromised or misused; keep both. The error alone is not.
+    /// A tree head is signed by a log key that does not sign heads of
+    /// that size, and this is not provable to others: the key's range was
+    /// set by an app pin, the head's signature does not verify, or the key
+    /// is one a pin replaced (drop a saved head it signed). When a signed
+    /// transition set the range, the error is
+    /// [`Error::RetiredKeyStillSigning`] instead.
     RetiredLogKey,
+    /// A tree head is validly signed by a log key outside the range that
+    /// a transition signed by the same key gave it: a retired key still
+    /// signing, or a new key signing before its start. Proof, checkable by
+    /// anyone, that the key is compromised or the log equivocated (for
+    /// example rotated for only some clients). Keep the head and
+    /// [`crate::LogKeys::evidence_for`].
+    RetiredKeyStillSigning,
     /// A key transition cannot be applied: it does not follow the newest
     /// key, its start is not after the retiring key's start, or the key
     /// history is full.
@@ -87,7 +95,9 @@ impl Error {
     /// What kind of problem this is.
     pub fn kind(self) -> ErrorKind {
         match self {
-            Error::Fork | Error::UnexpectedValue | Error::ConflictingTransition => ErrorKind::Evidence,
+            Error::Fork | Error::UnexpectedValue | Error::ConflictingTransition | Error::RetiredKeyStillSigning => {
+                ErrorKind::Evidence
+            }
             Error::Decode
             | Error::BadSignature
             | Error::Inconsistent
@@ -127,6 +137,7 @@ impl fmt::Display for Error {
             Error::Unproven => "no valid proof that two tree heads are consistent",
             Error::UnknownLogKey => "tree head is signed by a log key not known yet",
             Error::RetiredLogKey => "tree head is signed by a log key not valid for its size",
+            Error::RetiredKeyStillSigning => "log key signed a tree head outside the range it signed for itself",
             Error::BadTransition => "log key transition does not follow the key history",
             Error::ConflictingTransition => "log key signed two different transitions",
         };

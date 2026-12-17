@@ -68,3 +68,7 @@ members = ["."]
 [[test]]
 name = "review_pr36_fixes"
 required-features = ["test-util"]
+
+[[test]]
+name = "rereview_pr36_fixes"
+required-features = ["test-util"]

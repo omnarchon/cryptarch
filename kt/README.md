@@ -14,7 +14,7 @@ for Alice:
   key she never published appears: `Monitor`. Her app must also warn if
   monitoring falls behind (`Monitor::checked_through_ms`).
 - **Clients and auditors** check that everyone sees the same log:
-  `Verifier::check_peer_head`, `compare_heads`, `Auditor`.
+  `Verifier::check_gossip`, `compare_heads`, `Auditor::vouch_gossip`.
 
 Log signatures are hybrid Ed25519 + ML-DSA-65, by a dedicated
 `LogSigningKey` that can never double as a user identity. Every tree head

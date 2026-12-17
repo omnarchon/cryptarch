@@ -66,7 +66,9 @@ fn fix_h1_gossip_with_transitions_catches_forked_key_history() {
     early
         .update_head(&pqratchet_kt::HeadUpdate { head: log.head_at(1).expect("h1").clone(), consistency: vec![] })
         .expect("h1");
-    assert_eq!(early.check_peer_head(&ha, &log.consistency(1, 2)), Err(Error::UnknownLogKey));
+    #[allow(deprecated)]
+    let old_api = early.check_peer_head(&ha, &log.consistency(1, 2));
+    assert_eq!(old_api, Err(Error::UnknownLogKey));
     assert_eq!(early.check_peer_gossip(&ha, &at, &log.consistency(1, 2)), Ok(true));
     assert_eq!(early.config().keys, shipped.keys);
     assert_eq!(aud.vouch_gossip(&ha, &at), Ok(true));
@@ -94,7 +96,7 @@ fn fix_m1_pin_overrides_thief_transitions() {
     keys.apply(&k0.transition_to(&thief, 50, &mut r).expect("t")).expect("applied");
     keys.pin(41, rescue.public().clone()).expect("pin");
     assert_eq!(keys.key_for(60), rescue.public());
-    assert_eq!(thief.sign_head(60, &[1; 32], &mut r).expect("s").verify(&keys), Err(Error::UnknownLogKey));
+    assert_eq!(thief.sign_head(60, &[1; 32], &mut r).expect("s").verify(&keys), Err(Error::RetiredLogKey));
 
     // Full history.
     let mut cur = LogSigningKey::generate(&mut r);
@@ -127,18 +129,21 @@ fn fix_l1_restore_with_pins() {
     keys.apply(&k[2].transition_to(&k[3], 300, &mut r).expect("t")).expect("t23");
     let saved: Vec<KeyTransition> = keys.transitions().cloned().collect();
     let pins = [(200, k[2].public().clone())];
-    let restored = LogKeys::restore(k[0].public().clone(), &pins, &saved).expect("restore");
+    let restored = LogKeys::restore(k[0].public().clone(), &pins, &[], &saved).expect("restore");
     assert_eq!(restored, keys);
 
-    // A pin shipped after transitions were stored replaces them.
+    // A pin shipped after transitions were stored replaces them. The
+    // release dropped its earlier pin of k[2], so it lists it as retired.
     let rescue = LogSigningKey::generate(&mut r);
     let pins = [(40, rescue.public().clone())];
-    let restored = LogKeys::restore(k[0].public().clone(), &pins, &saved).expect("restore");
+    let restored = LogKeys::restore(k[0].public().clone(), &pins, &[k[2].public().clone()], &saved).expect("restore");
     assert_eq!(restored.current(), rescue.public());
+    // Without it, the orphaned k[2] -> k[3] looks like a lost record.
+    assert_eq!(LogKeys::restore(k[0].public().clone(), &pins, &[], &saved), Err(Error::UnknownLogKey));
     // A corrupted transition with no pin before it still fails.
     let mut bad = saved[0].clone();
     bad.start_size += 1;
-    assert_eq!(LogKeys::restore(k[0].public().clone(), &[], &[bad]).err(), Some(Error::BadSignature));
+    assert_eq!(LogKeys::restore(k[0].public().clone(), &[], &[], &[bad]).err(), Some(Error::BadSignature));
 }
 
 /// H1 follow-up: the gossip bundle round-trips and carries the evidence.
@@ -168,7 +173,7 @@ fn fix_h1_gossip_head_encoding() {
     let bytes = b.gossip().expect("g").to_bytes();
     let g = GossipHead::from_bytes(&bytes, &a.config().keys).expect("decode");
     assert_eq!(g.to_bytes(), bytes);
-    assert_eq!(g.transitions.len(), 1);
+    assert_eq!(g.transitions().len(), 1);
     assert_eq!(a.check_gossip(&g, &[]), Err(Error::ConflictingTransition));
     // An honest peer's bundle checks fine, even for a client that has not rotated.
     let fresh = Verifier::new(shipped.clone());
@@ -182,7 +187,7 @@ fn fix_h1_gossip_head_encoding() {
     let mut long = bytes.clone();
     long.push(0);
     assert_eq!(GossipHead::from_bytes(&long, &shipped.keys), Err(Error::Decode));
-    let mut no_t = GossipHead { head: g.head.clone(), transitions: vec![] }.to_bytes();
+    let mut no_t = GossipHead::from_parts(g.head().clone(), vec![]).expect("empty").to_bytes();
     *no_t.last_mut().expect("n") = (MAX_GOSSIP_TRANSITIONS + 1) as u8;
     assert_eq!(GossipHead::from_bytes(&no_t, &shipped.keys), Err(Error::Decode));
 }

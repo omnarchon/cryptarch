@@ -1190,7 +1190,7 @@ heads. Trailing bytes and unknown versions are errors.
 **27.7.1 Following heads.** A verifier stores the newest head it has
 checked. A new head must be signed by the log key for its size (§27.12;
 an unknown key id is `UnknownLogKey`, a known key outside its range
-`RetiredLogKey`); smaller is `Rollback`
+`RetiredKeyStillSigning` or `RetiredLogKey`); smaller is `Rollback`
 (often a lagging replica); the same size with a different root is
 `Fork` (the two heads are evidence); larger needs a valid consistency
 proof (`Inconsistent` otherwise). The first head is taken on trust;
@@ -1245,10 +1245,13 @@ two validly signed heads of the same size with different roots
 (transferable evidence). Heads of different sizes need an RFC 9162
 consistency proof, from the log or from an auditor, which holds every
 leaf; a missing or invalid proof is `Unproven`, not evidence.
-`Verifier::check_peer_head` returns whether anything was compared. An
+`Verifier::check_gossip` returns whether anything was compared (the
+older `check_peer_head`, which takes no transitions, is deprecated: see
+§27.12). An
 `Auditor` (strictly, a witness) downloads every log entry in batches
 against historical heads, recomputes the log root, and checks heads that
-clients send it (`vouch`: true, not yet known, or `Fork`). It does not
+clients send it (`vouch` / `vouch_gossip`: true, not yet known, or
+`Fork`). It does not
 see prefix-tree contents, its answers are unsigned, and `vouch` costs
 O(n); a public auditor service needs signed answers and cached subtree
 roots.
@@ -1265,7 +1268,8 @@ gossip heads with auditors or each other; without either, a fork aimed
 at one victim is not detected.
 
 **Error kinds.** `Error::kind()` sorts errors into `Evidence` (`Fork`,
-`UnexpectedValue`, `ConflictingTransition`), `Misbehaviour` (malformed
+`UnexpectedValue`, `ConflictingTransition`, `RetiredKeyStillSigning`),
+`Misbehaviour` (malformed
 or unverifiable answers, `RetiredLogKey`, `BadTransition`), `Transient`
 (`Rollback`, `Unproven`, `UnknownLogKey`), `Clock` (`Stale`,
 `BadTimestamp`) and `Caller` (`InvalidLabel`, `ClassicLogKey`). Only the
@@ -1334,8 +1338,13 @@ key)` with strictly increasing starts, beginning with `(1, shipped key)`,
 at most 64 keys. The key for a head of size `n` is the one with the
 largest `start_size ≤ n`. A head naming any other key fails: unknown key
 ids with `UnknownLogKey` (transient: fetch the transitions and retry),
-known keys with `RetiredLogKey` (a retired key still signing, or a new
-key used before its start). So historical heads keep verifying under
+known keys outside their range (a retired key still signing, or a new
+key used before its start) with `RetiredKeyStillSigning` when the head's
+signature verifies and a transition signed by that same key set the
+range. That is kind `Evidence`: the head and the transition
+(`LogKeys::evidence_for`) together prove the key signed outside a range
+it signed for itself. Otherwise (the range came from a pin, or the
+signature is bad) it is `RetiredLogKey`, kind `Misbehaviour`. So historical heads keep verifying under
 the key that signed them, and gossip and auditing work across
 rotations.
 
@@ -1357,11 +1366,13 @@ at once, and serves its transitions to any client that names a key
 that key's start and the new key is not already in its history.
 Applying the same statement again does nothing. A verifier or auditor
 also refuses a transition if the head it holds was signed by the
-retiring key at a size at or after `start_size` (`RetiredLogKey`): the
-two together show the old key signed past its retirement. Apps persist
+retiring key at a size at or after `start_size`
+(`RetiredKeyStillSigning`): the two together show the old key signed
+past its retirement. Apps persist
 the transitions applied (`LogKeys::transitions`) in the same record as
 the verifier's head, and rebuild the history on start-up with
-`LogKeys::restore(shipped key, pins, transitions)`. The signatures check
+`LogKeys::restore(shipped key, pins, retired pins, transitions)`
+(retired pins: keys an earlier release pinned and a lower pin replaced). The signatures check
 themselves, but storage must still stop transitions being dropped: a
 client sent back to the shipped key can be handed a different successor
 by anyone who holds that retired key. Each app release should ship the
@@ -1377,7 +1388,11 @@ other's heads. So a gossiped head travels with the sender's transitions,
 and the receiver checks it against its own history plus those
 (`GossipHead`, built by `Verifier::gossip` and checked with
 `Verifier::check_gossip` or `Auditor::vouch_gossip`). Two transitions
-from one key meet there as `ConflictingTransition`. Peers on app
+from one key meet there as `ConflictingTransition`. A log that rotates
+for only some clients and keeps signing the others' heads with the old
+key is caught the same way, as `RetiredKeyStillSigning`: the receiver
+checks its own head, and an auditor its own, against the merged history
+too. Peers on app
 releases with different pins may still get `UnknownLogKey`; the pinned
 key ships with the app, not in the bundle. Recording transitions in the
 log itself, so every auditor witnesses them, is issue #38.
@@ -1389,8 +1404,11 @@ key. Clients that take it get `UnknownLogKey` for the honest log's later
 heads (the honest successor is not in their history); gossip with
 transitions exposes it as `ConflictingTransition`, as for any fork. A
 retired key that leaks can still sign heads for sizes below its
-successor's start; clients past those sizes refuse them as `Rollback`,
-and auditors as forks. Operators should destroy retired keys.
+successor's start, with any root, and those verify forever. A verifier
+past those sizes refuses one offered as an update (`Rollback`); offered
+in gossip it is `Unproven`, since no consistency proof to it exists; an
+auditor that holds the leaves calls it a `Fork`. Operators should
+destroy retired keys.
 
 **Out-of-band replacement.** When a log loses its key, or a stolen key
 was used for a transition, it cannot sign a trustworthy transition. The
@@ -1400,8 +1418,13 @@ about its sizes: keys learned from transitions starting at `start_size`
 or later are dropped first, so a thief's transition (even one with
 `start_size` = 2^64 − 1, or a chain that filled the 64-key history)
 cannot block recovery. A pin never drops the shipped key or another pin.
-A transition from a key that a pinned key already replaced is refused
-(`BadTransition`).
+A transition from a key that a pinned key already replaced, or from or
+to a key the pin dropped, is refused (`BadTransition`), and a head
+signed by a dropped key is `RetiredLogKey`: an app holding a saved head
+such a key signed must drop it and start again. On restart,
+`LogKeys::restore` skips a stored transition only when a pin replaced
+its branch (after checking its signatures); any other gap in the stored
+transitions is an error, so lost records are not silently ignored.
 
 ## 28. Group chats on MLS (v2, roadmap Phase 5)
 

@@ -7,10 +7,16 @@ use chacha20::ChaCha20Rng;
 use pqratchet::{IdentityKey, IdentityKeyPair};
 use pqratchet_kt::reference::ReferenceLog;
 use pqratchet_kt::{
-    AuditResponse, Auditor, ContactVerification, Error, ErrorKind, HeadUpdate, LogCheck, LogConfig, LogEntry,
-    LogPublicKey, LogSigningKey, Lookup, Monitor, MonitorResponse, SearchResponse, Verifier, compare_heads,
+    AuditResponse, Auditor, ContactVerification, Error, ErrorKind, GossipHead, HeadUpdate, LogCheck, LogConfig,
+    LogEntry, LogPublicKey, LogSigningKey, Lookup, Monitor, MonitorResponse, SearchResponse, TreeHead, Verifier,
+    compare_heads,
 };
 use rand_core::SeedableRng;
+
+/// A gossiped head from a peer of a log that never rotated.
+fn gossip(head: &TreeHead) -> GossipHead {
+    GossipHead::from_parts(head.clone(), vec![]).expect("no transitions")
+}
 
 const T0: u64 = 1_800_000_000_000;
 const HOUR: u64 = 60 * 60 * 1000;
@@ -204,7 +210,7 @@ fn split_view_is_caught_by_gossip_auditors_and_consistency() {
 
     // 1. Gossip: two signed heads, same size, different roots.
     assert_eq!(compare_heads(w.log.keys(), &bob_head, &alice_head, &[]), Err(Error::Fork));
-    assert_eq!(bv.check_peer_head(&alice_head, &[]), Err(Error::Fork));
+    assert_eq!(bv.check_gossip(&gossip(&alice_head), &[]), Err(Error::Fork));
     assert_eq!(Error::Fork.kind(), ErrorKind::Evidence);
 
     // 2. An auditor following the honest log refutes Bob's head.
@@ -219,7 +225,7 @@ fn split_view_is_caught_by_gossip_auditors_and_consistency() {
     // Nor can anyone produce a consistency proof from Bob's head to the
     // honest one; a wrong proof is "unproven", not yet evidence.
     let honest_head = w.log.head().expect("head").clone();
-    assert_eq!(bv.check_peer_head(&honest_head, &w.log.consistency(2, 3)), Err(Error::Unproven));
+    assert_eq!(bv.check_gossip(&gossip(&honest_head), &w.log.consistency(2, 3)), Err(Error::Unproven));
     // Directly offering Bob the honest head of his own size is equivocation.
     let honest2 = w.log.head_at(2).expect("head").clone();
     let upd = HeadUpdate { head: honest2, consistency: Vec::new() };
@@ -453,7 +459,7 @@ fn review_p5_bad_gossip_proof_is_unproven() {
     assert_eq!(compare_heads(&key, &h1, &h3, &bad), Err(Error::Unproven));
     assert!(!Error::Unproven.is_warning());
     // A client with no head compares nothing.
-    assert_eq!(verifier(&w.log).check_peer_head(&h3, &[]), Ok(false));
+    assert_eq!(verifier(&w.log).check_gossip(&gossip(&h3), &[]), Ok(false));
 }
 
 /// p6: a caller's bad label is a caller error, not a log warning.

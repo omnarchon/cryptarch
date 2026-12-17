@@ -17,7 +17,7 @@
 //!   must also warn if monitoring falls behind
 //!   ([`Monitor::checked_through_ms`]), since a log can stop answering.
 //! * Clients and auditors check that everyone sees the same log
-//!   ([`Verifier::check_peer_head`], [`Auditor`]), so the server cannot
+//!   ([`Verifier::check_gossip`], [`Auditor`]), so the server cannot
 //!   show Bob one log and Alice another.
 //!
 //! The structure follows the IETF KEYTRANS working group's design: a log

@@ -76,7 +76,19 @@ All notable changes are listed here. The format follows
   `transitions` to persist). `Verifier::add_transition`,
   `Auditor::add_transition`, `ReferenceLog::rotate_key / transitions`.
   New errors: `UnknownLogKey` (transient), `RetiredLogKey`,
-  `BadTransition`, `ConflictingTransition` (evidence).
+  `BadTransition`, `ConflictingTransition` and `RetiredKeyStillSigning`
+  (evidence: a key signed a head outside the range a transition it signed
+  gave it; `LogKeys::evidence_for` returns that transition).
+- **Gossip carries transitions.** `GossipHead` (a head plus the sender's
+  transitions), `Verifier::gossip / check_gossip / check_peer_gossip` and
+  `Auditor::vouch_gossip`, so a log that forks its key history, or rotates
+  for only some clients, is caught. `Verifier::check_peer_head` is
+  deprecated.
+- **Pins and restore.** `LogKeys::pin` overrides transitions for its
+  sizes; keys it drops stay refused (`RetiredLogKey` for their heads,
+  `BadTransition` for their transitions).
+  `LogKeys::restore(shipped, pins, retired_pins, transitions)` rebuilds a
+  history after a restart and reports a lost stored transition.
 - API: `LogConfig { keys }` replaces `log_key`; `LogConfig::new`,
   `Verifier::new`, `Auditor::new` and `ReferenceLog::new` no longer fail;
   decoders and `compare_heads` take `&LogKeys`.

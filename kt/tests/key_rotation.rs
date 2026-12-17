@@ -163,14 +163,17 @@ fn a_retired_key_cannot_keep_signing() {
     let mut bob = Verifier::new(shipped.clone());
     bob.add_transition(&t).expect("transition");
     let upd = HeadUpdate { head: rogue.clone(), consistency: vec![] };
-    assert_eq!(bob.update_head(&upd), Err(Error::RetiredLogKey));
-    assert!(Error::RetiredLogKey.is_warning());
+    // The rogue head and the transition are both signed by the old key:
+    // evidence anyone can check.
+    assert_eq!(bob.update_head(&upd), Err(Error::RetiredKeyStillSigning));
+    assert_eq!(Error::RetiredKeyStillSigning.kind(), ErrorKind::Evidence);
+    assert_eq!(bob.config().keys.evidence_for(&rogue), Some(&t));
 
     // A client that already took the rogue head refuses the transition:
     // together they show the old key signed past its retirement.
     let mut carol = Verifier::new(shipped.clone());
     carol.update_head(&upd).expect("not known to be retired yet");
-    assert_eq!(carol.add_transition(&t), Err(Error::RetiredLogKey));
+    assert_eq!(carol.add_transition(&t), Err(Error::RetiredKeyStillSigning));
     assert_eq!(carol.config().keys, shipped.keys, "unchanged on error");
 
     // The new key may not sign heads before its start either.
@@ -179,11 +182,17 @@ fn a_retired_key_cannot_keep_signing() {
     let mut keys = LogKeys::new(old.public().clone());
     keys.apply(&old.transition_to(&new_key, 5, &mut rng).expect("t")).expect("apply");
     let early = new_key.sign_head(4, &[0; 32], &mut rng).expect("sign");
-    assert_eq!(early.verify(&keys), Err(Error::RetiredLogKey));
+    assert_eq!(early.verify(&keys), Err(Error::RetiredKeyStillSigning));
     let ok = new_key.sign_head(5, &[0; 32], &mut rng).expect("sign");
     assert_eq!(ok.verify(&keys), Ok(()));
     let old_late = old.sign_head(5, &[0; 32], &mut rng).expect("sign");
-    assert_eq!(old_late.verify(&keys), Err(Error::RetiredLogKey));
+    assert_eq!(old_late.verify(&keys), Err(Error::RetiredKeyStillSigning));
+    // A head with a bad signature under a known, out-of-range key proves
+    // nothing.
+    let mut forged = old_late.clone();
+    forged.root = [1; 32];
+    assert_eq!(forged.verify(&keys), Err(Error::RetiredLogKey));
+    assert_eq!(keys.evidence_for(&forged), None);
     let old_early = old.sign_head(4, &[0; 32], &mut rng).expect("sign");
     assert_eq!(old_early.verify(&keys), Ok(()));
 }

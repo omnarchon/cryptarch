@@ -286,12 +286,17 @@ struct KeyEntry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LogKeys {
     entries: Vec<KeyEntry>,
+    /// Keys an app pin replaced (dropped from `entries`), newest last, at
+    /// most [`MAX_LOG_KEYS`]. Heads they sign are refused as
+    /// [`Error::RetiredLogKey`], and transitions from or to them as
+    /// [`Error::BadTransition`].
+    replaced: Vec<LogPublicKey>,
 }
 
 impl LogKeys {
     /// A history with one key, signing every head.
     pub fn new(initial: LogPublicKey) -> Self {
-        Self { entries: alloc::vec![KeyEntry { start_size: 1, key: initial, via: None }] }
+        Self { entries: alloc::vec![KeyEntry { start_size: 1, key: initial, via: None }], replaced: Vec::new() }
     }
 
     /// The newest key: the one the log should be signing with now.
@@ -324,8 +329,26 @@ impl LogKeys {
         self.entries.iter().any(|e| e.key.id == *id)
     }
 
+    fn is_replaced(&self, id: &LogKeyId) -> bool {
+        self.replaced.iter().any(|k| k.id == *id)
+    }
+
+    fn add_replaced(&mut self, key: LogPublicKey) {
+        if self.is_replaced(&key.id) {
+            return;
+        }
+        if self.replaced.len() >= MAX_LOG_KEYS {
+            self.replaced.remove(0);
+        }
+        self.replaced.push(key);
+    }
+
     fn check_new(&self, start_size: u64, key: &LogPublicKey) -> Result<()> {
-        if self.entries.len() >= MAX_LOG_KEYS || start_size <= self.last().start_size || self.knows(&key.id) {
+        if self.entries.len() >= MAX_LOG_KEYS
+            || start_size <= self.last().start_size
+            || self.knows(&key.id)
+            || self.is_replaced(&key.id)
+        {
             return Err(Error::BadTransition);
         }
         Ok(())
@@ -339,7 +362,9 @@ impl LogKeys {
     /// `start_size` or later are dropped first: a pin comes from the app's
     /// own code, so it overrides what the log (or a thief holding a log
     /// key) said about those sizes. Their transitions are then refused
-    /// ([`Error::BadTransition`]), and heads they signed no longer verify.
+    /// ([`Error::BadTransition`]), and heads they signed are refused as
+    /// [`Error::RetiredLogKey`]: a saved head one of them signed must be
+    /// dropped (start again with [`crate::Verifier::new`]).
     ///
     /// # Errors
     ///
@@ -352,24 +377,38 @@ impl LogKeys {
         if self.entries[keep..].iter().any(|e| e.via.is_none()) {
             return Err(Error::BadTransition);
         }
-        let mut next = Self { entries: self.entries[..keep].to_vec() };
+        let mut next = Self { entries: self.entries[..keep].to_vec(), replaced: self.replaced.clone() };
         next.check_new(start_size, &key)?;
+        for e in &self.entries[keep..] {
+            next.add_replaced(e.key.clone());
+        }
         next.entries.push(KeyEntry { start_size, key, via: None });
         *self = next;
         Ok(())
     }
 
     /// Rebuild a history after a restart: the key shipped with the app,
-    /// the keys the app pins (from its own code, never from storage), and
-    /// the transitions stored from [`LogKeys::transitions`]. Pins and
+    /// the keys the app pins (from its own code, never from storage), the
+    /// keys earlier releases pinned that a lower pin has since replaced
+    /// (`retired_pins`, also from code; usually empty), and the transitions
+    /// stored from [`LogKeys::transitions`]. Pins and
     /// transitions are applied in order of their start, pins first on a
     /// tie, so a pin lands in the same place as before. A stored
-    /// transition that a pin has since replaced is skipped.
+    /// transition that a pin has since replaced (its retiring key is
+    /// followed by a pin, was itself replaced, or is a retired pin) is
+    /// skipped after its signatures are checked, and its new key counts as
+    /// replaced. Any other gap is an error ([`Error::UnknownLogKey`]):
+    /// storage lost a transition.
     ///
     /// # Errors
     ///
     /// As [`LogKeys::pin`] and [`LogKeys::apply`].
-    pub fn restore(initial: LogPublicKey, pins: &[(u64, LogPublicKey)], transitions: &[KeyTransition]) -> Result<Self> {
+    pub fn restore(
+        initial: LogPublicKey,
+        pins: &[(u64, LogPublicKey)],
+        retired_pins: &[LogPublicKey],
+        transitions: &[KeyTransition],
+    ) -> Result<Self> {
         enum Step<'a> {
             Pin(u64, &'a LogPublicKey),
             Apply(&'a KeyTransition),
@@ -382,21 +421,39 @@ impl LogKeys {
             Step::Apply(t) => t.start_size,
         });
         let mut keys = Self::new(initial);
-        let mut pinned = false;
+        for k in retired_pins {
+            if !keys.knows(&k.id) && !pins.iter().any(|(_, p)| p.id == k.id) {
+                keys.add_replaced(k.clone());
+            }
+        }
         for step in steps {
             match step {
-                Step::Pin(start, key) => {
-                    keys.pin(start, key.clone())?;
-                    pinned = true;
-                }
-                Step::Apply(t) => match keys.apply(t) {
-                    Ok(()) => {}
-                    Err(Error::BadTransition | Error::UnknownLogKey) if pinned => {}
-                    Err(e) => return Err(e),
+                Step::Pin(start, key) => keys.pin(start, key.clone())?,
+                Step::Apply(t) => match keys.superseded_from(&t.from) {
+                    Some(from) => {
+                        t.verify(&from)?;
+                        if !keys.knows(&t.to.id) {
+                            keys.add_replaced(t.to.clone());
+                        }
+                    }
+                    None => keys.apply(t)?,
                 },
             }
         }
         Ok(keys)
+    }
+
+    /// The key `from` if a pin has replaced what follows it: it is itself
+    /// a replaced key, or the entry after it is a pin.
+    fn superseded_from(&self, from: &LogKeyId) -> Option<LogPublicKey> {
+        if let Some(k) = self.replaced.iter().find(|k| k.id == *from) {
+            return Some(k.clone());
+        }
+        let pos = self.entries.iter().position(|e| e.key.id == *from)?;
+        match self.entries.get(pos + 1) {
+            Some(next) if next.via.is_none() => Some(self.entries[pos].key.clone()),
+            _ => None,
+        }
     }
 
     /// This history with the transitions another client or auditor holds
@@ -429,10 +486,14 @@ impl LogKeys {
     ///   are signed by that key: keep them as evidence that the key is
     ///   compromised or the log equivocated.
     /// * [`Error::BadTransition`]: `from` is not the newest key while an
-    ///   app-pinned key follows it; or the start is not above the
-    ///   retiring key's start; or the history is full.
+    ///   app-pinned key follows it; `from` or the new key is one a pin
+    ///   replaced; the start is not above the retiring key's start; or the
+    ///   history is full.
     /// * [`Error::BadSignature`]: either signature is invalid.
     pub fn apply(&mut self, t: &KeyTransition) -> Result<()> {
+        if self.is_replaced(&t.from) {
+            return Err(Error::BadTransition);
+        }
         let pos = self.entries.iter().position(|e| e.key.id == t.from).ok_or(Error::UnknownLogKey)?;
         t.verify(&self.entries[pos].key)?;
         if let Some(next) = self.entries.get(pos + 1) {
@@ -455,19 +516,53 @@ impl LogKeys {
     /// * [`Error::UnknownLogKey`]: the head names a key not in this
     ///   history (yet). Fetch the transitions from the newest known key
     ///   ([`LogKeys::current`]), apply them, and check again.
-    /// * [`Error::RetiredLogKey`]: the head names a known key that does
-    ///   not sign heads of its size (a retired key still signing, or a new
-    ///   key signing before its start).
+    /// * [`Error::RetiredKeyStillSigning`]: the head is validly signed by
+    ///   a known key outside its range (a retired key still signing, or a
+    ///   new key signing before its start), and that range was set by a
+    ///   transition the same key signed. Evidence: keep the head and
+    ///   [`LogKeys::evidence_for`].
+    /// * [`Error::RetiredLogKey`]: the same, but the range was set by an
+    ///   app pin or the signature does not verify; or the head names a key
+    ///   a pin replaced.
     /// * [`Error::BadSignature`].
     pub fn verify_head(&self, head: &TreeHead) -> Result<()> {
         if head.tree_size == 0 {
             return Err(Error::BadSignature);
         }
+        let tbs = TreeHead::tbs(head.tree_size, &head.root, &head.key_id);
         let key = self.key_for(head.tree_size);
-        if key.id != head.key_id {
-            return Err(if self.knows(&head.key_id) { Error::RetiredLogKey } else { Error::UnknownLogKey });
+        if key.id == head.key_id {
+            return key.verify(&tbs, &head.signature);
         }
-        key.verify(&TreeHead::tbs(head.tree_size, &head.root, &head.key_id), &head.signature)
+        let Some(pos) = self.entries.iter().position(|e| e.key.id == head.key_id) else {
+            return Err(if self.is_replaced(&head.key_id) { Error::RetiredLogKey } else { Error::UnknownLogKey });
+        };
+        if self.boundary(pos, head.tree_size).is_some() && self.entries[pos].key.verify(&tbs, &head.signature).is_ok() {
+            Err(Error::RetiredKeyStillSigning)
+        } else {
+            Err(Error::RetiredLogKey)
+        }
+    }
+
+    /// The transition, signed by the key at `pos`, that puts `tree_size`
+    /// outside that key's range: the one to its successor if `tree_size`
+    /// is at or after its start, else the one that introduced it.
+    fn boundary(&self, pos: usize, tree_size: u64) -> Option<&KeyTransition> {
+        let named = &self.entries[pos];
+        if tree_size >= named.start_size { self.entries.get(pos + 1)?.via.as_ref() } else { named.via.as_ref() }
+    }
+
+    /// For a head that failed with [`Error::RetiredKeyStillSigning`]: the
+    /// transition that, together with the head, proves its key signed
+    /// outside its range. `None` for any other head.
+    pub fn evidence_for(&self, head: &TreeHead) -> Option<&KeyTransition> {
+        match self.verify_head(head) {
+            Err(Error::RetiredKeyStillSigning) => {
+                let pos = self.entries.iter().position(|e| e.key.id == head.key_id)?;
+                self.boundary(pos, head.tree_size)
+            }
+            _ => None,
+        }
     }
 
     /// Any key, to parse signatures with: every log key is hybrid, so all
@@ -484,10 +579,9 @@ impl LogKeys {
 /// or [`crate::Auditor::vouch_gossip`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GossipHead {
-    /// The head.
-    pub head: TreeHead,
-    /// The sender's transitions, oldest first ([`LogKeys::transitions`]).
-    pub transitions: Vec<KeyTransition>,
+    head: TreeHead,
+    /// At most [`MAX_GOSSIP_TRANSITIONS`].
+    transitions: Vec<KeyTransition>,
 }
 
 impl GossipHead {
@@ -496,15 +590,39 @@ impl GossipHead {
         Self { head, transitions: keys.transitions().cloned().collect() }
     }
 
+    /// `head` with the given transitions, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadTransition`] for more than [`MAX_GOSSIP_TRANSITIONS`]
+    /// transitions: no key history has that many.
+    pub fn from_parts(head: TreeHead, transitions: Vec<KeyTransition>) -> Result<Self> {
+        if transitions.len() > MAX_GOSSIP_TRANSITIONS {
+            return Err(Error::BadTransition);
+        }
+        Ok(Self { head, transitions })
+    }
+
+    /// The head.
+    pub fn head(&self) -> &TreeHead {
+        &self.head
+    }
+
+    /// The sender's transitions, oldest first ([`LogKeys::transitions`]).
+    pub fn transitions(&self) -> &[KeyTransition] {
+        &self.transitions
+    }
+
     /// Encode:
     /// `0x02 || TreeHead || u8 n || n × bytes16 Enc(KeyTransition)`, with
     /// `n` at most [`MAX_GOSSIP_TRANSITIONS`].
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = alloc::vec![WIRE_VERSION];
         self.head.write(&mut out);
-        let n = self.transitions.len().min(MAX_GOSSIP_TRANSITIONS);
-        out.push(n as u8);
-        for t in &self.transitions[..n] {
+        // The constructors keep n <= MAX_GOSSIP_TRANSITIONS (63), so it fits a u8.
+        let n = u8::try_from(self.transitions.len()).unwrap_or_else(|_| unreachable!("at most 63 transitions"));
+        out.push(n);
+        for t in &self.transitions {
             put_bytes16(&mut out, &t.to_bytes());
         }
         out

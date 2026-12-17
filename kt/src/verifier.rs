@@ -74,7 +74,7 @@ pub struct Verifier {
 
 impl Verifier {
     /// A verifier that has seen no tree head yet. The first head it gets
-    /// is taken on trust; gossip ([`Verifier::check_peer_head`]) and
+    /// is taken on trust; gossip ([`Verifier::check_gossip`]) and
     /// auditors ([`Auditor`]) are what catch a log that forks a new
     /// client off from the start.
     pub fn new(config: LogConfig) -> Self {
@@ -87,7 +87,10 @@ impl Verifier {
     ///
     /// # Errors
     ///
-    /// As [`LogKeys::verify_head`] if `head` is not signed by the log.
+    /// As [`LogKeys::verify_head`] if `head` is not signed by the log. A
+    /// [`Error::RetiredLogKey`] after an app update pinned a new key means
+    /// the pin replaced the key that signed `head`: drop the saved head
+    /// and start with [`Verifier::new`]; fetching transitions cannot help.
     pub fn resume(config: LogConfig, head: TreeHead) -> Result<Self> {
         let mut v = Self::new(config);
         head.verify(&v.config.keys)?;
@@ -117,13 +120,12 @@ impl Verifier {
     ///
     /// # Errors
     ///
-    /// As [`LogKeys::apply`], or [`Error::RetiredLogKey`] if this
-    /// verifier's head was signed by the retiring key at or after the
+    /// As [`LogKeys::apply`], or [`Error::RetiredKeyStillSigning`] if
+    /// this verifier's head was signed by the retiring key at or after the
     /// transition's start (the head and the transition together are
-    /// evidence). Nothing changes on error.
+    /// evidence: keep both). Nothing changes on error.
     pub fn add_transition(&mut self, t: &KeyTransition) -> Result<()> {
-        check_transition(self.head.as_ref(), t)?;
-        self.config.keys.apply(t)
+        add_transition(self.head.as_ref(), &mut self.config.keys, t)
     }
 
     /// [`Verifier::check_peer_head`] for a head that comes with the peer's
@@ -135,7 +137,10 @@ impl Verifier {
     ///
     /// As [`LogKeys::with_peer_transitions`] (a
     /// [`Error::ConflictingTransition`] is evidence that the log forked its
-    /// key history: keep both transitions), then as [`compare_heads`].
+    /// key history: keep both transitions), then as [`compare_heads`]. A
+    /// [`Error::RetiredKeyStillSigning`] is evidence too: one of the two
+    /// heads is signed by a key the other side's transitions retired (the
+    /// log rotated for only some clients).
     pub fn check_peer_gossip(
         &self,
         peer: &TreeHead,
@@ -155,7 +160,7 @@ impl Verifier {
     ///
     /// As [`Verifier::check_peer_gossip`].
     pub fn check_gossip(&self, peer: &GossipHead, consistency: &[Hash]) -> Result<bool> {
-        self.check_peer_gossip(&peer.head, &peer.transitions, consistency)
+        self.check_peer_gossip(peer.head(), peer.transitions(), consistency)
     }
 
     /// This client's head as a [`GossipHead`], to send to peers and
@@ -226,6 +231,9 @@ impl Verifier {
     /// A peer head signed by a key this client does not know gives
     /// [`Error::UnknownLogKey`]: ask the peer, not the log, for its
     /// transitions and use [`Verifier::check_peer_gossip`].
+    #[deprecated(
+        note = "blind to a log that forks its key history; gossip a GossipHead and use check_gossip or check_peer_gossip"
+    )]
     pub fn check_peer_head(&self, peer: &TreeHead, consistency: &[Hash]) -> Result<bool> {
         match &self.head {
             None => peer.verify(&self.config.keys).map(|()| false),
@@ -246,12 +254,17 @@ impl Verifier {
     }
 }
 
-/// A retiring key must not have signed a head at or after its successor's start.
-fn check_transition(head: Option<&TreeHead>, t: &KeyTransition) -> Result<()> {
-    match head {
-        Some(h) if h.key_id == t.from && h.tree_size >= t.start_size => Err(Error::RetiredLogKey),
-        _ => Ok(()),
+/// Apply `t` to `keys` unless the head held (signed by the retiring key at
+/// or after the new start) no longer verifies with it. Nothing changes on
+/// error.
+fn add_transition(head: Option<&TreeHead>, keys: &mut LogKeys, t: &KeyTransition) -> Result<()> {
+    let mut next = keys.clone();
+    next.apply(t)?;
+    if let Some(h) = head {
+        h.verify(&next)?;
     }
+    *keys = next;
+    Ok(())
 }
 
 /// Check that two signed heads of the same log can both be honest. The
@@ -667,8 +680,7 @@ impl Auditor {
     ///
     /// As [`Verifier::add_transition`].
     pub fn add_transition(&mut self, t: &KeyTransition) -> Result<()> {
-        check_transition(self.head.as_ref(), t)?;
-        self.config.keys.apply(t)
+        add_transition(self.head.as_ref(), &mut self.config.keys, t)
     }
 
     /// Entries checked so far; ask the log for entries from here.
@@ -733,9 +745,16 @@ impl Auditor {
     ///
     /// # Errors
     ///
-    /// As [`LogKeys::with_peer_transitions`], then as [`Auditor::vouch`].
+    /// As [`LogKeys::with_peer_transitions`]; then
+    /// [`Error::RetiredKeyStillSigning`] (evidence) if the client's
+    /// transitions retire the key of this auditor's own head below its
+    /// size; then as [`Auditor::vouch`].
     pub fn vouch_gossip(&self, head: &TreeHead, transitions: &[KeyTransition]) -> Result<bool> {
-        self.vouch_with(&self.config.keys.with_peer_transitions(transitions)?, head)
+        let keys = self.config.keys.with_peer_transitions(transitions)?;
+        if let Some(mine) = &self.head {
+            mine.verify(&keys)?;
+        }
+        self.vouch_with(&keys, head)
     }
 
     fn vouch_with(&self, keys: &LogKeys, head: &TreeHead) -> Result<bool> {
