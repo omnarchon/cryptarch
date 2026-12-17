@@ -1,70 +1,66 @@
+<!--
+  Product name: the library is still called "pqratchet" (rename tracked in
+  issue #14). Prose below says "this library" wherever it can, so a rename
+  only touches the title, crate and package names in code, and links.
+-->
+
 # pqratchet
 
 > **⚠️ Experimental. Not audited. Do not use to protect real people yet.**
 
-Signal-style end-to-end encryption for Rust, with hybrid post-quantum
-protection. It glues together well-known, already-reviewed crypto crates
-(RustCrypto and dalek) and follows Signal's public specifications. It adds
-**no new cryptography**.
+End-to-end encryption for your app's chats that is built to stay private
+after large quantum computers arrive. Drop it into a messenger, a support
+chat or a device-to-device channel: you move opaque bytes through your own
+server, and only the people in the conversation can read them.
 
-## Status
+It follows Signal's public specifications, adds **no new cryptography**, and
+glues together well-known, already-reviewed crates (RustCrypto, dalek,
+OpenMLS).
 
-| Milestone | What | State |
-|-----------|------|-------|
-| M0 Foundations | Primitive wrappers (ML-KEM, X25519, Ed25519, ChaCha20-Poly1305, HKDF) with NIST / RFC / Wycheproof known-answer tests; licenses, CI, policy docs | ✅ done |
-| M1 Handshake | PQXDH: identity keys, prekey bundles, signature checks, initiate / accept | ✅ done |
-| M2 Double Ratchet | Per-message keys, DH ratchet, capped skipped-key cache for late and out-of-order messages, old keys wiped | ✅ done |
-| M3 Sessions + wire format | `Session` API, versioned wire format, encrypted export / import, safety numbers, fuzz targets, chat example | ✅ done (fuzzing: 20-minute runs so far, plan asks for 24 h) |
-| M4 PQ ratchet | Triple Ratchet: SPQR with ML-KEM-768 chunks mixed into every message key (feature `experimental-spqr`, **experimental**) | ✅ done (deviations D6–D8 in SPEC §21) |
-| M5 Hardening | Constant-time audit and dudect timing checks, complete API docs, benchmarks, cargo-deny / cargo-audit clean, `0.1.0-alpha` | ✅ done (release not yet tagged or published) |
-| v2 Phase 1 Hybrid identities | Ed25519 + ML-DSA-65 identities (RFC 10073 composite signatures), handshake transcript binding, optional initiator signature, wire format v2, migration by cross-signing, downgrade protection (SPEC §26) | 🚧 built and tested, not reviewed |
-| v2 Phase 5 PQ groups | Separate crate [`pqratchet-groups`](groups/): MLS via OpenMLS with the hybrid X-Wing (X25519 + ML-KEM-768) + ML-DSA suite, hybrid identities as credentials, checked on every change (SPEC §28) | 🚧 built and tested, not reviewed; Audit B to come |
-| v2 Phase 6 Less metadata | Padding to size buckets (on by default), cover messages, post-quantum sealed-sender envelopes; what stays visible is in `docs/METADATA.md` (SPEC §29) | 🚧 built and tested, not reviewed |
+## What you get
 
-`0.1.0-alpha` is the first release. It is **experimental**: the wire and
-storage formats may still change, nothing has been audited, and the
-post-quantum ratchet stays behind a feature flag. See
-[`docs/SPEC.md`](docs/SPEC.md) §24–§25 for what M5 checked and what it
-cannot rule out.
+* **Quantum-safe identities.** Every new identity is a hybrid of Ed25519
+  and ML-DSA-65 (RFC 10073 composite signatures). One identity and one
+  60-digit safety number cover both one-to-one and group chats.
+* **One-to-one chats.** A PQXDH handshake (X25519 + ML-KEM-1024), then the
+  Double Ratchet: forward secrecy, recovery after a device compromise, late
+  and out-of-order messages. Turn on `experimental-spqr` and every message
+  key also mixes in fresh ML-KEM-768 secrets (the Triple Ratchet), so a
+  recording quantum attacker cannot follow the conversation either.
+* **Group chats.** [`pqratchet-groups`](groups/): MLS (RFC 9420) through
+  OpenMLS, with the hybrid X-Wing (X25519 + ML-KEM-768) suite and ML-DSA
+  signatures. Signal and Matrix groups are classical today.
+* **Key transparency.** [`pqratchet-kt`](kt/) lets clients check that the
+  server hands everyone the same identity keys, and alarms the owner when a
+  key they never published appears.
+* **Less metadata.** Messages are padded to size buckets by default; cover
+  messages and post-quantum sealed-sender envelopes are there when you need
+  them. [`docs/METADATA.md`](docs/METADATA.md) lists what your server can
+  still see.
+* **Every platform.** Swift, Kotlin, C and WebAssembly bindings share one
+  small API ([`bindings/`](bindings/)). The core crate is `#![no_std]` +
+  `alloc`, `#![forbid(unsafe_code)]`, and builds for
+  `wasm32-unknown-unknown` and microcontrollers.
+* **Permissive licence.** Apache-2.0 OR MIT, your choice. No copyleft, no
+  fees.
+* **Checked, not just tested.** Known-answer tests against NIST, RFC and
+  Wycheproof vectors, fuzzing, constant-time checks, and ProVerif, Tamarin
+  and Kani models of the protocol ([`formal/`](formal/README.md)). Secret
+  types wipe themselves on drop and never print.
 
-Apps can now use `Session`: start a conversation from a prekey bundle,
-encrypt and decrypt wire bytes, save and restore sessions encrypted, and
-show safety numbers. By default the chat after the handshake is protected
-by the Double Ratchet (X25519). With the **experimental** feature
-`experimental-spqr`, `Session::initiate_pq` starts a Triple Ratchet
-session instead: ML-KEM-768 key exchanges ride along with
-ordinary messages (32-byte erasure-coded chunks), and every message key
-mixes the X25519 and the ML-KEM chains, so a future quantum computer
-cannot follow the conversation either.
+## Quick start
 
-## Try it: a two-terminal chat
+The crate is not on crates.io yet. Until the first release, depend on the
+repository and pin a commit:
 
-```sh
-# terminal 1
-cargo run --example chat -- listen bob
-# terminal 2
-cargo run --example chat -- connect alice
+```toml
+[dependencies]
+pqratchet = { git = "https://github.com/kya-chahiye/pqratchet", rev = "<commit>" }
+# with the post-quantum ratchet:
+# pqratchet = { git = "https://github.com/kya-chahiye/pqratchet", rev = "<commit>", features = ["experimental-spqr"] }
 ```
 
-With the post-quantum ratchet:
-
-```sh
-# terminal 1
-cargo run --features experimental-spqr --example chat -- listen bob
-# terminal 2
-cargo run --features experimental-spqr --example chat -- connect alice --pq
-```
-
-Type to chat; `/safety` shows the safety number (the same in both
-windows), `/info` the session state (with `--pq`, how many ML-KEM
-exchanges have completed: the first after about 40 messages each way),
-`/quit` leaves. Quit and restart
-either side and the conversation resumes from the encrypted state in
-`./chat-data/`. Delete `chat-data/alice` to see what a reinstall looks like.
-For a scripted run with lost, late and tampered messages:
-`cargo run --example two_party_chat`.
-
-## Example
+A whole conversation, from prekeys to saved state:
 
 ```rust
 use pqratchet::{IdentityKeyPair, Session, StorageKey, wire};
@@ -100,24 +96,93 @@ let alice = Session::import_encrypted(&key, &saved, &mut rng)?;
 # Ok::<(), pqratchet::Error>(())
 ```
 
-See `examples/chat.rs`, `examples/two_party_chat.rs` and
-`examples/handshake.rs`.
+Or try a real chat in two terminals:
 
-## Building blocks
+```sh
+cargo run --example chat -- listen bob        # terminal 1
+cargo run --example chat -- connect alice     # terminal 2
+```
+
+Add `--features experimental-spqr` to both and `--pq` to the `connect` side
+for the post-quantum ratchet. `/safety` shows the safety number, `/info`
+the session state, `/quit` leaves; restart either side and the chat resumes
+from the encrypted state in `./chat-data/`. More examples:
+`examples/two_party_chat.rs` (lost, late and tampered messages),
+`examples/handshake.rs`, `examples/cover_traffic.rs`, and the group, key
+transparency and binding examples in their folders.
+
+Building a mobile or web app? Start with [`bindings/README.md`](bindings/README.md):
+it has the API in every language and the storage rules your app must follow.
+
+## Honest limits
+
+Read these before you ship anything.
+
+* **Nobody outside the project has audited it.** An outside audit of the
+  one-to-one protocol (then 1.0) and another of group chats are planned,
+  not done. The v2 features (Phases 1, 2 and 4 to 7) are built and tested, and have
+  had internal reviews only.
+* **Formats will change.** Wire and storage formats may break between
+  pre-1.0 versions. Upgrade both sides of a conversation together.
+* **Some parts are more experimental than others.** The Triple Ratchet is
+  behind a feature flag. The group crate uses provisional code points from
+  an IETF draft and is not published. The key-transparency wire format is a
+  prototype, and labels are not hidden behind a VRF. The bindings API may
+  still change (`API_VERSION` tracks it).
+* **Without `experimental-spqr`, only the start is post-quantum.** The
+  handshake mixes in ML-KEM-1024, but the ongoing chat is protected by
+  X25519. A quantum attacker who recorded the traffic *and* once stole a
+  device key could follow it from there.
+* **Your app owns storage.** Save the session after every `encrypt` and
+  `decrypt`, keep the storage key in the platform key store, and never let
+  an older saved blob come back (backups, profile restores). An old blob
+  loses messages and can break the session for good (SPEC §30).
+* **Verification is your users' job.** If people never compare safety
+  numbers (or your app skips key transparency), a malicious server can
+  sit in the middle with keys of its own.
+* **Out of scope:** malware on the device, side channels beyond our glue
+  code (we rely on the dependencies being constant-time), multi-device for
+  one-to-one chats, backups, and most network metadata such as IP
+  addresses and timing.
+
+The full picture is in [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md).
+
+## Where it stands
+
+| Area | State |
+|------|-------|
+| Primitives, PQXDH handshake, Double Ratchet, sessions and wire format, hardening (M0–M5) | ✅ done, `0.1.0-alpha` not yet tagged or published |
+| Post-quantum Triple Ratchet (M4, `experimental-spqr`) | ✅ done, experimental |
+| Hybrid identities (Phase 1) | ✅ merged, internal review |
+| Formal models: ProVerif, Tamarin, Kani (Phase 2) | ✅ merged; open gaps in issues #16–#21 |
+| Outside audit of one-to-one chats, then 1.0 (Phase 3) | ○ not started |
+| Key transparency (Phase 4) | ✅ merged, prototype wire format |
+| Group chats on MLS (Phase 5) | ✅ merged, not published; outside audit to come |
+| Less metadata: padding, cover messages, sealed sender (Phase 6) | ✅ merged |
+| Swift, Kotlin, C and WebAssembly bindings (Phase 7) | ✅ merged |
+
+What changed in each release: [`CHANGELOG.md`](CHANGELOG.md).
+
+## Performance
+
+On a 4-vCPU cloud VM (0.1.0-alpha, classic identities): a new session
+(handshake plus first message) takes about 0.75 ms, a message in the same
+direction about 5 µs (12 µs with the post-quantum ratchet), a full round
+trip about 0.18 ms. Details and how to run the benchmarks:
+[`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
+
+## Under the hood
 
 | Job | Crate |
 |-----|-------|
 | Post-quantum KEM | `ml-kem` 0.3 (ML-KEM-1024 for the handshake, ML-KEM-768 for the ratchet) |
 | Key exchange | `x25519-dalek` 3 |
-| Signatures | `ed25519-dalek` 3 (strict verification) |
+| Signatures | `ed25519-dalek` 3 (strict verification), `ml-dsa` 0.1 (ML-DSA-65; optional `libcrux-ml-dsa`) |
 | AEAD | `chacha20poly1305` 0.11 (default), `aes-gcm` 0.11 (feature `aes-gcm`) |
 | KDF / MAC | `hkdf` 0.13, `hmac` 0.13, `sha2` 0.11 |
 | Hygiene | `zeroize`, `subtle`, `rand_core` 0.10 |
 | Erasure code (PQ ratchet only, not crypto) | `reed-solomon-simd` 3.1 (feature `experimental-spqr`) |
-
-Properties: `#![no_std]` + `alloc`, builds for `wasm32-unknown-unknown`,
-`#![forbid(unsafe_code)]`, every secret type wipes itself on drop and has a
-redacted `Debug`.
+| Group chats (`pqratchet-groups`) | `openmls` 0.9 |
 
 ## Documents
 
@@ -128,57 +193,52 @@ redacted `Debug`.
 * [`docs/METADATA.md`](docs/METADATA.md): what padding, sealed sender and
   cover messages hide, and what the server can still see.
 * [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md): how fast it is.
-* [`CHANGELOG.md`](CHANGELOG.md): what changed in each release.
+* [`formal/README.md`](formal/README.md): what the formal models prove.
 * [`SECURITY.md`](SECURITY.md): how to report a vulnerability.
-
-## Install
-
-```toml
-[dependencies]
-pqratchet = "=0.1.0-alpha"            # pin exactly: pre-1.0 releases may break
-# pqratchet = { version = "=0.1.0-alpha", features = ["experimental-spqr"] }
-```
-
-## Performance
-
-On a 4-vCPU cloud VM: a new session (handshake plus first message) takes
-about 0.75 ms, a message in the same direction about 5 µs (12 µs with the
-post-quantum ratchet), a full round trip about 0.18 ms. Details and how to
-run the benchmarks: [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
+* [`CONTRIBUTING.md`](CONTRIBUTING.md): how to build, test and send changes.
 
 ## Running the checks
 
 ```sh
-cargo test --all-features          # includes the post-quantum ratchet tests
-cargo test                         # classic build only
+cargo test --all-features
 cargo clippy --all-targets --all-features -- -D warnings
 cargo build --target wasm32-unknown-unknown --all-features
-RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
-
-# supply chain
-cargo deny check
-cargo audit
-
-# benchmarks and timing (constant-time) checks
+cargo deny check && cargo audit
 cargo bench --all-features
-cd ct-checks && cargo run --release
-
-# fuzzing (nightly + cargo-fuzz)
+cd ct-checks && cargo run --release          # constant-time checks
 cd fuzz && cargo +nightly fuzz run wire_decode corpus/wire_decode
-cd fuzz && cargo +nightly fuzz run pq_session_decrypt corpus/pq_session_decrypt
 ```
 
-## Export notice
+The group, key-transparency and binding crates are separate workspaces; each
+folder's README says how to test it.
 
-Some countries regulate encryption software. Publicly available open-source
-cryptography is generally treated leniently, but this is not legal advice.
+## Export controls
+
+This library implements encryption, and many countries control the export
+of encryption software. A few facts we know of, without any claim about how
+they apply to this code or to your product:
+
+* **India.** Encryption software and other information-security items are
+  listed in SCOMET Category 8 (8A5 Part 2, "Information Security"),
+  administered by the Directorate General of Foreign Trade (DGFT). Some
+  exports can use general authorisations such as GAICT and GAEIS; others
+  need a licence.
+* **United States.** Under the Export Administration Regulations, publicly
+  available encryption source code no longer needs an email notification to
+  BIS and the NSA when it uses only standard cryptography (rule of 29 March
+  2021). Code with non-standard cryptography still does.
+
+We have not obtained a classification, licence or legal opinion for this
+library. Whether and how these or other rules apply depends on where you
+are, what you ship and to whom. This is not legal advice: check with a
+qualified adviser before you distribute the library or an app built on it.
 
 ## License
 
 Licensed under either of [Apache License 2.0](LICENSE-APACHE) or
-[MIT license](LICENSE-MIT) at your option. Note that the optional
-`libcrux-ml-dsa` feature pulls in a dependency of the same name that is
-Apache-2.0 only; the default build has none. Unless you explicitly state
-otherwise, any contribution you submit for inclusion in this work, as defined
-in the Apache-2.0 license, shall be dual licensed as above, without any
-additional terms or conditions.
+[MIT license](LICENSE-MIT) at your option. The optional `libcrux-ml-dsa`
+feature pulls in a dependency of the same name that is Apache-2.0 only; the
+default build has none. Unless you explicitly state otherwise, any
+contribution you submit for inclusion in this work, as defined in the
+Apache-2.0 license, shall be dual licensed as above, without any additional
+terms or conditions.
