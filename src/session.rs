@@ -142,6 +142,10 @@ pub struct SessionOptions {
     /// Refuse to run an unpadded session ([`Error::NotPadded`]): on the
     /// initiator's side if `padding` would leave it unpadded, on the
     /// responder's side for a prekey message without the padding flag.
+    /// Either side also refuses if its own `padding` never adds a byte
+    /// (`Some(Padding::Off)` or `Some(Padding::Block(0 | 1))`,
+    /// [`Padding::is_exact`]), since its messages would show their exact
+    /// length.
     pub require_padding: bool,
     /// Responder only: the sender named by the sealed-sender envelope this
     /// prekey message came in ([`crate::sealed`]). If set, a prekey message
@@ -347,7 +351,7 @@ impl Session {
             None | Some(Padding::Off) => None,
             Some(p) => Some(p),
         };
-        if options.require_padding && padding.is_none() {
+        if options.require_padding && padding.is_none_or(|p| p.is_exact()) {
             return Err(Error::NotPadded);
         }
         let hs = handshake::HandshakeOptions {
@@ -542,7 +546,7 @@ impl Session {
         }
         let identity_check = check_pin(options, &initial.identity)?;
         let padded = initial.padded;
-        if options.require_padding && !padded {
+        if options.require_padding && (!padded || options.padding.is_some_and(|p| p.is_exact())) {
             return Err(Error::NotPadded);
         }
         if options.require_initiator_signature && initial.initiator_signature.is_none() {

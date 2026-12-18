@@ -329,7 +329,7 @@ fn signer_rotation_moves_the_leaf_and_keeps_the_identity() {
 fn short_lived(secs: u64) -> Member {
     let client =
         GroupClient::with_validity(IdentityKeyPair::generate(&mut rng()), GroupSuite::default(), secs).unwrap();
-    Member { client, group: None, cursor: 0 }
+    Member::with_client(client)
 }
 
 fn wait_past_expiry() {
@@ -400,9 +400,195 @@ fn replayed_commit_with_rewritten_epoch() {
     forged[37..45].copy_from_slice(&epoch.to_be_bytes());
     assert!(delivery::is_commit_for(&forged, &gid, epoch));
     // An outsider is refused by the server's membership check.
-    assert!(matches!(ds.submit_commit(&gid, epoch, b"outsider", &forged, None), Err(GroupError::Delivery(_))));
-    // If it does get in (say, via a member's device), members say so plainly.
-    let d = ms[0].client.device_id().to_vec();
-    assert_eq!(ds.submit_commit(&gid, epoch, &d, &forged, None).unwrap(), CommitDecision::Accepted);
+    let outsider = Member::new(GroupSuite::default());
+    assert!(matches!(outsider.conn(&mut ds).submit_commit(&gid, epoch, &forged, None), Err(GroupError::Delivery(_))));
+    // If it does get in (say, via a member's device), members say so plainly,
+    // and the server knows which device submitted it.
+    assert_eq!(ms[0].conn(&mut ds).submit_commit(&gid, epoch, &forged, None).unwrap(), CommitDecision::Accepted);
     assert_eq!(ms[1].sync(&ds).pop().unwrap().unwrap_err(), GroupError::UnreadableCommit);
+    assert_eq!(ds.submitter(&gid, ds.log_len(&gid) - 1), Some(ms[0].client.device_id()));
+}
+
+/// Issue #27: the in-memory delivery service takes the sender from the
+/// device's authenticated connection, not from the request. Knowing a
+/// member's device id (which is not secret) is not enough to commit or
+/// send as them.
+#[test]
+fn delivery_service_authenticates_the_sender() {
+    let mut ds = MemoryDeliveryService::new();
+    let mut ms = group_of(2, GroupSuite::default(), &mut ds);
+    let gid = ms[0].g().group_id().to_vec();
+    let alice_device = ms[0].client.device_id().to_vec();
+
+    // Mallory knows Alice's device id. She cannot register it again...
+    let forged = DeviceLogin::new(&alice_device, ms[0].client.identity()).unwrap();
+    assert!(matches!(ds.register_device(&forged), Err(GroupError::Delivery(_))));
+    // ...nor log in as Alice without Alice's secret.
+    assert!(matches!(ds.connect(&forged), Err(GroupError::Delivery(_))));
+    // An unregistered device cannot log in at all.
+    let mallory = Member::new(GroupSuite::default());
+    assert!(matches!(ds.connect(&mallory.login), Err(GroupError::Delivery(_))));
+
+    // With her own login she is herself, and not a member, so her commit
+    // (a real one, made by Bob) is refused.
+    let out = ms[1].op(|g, c| g.update(c)).unwrap();
+    let epoch = out.epoch;
+    let mut conn = mallory.conn(&mut ds);
+    assert_eq!(conn.device(), mallory.client.device_id());
+    assert!(matches!(conn.submit_commit(&gid, epoch, &out.commit, None), Err(GroupError::Delivery(_))));
+
+    // What a member sends is recorded under the device it logged in as.
+    ms[1].commit(&mut ds, &out);
+    assert_eq!(ds.submitter(&gid, ds.log_len(&gid) - 1), Some(ms[1].client.device_id()));
+    ms[0].sync(&ds).into_iter().for_each(|e| {
+        e.unwrap();
+    });
+    ms[0].send(&mut ds, b"hi");
+    assert_eq!(ds.submitter(&gid, ds.log_len(&gid) - 1), Some(alice_device.as_slice()));
+}
+
+/// Review of #27 (M-1): a member's device id is public, so the server must
+/// not let anyone register it after the fact. `add_member` refuses a device
+/// that has no login, so an added member always already owns its id.
+#[test]
+fn unregistered_device_cannot_be_added_or_squatted() {
+    let mut ds = MemoryDeliveryService::new();
+    let mut ms = group_of(2, GroupSuite::default(), &mut ds);
+    let gid = ms[0].g().group_id().to_vec();
+    // Every member was registered before it was added.
+    for m in &ms {
+        assert!(ds.is_registered(m.client.device_id()));
+    }
+    // Mallory cannot take over a member's id...
+    let forged = DeviceLogin::new(ms[1].client.device_id(), ms[1].client.identity()).unwrap();
+    assert!(matches!(ds.register_device(&forged), Err(GroupError::Delivery(_))));
+    // ...and an id nobody has registered cannot be added.
+    let carol = Member::new(GroupSuite::default());
+    assert!(matches!(ds.add_member(&gid, carol.client.device_id()), Err(GroupError::Delivery(_))));
+    // Nor can anyone be added to a group that was never founded.
+    let _ = carol.conn(&mut ds);
+    assert!(matches!(ds.add_member(b"no such group", carol.client.device_id()), Err(GroupError::Delivery(_))));
+    // Nor log in with it.
+    assert!(ds.connect(&forged).is_err());
+}
+
+/// Review of #27 (L-1): only the first commit to an unknown group founds
+/// it. A group whose member list is emptied later is not handed to the
+/// next device that commits.
+#[test]
+fn emptied_group_cannot_be_claimed() {
+    let mut ds = MemoryDeliveryService::new();
+    let mut ms = group_of(2, GroupSuite::default(), &mut ds);
+    let gid = ms[0].g().group_id().to_vec();
+    for m in &ms {
+        ds.remove_member(&gid, m.client.device_id());
+    }
+    let out = ms[0].op(|g, c| g.update(c)).unwrap();
+    let stranger = Member::new(GroupSuite::default());
+    let r = stranger.conn(&mut ds).submit_commit(&gid, out.epoch, &out.commit, None);
+    assert!(matches!(r, Err(GroupError::Delivery(_))), "{r:?}");
+    // The removed members are refused too.
+    let r = ms[0].conn(&mut ds).submit_commit(&gid, out.epoch, &out.commit, None);
+    assert!(matches!(r, Err(GroupError::Delivery(_))), "{r:?}");
+}
+
+/// Review of #27 (L-2): only members append messages to a group's log,
+/// and a message never creates a group.
+#[test]
+fn send_requires_membership() {
+    let mut ds = MemoryDeliveryService::new();
+    let mut ms = group_of(2, GroupSuite::default(), &mut ds);
+    let gid = ms[0].g().group_id().to_vec();
+    let before = ds.log_len(&gid);
+    let stranger = Member::new(GroupSuite::default());
+    assert!(matches!(stranger.conn(&mut ds).send(&gid, b"junk"), Err(GroupError::Delivery(_))));
+    assert_eq!(ds.log_len(&gid), before);
+    // Sending to an unknown group id creates nothing that a later commit
+    // could find empty.
+    assert!(matches!(stranger.conn(&mut ds).send(b"unknown", b"junk"), Err(GroupError::Delivery(_))));
+    assert_eq!(ds.log_len(b"unknown"), 0);
+    // Members still send.
+    ms[1].send(&mut ds, b"hi");
+    assert_eq!(texts(ms[0].sync(&ds)), vec![b"hi".to_vec()]);
+}
+
+/// Re-review of #27 (R-1): a device signs up when it is created, so its id
+/// cannot be squatted between being added and joining. If someone did
+/// register it first, the helper refuses to adopt that login instead of
+/// adding the id to the group for the squatter.
+#[test]
+#[should_panic(expected = "registered by someone else")]
+fn squatted_device_id_is_never_adopted() {
+    let mut ds = MemoryDeliveryService::new();
+    let mut alice = Member::new(GroupSuite::default());
+    let mut bob = Member::new(GroupSuite::default());
+    // Mallory registers Bob's (non-secret) id before Bob signs up.
+    let mallory = DeviceLogin::new(bob.client.device_id(), alice.client.identity()).unwrap();
+    ds.register_device(&mallory).unwrap();
+    // Bob's first contact with the server (publishing a key package)
+    // notices, before anyone could add the id to a group.
+    bob.publish(&mut ds);
+    alice.create(&ds);
+    bob.join(&mut ds);
+}
+
+/// Re-review of #27 (R-1): in the normal flow every device is registered,
+/// under its own login, before anyone adds it.
+#[test]
+fn devices_sign_up_before_they_are_added() {
+    let mut ds = MemoryDeliveryService::new();
+    let bob = Member::new(GroupSuite::default());
+    bob.publish(&mut ds);
+    assert!(ds.is_registered(bob.client.device_id()));
+    let forged = DeviceLogin::new(bob.client.device_id(), bob.client.identity()).unwrap();
+    assert!(matches!(ds.register_device(&forged), Err(GroupError::Delivery(_))));
+}
+
+/// Review of #27 (L-3): a device publishes key packages only for its own
+/// identity, and only ones whose credential names that identity, so a
+/// member cannot put back someone else's one-time key package.
+#[test]
+fn key_packages_are_tied_to_the_connection() {
+    let mut ds = MemoryDeliveryService::new();
+    let bob = Member::new(GroupSuite::default());
+    let mallory = Member::new(GroupSuite::default());
+    let bob_kp = bob.client.key_package().unwrap();
+    // Mallory cannot publish Bob's key package under Bob's identity...
+    let r = mallory.conn(&mut ds).publish_key_package(bob.client.identity(), bob_kp.clone());
+    assert!(matches!(r, Err(GroupError::Delivery(_))), "{r:?}");
+    // ...nor under her own.
+    let r = mallory.conn(&mut ds).publish_key_package(mallory.client.identity(), bob_kp.clone());
+    assert!(matches!(r, Err(GroupError::Delivery(_))), "{r:?}");
+    // Junk is refused too.
+    let r = mallory.conn(&mut ds).publish_key_package(mallory.client.identity(), b"junk".to_vec());
+    assert!(matches!(r, Err(GroupError::Delivery(_))), "{r:?}");
+    assert!(ds.fetch_key_package(bob.client.identity()).is_err());
+    assert!(ds.fetch_key_package(mallory.client.identity()).is_err());
+    // Bob publishes his own.
+    bob.conn(&mut ds).publish_key_package(bob.client.identity(), bob_kp.clone()).unwrap();
+    assert_eq!(ds.fetch_key_package(bob.client.identity()).unwrap(), bob_kp);
+    assert_eq!(pqratchet_groups::delivery::key_package_identity(&bob_kp).as_ref(), Some(bob.client.identity()));
+}
+
+/// Re-review of PR 40 (L-3 bypass): the identity a login names is what the
+/// device said at sign-up, so Mallory can sign up a device "for" Bob. She
+/// still cannot put back Bob's one-time key package: the service refuses
+/// any init key it has accepted before, whoever publishes it.
+#[test]
+fn a_fetched_key_package_cannot_be_published_again() {
+    let mut ds = MemoryDeliveryService::new();
+    let bob = Member::new(GroupSuite::default());
+    bob.publish(&mut ds);
+    let kp = ds.fetch_key_package(bob.client.identity()).unwrap();
+    let mallory = DeviceLogin::new(b"mallory-device-1", bob.client.identity()).unwrap();
+    ds.register_device(&mallory).unwrap();
+    let r = ds.connect(&mallory).unwrap().publish_key_package(bob.client.identity(), kp.clone());
+    assert!(matches!(r, Err(GroupError::Delivery(_))), "{r:?}");
+    // Not even Bob can publish the same one twice.
+    let r = bob.conn(&mut ds).publish_key_package(bob.client.identity(), kp);
+    assert!(matches!(r, Err(GroupError::Delivery(_))), "{r:?}");
+    assert!(ds.fetch_key_package(bob.client.identity()).is_err());
+    // A fresh one is fine.
+    bob.publish(&mut ds);
+    assert!(ds.fetch_key_package(bob.client.identity()).is_ok());
 }

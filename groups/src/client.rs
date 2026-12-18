@@ -139,9 +139,10 @@ impl GroupClient {
         self.not_after
     }
 
-    /// A random id for this device, stable across key rotations. Used to
-    /// tell the delivery service who sent a message; it is not secret and
-    /// carries no authority.
+    /// A random id for this device, stable across key rotations. Names the
+    /// device to the delivery service; it is not secret and carries no
+    /// authority (the server must authenticate the device by its own login,
+    /// see [`crate::DeliveryService`]).
     pub fn device_id(&self) -> &[u8] {
         &self.device_id
     }

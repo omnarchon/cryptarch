@@ -8,9 +8,11 @@
 //! wipes the incoming buffer after reading it and writes return values
 //! into a buffer allocated at its final size.
 //!
-//! What it cannot do: the buffer returned to Swift or Kotlin is freed by
-//! the foreign side (`rustbuffer_free`), unwiped, after it has copied the
-//! bytes into its own heap.
+//! What it cannot do: wipe the buffer returned to Swift or Kotlin, which
+//! the foreign side frees (`rustbuffer_free`) after copying the bytes into
+//! its own heap. UniFFI frees every buffer with the same function, so no
+//! converter sees that free; `pqratchet-uniffi`'s `wipe-on-free` allocator
+//! (on by default) wipes it instead (issue #33).
 
 // UniFFI's converter traits are `unsafe` to implement: the implementation
 // must agree with the foreign side's reading of the buffer, which it does

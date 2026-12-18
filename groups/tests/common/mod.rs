@@ -10,6 +10,7 @@ pub fn rng() -> rand_core::UnwrapErr<getrandom::SysRng> {
 /// One test member: device, group state and read cursor on the log.
 pub struct Member {
     pub client: GroupClient,
+    pub login: DeviceLogin,
     pub group: Option<Group>,
     pub cursor: usize,
 }
@@ -17,11 +18,36 @@ pub struct Member {
 impl Member {
     pub fn new(suite: GroupSuite) -> Self {
         let client = GroupClient::new(IdentityKeyPair::generate(&mut rng()), suite).unwrap();
-        Self { client, group: None, cursor: 0 }
+        Self::with_client(client)
     }
 
+    pub fn with_client(client: GroupClient) -> Self {
+        let login = DeviceLogin::new(client.device_id(), client.identity()).unwrap();
+        Self { client, login, group: None, cursor: 0 }
+    }
+
+    /// Sign this device up with `ds`, as a device does when it is created
+    /// and before anyone can learn its id. Panics if someone else already
+    /// registered the id: the helpers must never adopt a login they don't
+    /// hold (re-review of #27, R-1).
+    pub fn signup(&self, ds: &mut MemoryDeliveryService) {
+        if ds.is_registered(self.client.device_id()) {
+            assert!(ds.connect(&self.login).is_ok(), "device id registered by someone else");
+        } else {
+            ds.register_device(&self.login).unwrap();
+        }
+    }
+
+    /// This device's authenticated connection to `ds` (signing up on first
+    /// use).
+    pub fn conn<'a>(&self, ds: &'a mut MemoryDeliveryService) -> MemoryConnection<'a> {
+        self.signup(ds);
+        ds.connect(&self.login).unwrap()
+    }
+
+    /// Sign up and publish a key package, through this device's own login.
     pub fn publish(&self, ds: &mut MemoryDeliveryService) {
-        ds.publish_key_package(self.client.identity(), self.client.key_package().unwrap()).unwrap();
+        self.conn(ds).publish_key_package(self.client.identity(), self.client.key_package().unwrap()).unwrap();
     }
 
     pub fn op<T>(&mut self, f: impl FnOnce(&mut Group, &GroupClient) -> T) -> T {
@@ -41,7 +67,10 @@ impl Member {
     pub fn join(&mut self, ds: &mut MemoryDeliveryService) {
         let w = ds.fetch_welcome(self.client.identity()).expect("welcome");
         let g = Group::join(&self.client, &w).unwrap();
-        ds.add_member(g.group_id(), self.client.device_id());
+        // The device signed up when it published its key package; make sure
+        // the login on the server is really ours before it is added.
+        self.signup(ds);
+        ds.add_member(g.group_id(), self.client.device_id()).unwrap();
         // Everything in the log before the Welcome is already in the state.
         self.cursor = ds.log_len(g.group_id());
         self.group = Some(g);
@@ -56,14 +85,14 @@ impl Member {
     }
 
     pub fn send(&mut self, ds: &mut MemoryDeliveryService, text: &[u8]) {
-        let g = self.group.as_mut().unwrap();
-        let ct = g.encrypt(&self.client, text).unwrap();
-        ds.send(g.group_id(), self.client.device_id(), &ct).unwrap();
+        let ct = self.group.as_mut().unwrap().encrypt(&self.client, text).unwrap();
+        let gid = self.group.as_ref().unwrap().group_id().to_vec();
+        self.conn(ds).send(&gid, &ct).unwrap();
     }
 
     pub fn commit(&mut self, ds: &mut MemoryDeliveryService, out: &CommitOutput) -> CommitDecision {
-        let g = self.group.as_mut().unwrap();
-        g.publish_commit(&self.client, ds, out).unwrap()
+        let mut conn = self.conn(ds);
+        self.group.as_mut().unwrap().publish_commit(&self.client, &mut conn, out).unwrap()
     }
 }
 

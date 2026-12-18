@@ -28,7 +28,7 @@ fn main() -> Result<(), pqratchet::Error> {
     let alice_id = IdentityKeyPair::generate(&mut rng);
     let bob_id = IdentityKeyPair::generate(&mut rng);
     let (mut server, mut bob_prekeys) = PreKeySecrets::generate(&bob_id, PreKeyOptions::default(), &mut rng);
-    let (bob_keys, bob_published) = RecipientKeyPair::generate(&bob_id, 1, now + 7 * 24 * 3600, &mut rng)?;
+    let (bob_keys, bob_published) = RecipientKeyPair::generate(&bob_id, 1, now + 7 * 24 * 3600, now, &mut rng)?;
     let to_bob = bob_published.verify(bob_id.public(), now)?;
 
     let (mut alice, first) = Session::initiate(&alice_id, &server.next_bundle(), b"Hi Bob", &mut rng)?;
@@ -47,13 +47,13 @@ fn main() -> Result<(), pqratchet::Error> {
         }
         // One envelope per tick, whatever happens.
         let envelope = if let Some(wire) = first.take() {
-            sealed::seal(&to_bob, alice_id.public(), &wire, Padding::default(), &mut rng)?
+            sealed::seal(&to_bob, alice_id.public(), &wire, Padding::default(), now, &mut rng)?
         } else if !typed.is_empty() {
             let wire = alice.encrypt(typed.remove(0))?;
-            sealed::seal(&to_bob, alice_id.public(), &wire, Padding::default(), &mut rng)?
+            sealed::seal(&to_bob, alice_id.public(), &wire, Padding::default(), now, &mut rng)?
         } else {
             let wire = alice.encrypt_cover(COVER_LEN)?;
-            sealed::seal(&to_bob, alice_id.public(), &wire, Padding::default(), &mut rng)?
+            sealed::seal(&to_bob, alice_id.public(), &wire, Padding::default(), now, &mut rng)?
         };
         println!(
             "tick {tick:2}: server relays a {}-byte envelope for key id {}",
@@ -62,7 +62,7 @@ fn main() -> Result<(), pqratchet::Error> {
         );
 
         // Bob's side.
-        let Opened::Message(m) = sealed::open(&bob_keys, &envelope)? else { continue };
+        let Opened::Message(m) = sealed::open(&bob_keys, &envelope, now)? else { continue };
         let received = match &mut bob {
             Some(s) => s.decrypt_sealed(&m, &mut rng)?,
             None => {

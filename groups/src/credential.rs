@@ -138,9 +138,24 @@ pub fn verify(credential: &Credential, scheme: SignatureScheme, leaf_signature_k
     Ok(Verified { identity, not_after })
 }
 
+/// How long after a credential's `not_after` a member still accepts it on
+/// a leaf someone else brings into the group: 7 days (SPEC §28.3).
+///
+/// Expiry is judged exactly only by the member making a commit. Members
+/// receiving one allow this margin for late delivery and clock skew, and
+/// refuse anything older, so a malicious member cannot add a key package
+/// whose credential expired long ago (say, from a stolen old device key).
+pub const RECEIVER_EXPIRY_GRACE: u64 = 7 * 24 * 3600;
+
 impl Verified {
     /// Whether the binding is still valid at `now` (Unix seconds).
     pub fn is_current(&self, now: u64) -> bool {
         now <= self.not_after
+    }
+
+    /// Whether the binding expired more than [`RECEIVER_EXPIRY_GRACE`]
+    /// before `now`: what a member receiving a new leaf refuses.
+    pub fn is_long_expired(&self, now: u64) -> bool {
+        now > self.not_after.saturating_add(RECEIVER_EXPIRY_GRACE)
     }
 }
