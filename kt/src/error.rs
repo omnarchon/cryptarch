@@ -78,6 +78,16 @@ pub enum Error {
     /// head, restore from the app's own pins only, and start again with
     /// [`crate::Verifier::new`].
     StoredHistoryGap,
+    /// Log entries disagree about a label: a version that a search or
+    /// contact monitoring saw is gone or has another commitment in a later
+    /// entry, or an entry holds a version greater than the log's answer
+    /// claims. (When the owner finds this for their own label, it is
+    /// [`Error::UnexpectedValue`] instead.)
+    InconsistentLabel,
+    /// A log key transition is not recorded in the log entry where it
+    /// takes effect (SPEC §27.12), or an entry records a transition the
+    /// log did not supply.
+    UnloggedTransition,
 }
 
 /// What kind of problem an [`Error`] is, for deciding what to tell the user.
@@ -113,7 +123,9 @@ impl Error {
             | Error::BadPrefixProof
             | Error::BadRange
             | Error::RetiredLogKey
-            | Error::BadTransition => ErrorKind::Misbehaviour,
+            | Error::BadTransition
+            | Error::InconsistentLabel
+            | Error::UnloggedTransition => ErrorKind::Misbehaviour,
             Error::Rollback | Error::Unproven | Error::UnknownLogKey => ErrorKind::Transient,
             Error::Stale | Error::BadTimestamp => ErrorKind::Clock,
             Error::InvalidLabel | Error::ClassicLogKey | Error::StoredHistoryGap => ErrorKind::Caller,
@@ -149,6 +161,8 @@ impl fmt::Display for Error {
             Error::BadTransition => "log key transition does not follow the key history",
             Error::ConflictingTransition => "log key signed two different transitions",
             Error::StoredHistoryGap => "stored log key transitions do not follow the app's pins",
+            Error::InconsistentLabel => "log entries disagree about a label's versions",
+            Error::UnloggedTransition => "log key transition is not recorded in the log",
         };
         f.write_str(s)
     }

@@ -1093,8 +1093,8 @@ and the ratchet-message encoding. All three run in CI; see
 ## 27. Key transparency (v2, roadmap Phase 4)
 
 **Status: experimental, unaudited, in the separate `pqratchet-kt` crate
-(`kt/`). The wire format is a prototype**: it will change before anyone
-builds a log server against it (see §27.10, question 1). Nothing in
+(`kt/`). The wire format (version 3) is a prototype**: it may still
+change before anyone builds a log server against it (see §27.10). Nothing in
 `pqratchet` itself depends on the crate. The only change to the core
 crate is a new signing purpose, `Purpose::TransparencyTreeHead` (context
 `"pqratchet_v2_TransparencyTreeHead"`, hybrid keys only),
@@ -1108,20 +1108,24 @@ server is detected by the client" is `kt/tests/lying_server.rs`.
 
 ### 27.1 Design, and how it relates to KEYTRANS
 
-We follow the shape of the IETF KEYTRANS protocol
-(draft-ietf-keytrans-protocol-06, November 2026): a **log tree** whose
-leaves are `(timestamp, prefix-tree root)`, a **prefix tree** that maps a
-label's search key to a **commitment** to its value, and **signed tree
-heads**. It is a deliberately smaller subset. Differences, each one a
-candidate for review:
+We follow the IETF KEYTRANS protocol (draft-ietf-keytrans-protocol-06,
+November 2026, and the working group's editor's copy of December 2026
+for the algorithms): a **log tree** whose leaves are `(timestamp,
+prefix-tree root)`, a **prefix tree** that maps each label-version
+pair's search key to a **commitment** to its value, **signed tree
+heads**, and KEYTRANS's search and monitoring algorithms over the
+implicit binary search tree (§27.7). It is a deliberately smaller
+subset. Differences, each one a candidate for review:
 
 | KEYTRANS (-06) | pqratchet-kt (prototype) | Why, and the cost |
 |---|---|---|
-| Search key = VRF(label, version) | `SHA-256(label)`; one prefix-tree leaf per label, holding its *current* version | There is no audited VRF crate to use. Cost: **no label privacy**; anyone who can query the log can test whether a label exists. (ECVRF's binding does not rest on DDH, so a quantum attacker would mainly cost privacy; "classical" was not the real reason.) |
-| Prefix tree keyed by label-version pairs; binary-ladder searches; owners monitor from an unexpired distinguished entry (§8.3) | Owners check their label in **every** log entry, CONIKS-style; a new device starts at an entry the owner confirms (`Monitor::start_at`) | Much simpler to verify. Cost: monitoring grows linearly with the log and nothing can be pruned (§27.10, question 1). |
-| Searchers keep monitoring the label-version pair they looked up (§8, "contact monitoring") | Not done. Owner monitoring of every entry stands in for it | Owners carry the whole burden; a searcher learns nothing more after its lookup. |
-| Re-check the rightmost entry's timestamp whenever a tree head is verified (§11.4) | Done for searches, and for monitors once caught up (`Stale`) | Same intent. |
-| Signed `AuditorTreeHead`, bounded by `max_auditor_lag` (§11.3) | `Auditor::vouch` answers are unsigned; the auditor is a witness of the log tree only | Smaller first version; an auditor service needs signed answers. |
+| Search key = VRF(label, version) | `SHA-256(label, version)`: one prefix-tree leaf per label-version pair, as in KEYTRANS, without the VRF | There is no audited VRF crate to use. Cost: **no label privacy**; anyone who can query the log can test whether a label (and how many versions) exists. (ECVRF's binding does not rest on DDH, so a quantum attacker would mainly cost privacy; "classical" was not the real reason.) |
+| Binary ladders, greatest-version search; owners check the distinguished entries of the reasonable monitoring window (RMW) and each version update | The same algorithms (§27.7.2, §27.7.3), with `LogConfig::rmw_ms` (default one day). No fixed-version search, no maximum lifetime or expiry: entries are never pruned | Owner cost follows the distinguished entries, about one per `rmw_ms` of log history plus a logarithmic path for each new one, instead of every entry (issue #22). |
+| Searchers keep monitoring the version they looked up (contact monitoring) | Done (`ContactMonitor`), and needed: a search whose version is right of every distinguished entry returns an entry to monitor until a distinguished entry covers it | Same as KEYTRANS. A searcher that skips it loses the guarantee for versions newer than the last distinguished entry. |
+| `CombinedTreeProof`: one log-tree proof for all inspected entries, ladders left out when the client can infer them | `CombinedProof`: each inspected entry with its own inclusion proof, ladders labelled with their entry and purpose, nothing left out | Simpler to check, and an unused item is refused. Costs bytes (§27.9). |
+| Log key changes live in the configuration | The entry that starts a new log key records the transition's hash (§27.12) | Auditors witness every rotation (issue #38). |
+| Re-check the rightmost entry's timestamp whenever a tree head is verified (§11.4) | Done for searches and contact monitoring, for monitors once caught up, and for monitors kept behind for more than `max_age_ms` (`Stale`) | Same intent. |
+| Signed `AuditorTreeHead`, bounded by `max_auditor_lag` (§11.3) | Done (§27.13): an `AuditorTreeHead` carries the log's signed head and how far the auditor has checked; clients refuse it past `max_auditor_lag_ms` | The auditor is still a witness of the log tree only: it does not see prefix trees. |
 | Compressed prefix tree | Full-depth (256) sparse Merkle tree, empty siblings marked in a bitmap | One fixed path per key; no special cases in the verifier. Same proof size in practice. |
 | Log tree hashing of its own | RFC 9162 §2.1 hashing and proofs (same left-balanced shape) | Well-known, widely implemented algorithms. |
 | Ed25519 or ECDSA tree-head signatures | Hybrid Ed25519 + ML-DSA-65 (RFC 10073, as §26.1), by a dedicated log key; heads name their key, and the log rotates keys with transitions signed by both keys (§27.12) | Roadmap: the log's own signatures are hybrid. KEYTRANS changes keys through its configuration; ours is an in-band, client-checked handover. |
@@ -1143,9 +1147,11 @@ exactly this problem; label privacy needs a VRF or a verifiable OPRF
 All hashes are SHA-256.
 
 ```text
-log leaf     = H(0x00 || u64 timestamp_ms || prefix_root)          (RFC 9162)
+log leaf     = H(0x00 || u64 timestamp_ms || prefix_root || u8 0)   (RFC 9162 shape)
+             | H(0x00 || u64 timestamp_ms || prefix_root || u8 1 || transition_hash)
 log node     = H(0x01 || left || right)                             (RFC 9162)
-search key   = H("pqratchet_kt_v1_SearchKey" || u8 len(label) || label)
+search key   = H("pqratchet_kt_v3_SearchKey" || u8 len(label) || label || u32 version)
+transition_hash = H("pqratchet_kt_v3_TransitionLeaf" || Enc(KeyTransition))   (§27.12)
 commitment   = H("pqratchet_kt_v1_Commitment" || opening[32] || u8 len(label) || label
                  || u32 version || u32 len(Enc(IK)) || Enc(IK))
 prefix leaf  = H(0x10 || search_key || commitment)
@@ -1172,13 +1178,15 @@ a key is a 32-byte bitmap (bit `d` set = the sibling at depth `d + 1` is
 not empty) and the non-empty siblings from the top down. The verifier
 rebuilds the root from the leaf (or `empty[0]` for absence) and requires
 every sibling to be used. Because each key has exactly one path, a root
-fixes at most one value per label.
+fixes at most one value per label-version pair. A label's versions are
+numbered from 0 with no gaps; an entry holds every version created up to
+it, and a version's value never changes once logged.
 
 ### 27.5 Tree heads
 
 ```text
 key_id      = H("pqratchet_kt_v2_LogKeyId" || Enc(log key))
-TreeHeadTBS = "pqratchet_kt_v2_TreeHead" || u16 ciphersuite || key_id
+TreeHeadTBS = "pqratchet_kt_v3_TreeHead" || u16 ciphersuite || key_id
               || u64 tree_size || root
 signature   = hybrid signature by that log key, purpose TransparencyTreeHead,
               which by §26.1 covers Enc(log key) || TreeHeadTBS
@@ -1193,30 +1201,46 @@ with no changes, or every search fails with `Stale`.
 ### 27.6 Messages
 
 Big-endian; `hashes` = u16 count then 32-byte hashes (at most 300);
-`bytes16` = u16 length then bytes. Every top-level message starts with
-a version byte, `0x02` (version 1 heads had no key id); the stored
-`Monitor` has its own version byte, `0x02`.
+`bytes16` = u16 length then bytes; `opt(X)` = `0x00`, or `0x01 || X`;
+`pairs` = u32 n (at most 65,536) then n × (u64 entry || u32 version).
+Every top-level message starts with the wire version byte, `0x03`
+(version 1 heads had no key id; version 2 had one prefix-tree leaf per
+label and entries without transitions). Stored state has its own version
+bytes: `Monitor` `0x03`, `ContactMonitor` `0x01`, `Auditor` `0x01`.
 
 ```text
 TreeHead        = u64 tree_size || root[32] || key_id[32] || bytes16 signature
 HeadUpdate      = TreeHead || hashes consistency
-LogEntry        = u64 timestamp_ms || prefix_root[32]
+LogEntry        = u64 timestamp_ms || prefix_root[32] || opt(transition_hash[32])
 PrefixProof     = bitmap[32] || hashes siblings      (popcount(bitmap) = count)
-Lookup          = 0x00 || PrefixProof
-                | 0x01 || u32 version || bytes16 Enc(IK) || opening[32] || PrefixProof
-SearchResponse  = 0x01 || HeadUpdate || LogEntry || hashes entry_proof || Lookup
-MonitorResponse = 0x01 || HeadUpdate || u64 start || u32 n || n × (LogEntry || hashes entry_proof || Lookup)
-AuditResponse   = 0x01 || TreeHead || u64 start || u32 n || n × LogEntry   (1 ≤ n ≤ 65536)
-TreeHead alone (gossip) = 0x02 || TreeHead
-GossipHead      = 0x02 || TreeHead || u8 n || n × bytes16 KeyTransition   (n ≤ 63)
-KeyTransition   = 0x02 || from_key_id[32] || u64 start_size || bytes16 Enc(new key)
+LadderStep      = u32 version || opt(commitment[32]) || PrefixProof
+ProvenEntry     = u64 index || LogEntry || hashes inclusion
+Ladder          = u64 index || u8 kind || u8 n || n × LadderStep     (n ≤ 66)
+                  kind: 0 search, 1 monitoring, 2 explicit versions, 3 owner's walk
+CombinedProof   = u32 n || n × ProvenEntry || u32 m || m × Ladder    (n, m ≤ 4096)
+LabelValue      = u32 version || bytes16 Enc(IK) || opening[32]
+SearchResponse  = 0x03 || HeadUpdate || CombinedProof || opt(LabelValue)
+MonitorRequest  = 0x03 || bytes16 label || u32 n || n × u64 position
+                  || opt(u64 start) || u8 init || pairs contact
+MonitorResponse = 0x03 || HeadUpdate || u32 n || n × (u64 entry || LabelValue) || CombinedProof
+ContactRequest  = 0x03 || bytes16 label || pairs entries
+ContactResponse = 0x03 || HeadUpdate || CombinedProof
+AuditResponse   = 0x03 || TreeHead || u64 start || u32 n || n × LogEntry   (1 ≤ n ≤ 65536)
+                  || u16 k || k × bytes16 KeyTransition                     (k ≤ 64)
+TreeHead alone (gossip) = 0x03 || TreeHead
+GossipHead      = 0x03 || TreeHead || u8 n || n × bytes16 KeyTransition   (n ≤ 63)
+KeyTransition   = 0x03 || from_key_id[32] || u64 start_size || bytes16 Enc(new key)
                   || bytes16 old_signature || bytes16 new_signature
 ```
 
 Every request carries the client's known tree size so the log can send a
-consistency proof from it. An audit answer carries the head the log
-signed when its last entry was added, so logs keep their historical
-heads. Trailing bytes and unknown versions are errors.
+consistency proof from it. A proof item is identified by its entry index
+(and, for a ladder, its kind), so its order does not matter, but each
+entry or ladder appears once and every item must be used by the
+client's own run of the algorithm, or the answer is refused
+(`BadRange`). An audit answer carries the head the log signed when its
+last entry was added, so logs keep their historical heads. Trailing
+bytes and unknown versions are errors.
 
 ### 27.7 Verification
 
@@ -1230,48 +1254,128 @@ proof (`Inconsistent` otherwise). The first head is taken on trust;
 gossip and auditors cover it. On any error the stored head does not
 change.
 
-**27.7.2 Search** (a contact's key). The answer's entry must be the
-newest one (index `tree_size − 1`) with a valid inclusion proof; its
-timestamp must be within `max_age_ms` (default 24 h, `Stale`) and not
-more than `max_ahead_ms` (default 10 min) in the future. The lookup must
-open the commitment and lead to that entry's prefix root, or prove
-absence. Result: the label's `(version, identity)` or none.
+**27.7.2 The implicit tree, and search** (a contact's key). Log
+entries form KEYTRANS's implicit binary search tree: for `n` entries the
+root is entry `2^⌊log2 n⌋ − 1`, children are found from an entry's level
+(its number of trailing one bits), and the *frontier* is the path of
+right children from the root to entry `n − 1`. Every answer first
+updates the client's view: it holds the frontier's entries, and for a
+client that last saw `m < n` entries, entry `m − 1` and its ancestors at
+index `m` or above, each with an inclusion proof under the new head.
+Timestamps must not decrease along what the answer shows
+(`BadTimestamp`); the newest entry must be within `max_age_ms` (default
+24 h, `Stale`) and not more than `max_ahead_ms` (default 10 min) in the
+future.
 
-**27.7.3 Monitoring** (one's own label). The owner keeps a `Monitor`:
-the label, the next entry to check, the newest checked timestamp, the
-accepted `(version, key)`, up to 8 keys announced with `Monitor::expect`
-before publishing, and any unacknowledged incident. Each answer must
-start exactly at the next entry, cover consecutive entries (at least one
-if the head has more), each with an inclusion proof under the new head
-and non-decreasing timestamps. In each entry the label must hold:
+A **binary ladder** for version `t` in one entry is a list of
+lookups of label-version pairs, each with a prefix proof under that
+entry's prefix root: versions 0, 1, 3, 7, … (2^k − 1) until one is absent
+or exceeds `t`, then a binary search between the last present and first
+absent version, stopping early once a version above `t` is present or one
+at or below `t` is absent. The client derives the versions itself and
+refuses any other list (`BadPrefixProof`). Its result says whether the
+entry's greatest version is less than, equal to, or greater than `t`.
 
-* the accepted value; or
-* an announced key at a version above the accepted one, which then
-  becomes accepted, and it and every key announced before it are used
-  up (so a registration retry with a new key is not an alarm, and a
-  superseded key cannot come back); or
-* nothing, while nothing has been accepted yet.
+The **greatest-version search** for a label whose answer claims version
+`t` (or none) walks the frontier from the root with search ladders for
+`t`: no entry may hold more than `t`, the last must hold exactly `t`,
+and an entry that holds `t` may not be followed by one with fewer
+versions (`InconsistentLabel`). The value in the answer must open the
+commitment of version `t` in the last entry. Result: `(version,
+identity)` or none. When the leftmost frontier entry holding `t` is to
+the right of every distinguished entry on the frontier (27.7.3), the
+result also names that entry for contact monitoring
+(`SearchResult::monitor`): the searcher adds it to a `ContactMonitor`
+and, from time to time, sends `ContactMonitor::request` and verifies the
+answer. Each answer moves the monitored entry up its path to the
+nearest ancestor holding the version (a monitoring ladder: versions
+`t`, then the 2^k − 1 below it), and drops it once a distinguished entry
+holds it. An ancestor that lacks the version is `InconsistentLabel`, and
+the searcher should keep both answers as evidence. An answer whose newest
+entry is older than `max_age_ms` is `Stale`, as for a search.
 
-Anything else is `UnexpectedValue`: a key the owner never published was
-in the log, so someone may have been shown it. Progress up to that entry
-is kept, the incident (entry, timestamp, value found) is stored, and
+**27.7.3 Monitoring** (one's own label). An entry is **distinguished**
+when every entry on the path from the root to it, inclusive, has
+bounding timestamps at least `rmw_ms` apart: the left bound is the
+nearest left ancestor's timestamp (0 for none), the right bound the
+nearest right ancestor's (the newest entry's for none). With hourly
+entries and the default window of one day, about one entry per day is
+distinguished, plus the newest few.
+
+The owner keeps a `Monitor`: the label, the entry where each of their
+versions was created (with its commitment once seen), the accepted
+`(version, key)`, up to 8 keys announced with `Monitor::expect` before
+publishing, the rightmost distinguished entry checked so far, the
+entries still in contact monitoring, and any unacknowledged incident.
+It sends `Monitor::request` and checks the answer in this order:
+
+1. **Start.** A monitor made with `start_at(label, entry, current)`
+   first checks that `entry` is distinguished and holds exactly the
+   accepted version.
+2. **Between distinguished entries.** The entries of its own versions
+   that are not yet covered by a distinguished entry are contact
+   monitored, as for a searcher; an ancestor that lacks a version is an
+   incident.
+3. **Updates.** The log reports each new version with the entry that
+   created it. The client checks they are numbered on from its own,
+   placed after its last version and inside the tree, that the entry
+   holds exactly the newest of them (greatest-version search on the old
+   tree's frontier and the update's path, as KEYTRANS's "Updating a
+   Label"), and that each reported value opens the commitment found
+   there (`BadPrefixProof`). Then each key must be one the owner
+   announced, which becomes accepted, it and every key announced before
+   it are used up (so a registration retry with a new key is not an
+   alarm, and a superseded key cannot come back); or the foreign key the
+   app acknowledged last time (see below). Anything else is an incident.
+4. **The walk.** Every distinguished entry to the right of the last one
+   checked, in order: a search ladder for the version the owner expects
+   there must match exactly, and every commitment seen for a known
+   version must equal the one the owner saw first. The log may stop the
+   walk early (to bound its answer); the client then reports
+   `caught_up = false` and the next request resumes from the last entry
+   checked. An answer that checks no distinguished entry although one is
+   left is refused (`BadRange`), so a log cannot stall the walk with
+   answers that look fine.
+
+An incident (`UnexpectedValue`) means the label showed a version or key
+the owner never published, or lost or changed one of theirs: someone
+may have been shown it. The incident (entry, timestamp, and the version
+and key when known) is stored, the verifier keeps the answer's head, and
 every call returns `UnexpectedValue` until the app calls `acknowledge`.
-Monitoring then continues with the owner's own key still the baseline:
-while the label keeps the acknowledged foreign value, each answer is
-checked but reported as `disputed`, so the app keeps warning; any other
-foreign value is a new incident. The owner re-announces and republishes
-their key, and the dispute clears once the log shows it. A log that
-ignores the republish therefore never gets an "all clear". An announced
-key that will not be published after all (a cancelled registration) is
-taken back with `withdraw`; if it appears anyway, that is an incident. Once caught up,
-if the newest entry is older than `max_age_ms` the call returns `Stale`:
-a log that freezes or stalls the monitor cannot keep it quiet. Apps must
-also warn when `Monitor::checked_through_ms` falls more than
-`max_age_ms` behind, because a log can stop answering altogether.
+A malformed answer, one that does not match the request (`BadRange`),
+or a version update the tree contradicts is refused without touching the
+monitor, and is not an incident.
+
+After `acknowledge`, a foreign key the log *reported* as a version
+update is tolerated: monitoring continues with the owner's own key still
+the baseline and each answer reports `disputed`, so the app keeps
+warning, until the owner re-announces and republishes their key and the
+log shows it. A log that ignores the republish therefore never gets an
+"all clear". A version the log hid, or a changed or lost version, cannot
+be tolerated: the next check finds it again. An announced key that will
+not be published after all (a cancelled registration) is taken back
+with `withdraw`; if it appears anyway, that is an incident. Once caught
+up, if the newest entry is older than `max_age_ms` the call returns
+`Stale`: a log that freezes the monitor on an old head cannot keep it
+quiet. Answers that leave the owner not caught up for more than `max_age_ms`
+(by the client's clock, since the first such answer) also return `Stale`,
+progress kept, so a log that walks one entry per answer cannot keep the
+owner behind forever without an error; an owner catching up asks again
+at once and never sees it. That assumes the app keeps asking until
+caught up: one that stops after a partial answer (say its background task
+is killed) and asks again more than `max_age_ms` later, still behind,
+gets `Stale` from an honest log, and should simply carry on asking. A
+log may bound an answer, but it must check at least one distinguished
+entry while one is left, or the answer is `BadRange` however often it is
+sent. Apps must also warn when
+`Monitor::checked_through_ms` falls more than `max_age_ms` behind,
+because a log can stop answering.
 
 A new device or a reinstall uses `Monitor::start_at(label, entry,
-current)` after showing the owner their key history once, instead of
-replaying from entry 0 and flagging the owner's own earlier keys.
+current)` at a distinguished entry, after showing the owner their key
+history once, instead of replaying from entry 0 and flagging the owner's
+own earlier keys. Unlike KEYTRANS, it does not check the distinguished
+entries to the left of `entry`; the owner's confirmation stands in.
 
 **27.7.4 Gossip and auditors.** `compare_heads` returns `Fork` only for
 two validly signed heads of the same size with different roots
@@ -1285,25 +1389,32 @@ older `check_peer_head`, which takes no transitions, is deprecated: see
 against historical heads, recomputes the log root, and checks heads that
 clients send it (`vouch` / `vouch_gossip`: true, not yet known, or
 `Fork`). It does not
-see prefix-tree contents, its answers are unsigned, and `vouch` costs
-O(n); a public auditor service needs signed answers and cached subtree
-roots.
+see prefix-tree contents. It caches every complete subtree root, so a
+batch costs its own leaves plus O(log n) hashes and `vouch` costs
+O(log n); it signs its answers and saves its state (§27.13).
 
 **Why this catches a lying server.** To make Bob accept a fake key for
-Alice, the server must give Bob a signed head whose newest entry's
-prefix tree holds the fake key under the label Bob derived himself.
-Either that head is in the log everyone sees, and Alice's monitor finds
-the fake key in that entry (it cannot be frozen or stalled past
-`max_age_ms` without an alarm); or it is not, and Bob's head is
+Alice, the server must give Bob a signed head whose frontier entries
+hold the fake key as a version of the label Bob derived himself. Either
+that head is in the log everyone sees, or it is not, and Bob's head is
 inconsistent with the heads Alice and the auditors hold, which gossip
-reveals. The guarantee needs Alice to monitor regularly and clients to
-gossip heads with auditors or each other; without either, a fork aimed
-at one victim is not detected.
+reveals. In the log everyone sees, versions never change or disappear,
+so the fake version stays in every later entry. If the log reports it to
+Alice as an update, her monitor flags the key. If it hides it, the next
+distinguished entry Alice checks holds a version she does not know. If
+the log removes the version before that entry (breaking its own rule),
+Bob's contact monitoring finds an ancestor that lacks the version he
+saw, which is `InconsistentLabel`. Neither monitor can be frozen past
+`max_age_ms` without an alarm. The guarantee needs Alice to monitor at
+least once per `rmw_ms`, searchers to contact monitor, and clients to
+gossip heads with auditors or each other; without them, a fork aimed at
+one victim is not detected.
 
 **Error kinds.** `Error::kind()` sorts errors into `Evidence` (`Fork`,
 `UnexpectedValue`, `ConflictingTransition`, `RetiredKeyStillSigning`),
 `Misbehaviour` (malformed
-or unverifiable answers, `RetiredLogKey`, `BadTransition`), `Transient`
+or unverifiable answers, `RetiredLogKey`, `BadTransition`,
+`InconsistentLabel`, `UnloggedTransition`), `Transient`
 (`Rollback`, `Unproven`, `UnknownLogKey`), `Clock` (`Stale`,
 `BadTimestamp`) and `Caller` (`InvalidLabel`, `ClassicLogKey`,
 `StoredHistoryGap`). Only the
@@ -1322,40 +1433,48 @@ app shows both.
 ### 27.9 Sizes
 
 `cargo run --release --example kt_sizes --features reference-log`,
-10,000 users with hybrid keys, 100 entries: tree head 3,415 bytes
-(mostly the 3,373-byte signature; 3,448 with the key id), search answer about 6.3 KB (head, the
-1,985-byte key, about 14 prefix siblings and 7 log siblings), monitoring
-answer about 3 KB per entry. With hourly entries that is about 26 MB per
-user per year of monitoring, which is why the format is a prototype.
+10,000 users with hybrid keys, 100 hourly entries, one-day window: tree
+head 3,448 bytes (mostly the 3,373-byte signature), search answer about
+9.1 KB (head, the 1,985-byte key, and about a dozen entries with their
+inclusion proofs and one-step ladders), the owner's first monitoring
+answer about 14.9 KB and one a day later about 10.1 KB. Each further day
+adds a few distinguished entries, so an owner who checks daily moves
+about 10 KB a day (under 4 MB a year), instead of 3 KB per entry (26 MB
+a year with hourly entries) in wire version 2. `tests/monitoring.rs`
+checks that 720 hourly entries need fewer than 100 walk ladders and that
+a daily answer stays under 64 KB. Proof compression as in KEYTRANS
+(one log-tree proof per answer, omitting what the client holds) would
+cut most of the rest.
 
 ### 27.10 Open questions for review
 
-1. **Before any log server is built:** choose how owners monitor
-   without checking every entry: KEYTRANS distinguished entries and
-   binary ladders (and label-version search keys), or a checkpointed
-   scheme ("label unchanged since entry k", with one proof). Either one
-   changes the wire format.
+1. **Done (§27.7, issue #22):** owners monitor KEYTRANS distinguished
+   entries and version updates with binary ladders over label-version
+   search keys, and searchers contact monitor. Open: KEYTRANS's combined
+   proof compression, and a maximum lifetime so old entries can be
+   pruned.
 2. A VRF or verifiable OPRF for label privacy, once an audited one is
    available.
-3. Monitoring answers repeat the 1,985-byte key in every entry; sending
-   only the commitment when it has not changed would cut them to about
-   1 KB per entry.
-4. Signed auditor answers with a maximum lag, auditor persistence, and
-   O(log n) `vouch` from cached subtree roots.
+3. **Done:** monitoring answers carry each new key once, in its version
+   update; ladders carry only commitments.
+4. **Done (§27.13):** signed auditor answers with a maximum lag, auditor
+   persistence, and O(log n) `vouch` from cached subtree roots.
 5. **Done (§27.12):** a `LogSigningKey` type, so a log key cannot also
    be used as a user identity, and a key id in heads for log-key
-   rotation. Open (issue #38): whether transitions should also be logged (a leaf
-   type or a field of `LogEntry`) so auditors witness them, rather than
-   only being served on request.
+   rotation. **Done (issue #38):** transitions are logged, as a field of
+   the entry that starts the new key (§27.12), so auditors witness them.
 6. How owners authenticate updates to the log is the server's job and
    out of scope; the reference log accepts any `publish`.
 7. ProVerif: the transparency argument is not yet modelled (Phase 2).
 
 ### 27.11 Test vectors
 
-`kt/src/types.rs` (`vectors::known_answers`) freezes a search key, a
-commitment, `empty[256]`, a 3-leaf log root, a 2-leaf prefix root and a
-`TreeHeadTBS` (with key id `04…04`). `kt/vectors/check_vectors.py` recomputes them from this
+`kt/src/types.rs` (`vectors::known_answers`) freezes a search key
+(label `alice`, version 2), a commitment, `empty[256]`, a 3-leaf log root
+(leaf 2 records transition hash `05…05`), a 2-leaf prefix root and a
+`TreeHeadTBS` (with key id `04…04`) and an `AuditorTreeHeadTBS` (auditor
+id `05…05` over that head, `checked_through_ms` = 7).
+`kt/vectors/check_vectors.py` recomputes them from this
 section with Python's `hashlib`, and CI runs it.
 
 ### 27.12 Log keys and rotation
@@ -1386,7 +1505,7 @@ rotations.
 **Planned rotation.** The log signs a transition with both keys:
 
 ```text
-TransitionTBS = "pqratchet_kt_v2_KeyTransition" || u16 ciphersuite
+TransitionTBS = "pqratchet_kt_v3_KeyTransition" || u16 ciphersuite
                 || from_key_id[32] || u64 start_size || bytes16 Enc(new key)
 old_signature = signature by the retiring key, purpose TransparencyTreeHead
 new_signature = signature by the new key over the same body
@@ -1432,8 +1551,55 @@ key is caught the same way, as `RetiredKeyStillSigning`: the receiver
 checks its own head, and an auditor its own, against the merged history
 too. Peers on app
 releases with different pins may still get `UnknownLogKey`; the pinned
-key ships with the app, not in the bundle. Recording transitions in the
-log itself, so every auditor witnesses them, is issue #38.
+key ships with the app, not in the bundle.
+
+**Logged transitions** (issue #38). The entry at index `start_size − 1`,
+the first whose head the new key signs, records `transition_hash`
+(§27.2) in its `LogEntry`; `ReferenceLog::rotate_key` sets it at the
+next seal. An audit answer carries every transition that starts inside
+its batch. The auditor checks that each entry recording a hash has a
+supplied transition with that hash and that `start_size`, applies it
+(checking both signatures as usual), refuses a supplied transition no
+entry records, and requires every transition it already knew (from
+`add_transition`) that starts inside the batch to be recorded there;
+otherwise `UnloggedTransition`, kind `Misbehaviour`, and the auditor
+does not move. So every auditor sees every rotation the log recorded,
+in the order the log made it. An auditor does not see a transition the
+log served to some clients but did not record, unless a client shows it
+one: `Auditor::vouch_gossip` with the client's transitions, or
+`Auditor::add_transition`. A plain `vouch` of a head signed by the
+unrecorded key gives `UnknownLogKey`, which looks transient. Catching an
+unlogged transition is therefore the client's job, by this rule:
+
+1. A transition a client applies with `Verifier::add_transition` is
+   **pending** until checked. The client persists it as pending.
+2. Once the client's head reaches `start_size` (any head signed by the
+   new key does), it asks the log for the recording entry at its own size
+   (`ReferenceLog::transition_entry(t, known_size)`) and calls
+   `Verifier::check_transition_logged(t, entry)`. `Unproven` means the
+   head does not reach `start_size` yet: check again after the next
+   head update.
+3. `Ok` clears the pending mark. `BadInclusion` can also mean the
+   client's head moved between asking and checking: ask once more at the
+   current `known_size`. `UnloggedTransition`, or `BadInclusion` again,
+   is misbehaviour: keep the transition, the entry and the head, warn the
+   user, and send them to an auditor with `vouch_gossip`. A log that
+   keeps failing to answer for a head past `start_size` is treated the
+   same way.
+4. While a transition is pending, the client sends heads signed by the
+   new key to its auditors with `vouch_gossip` and its transitions,
+   not with plain `vouch`. An auditor whose own head is at or past
+   `start_size` then reports an unlogged rotation as evidence
+   (`RetiredKeyStillSigning` if the log kept signing its heads with the
+   old key, `ConflictingTransition` if it logged a different
+   transition); one that is behind answers `Ok(false)`: ask again later.
+   An auditor that stays behind `start_size` for long is itself a warning
+   sign: a log that signs the auditor's heads with an unrecorded key
+   leaves it stuck there (`UnknownLogKey` or `UnloggedTransition` on
+   `Auditor::update`).
+
+A proof for another tree size than the client's is `BadInclusion`; that
+is why the client asks at its own size.
 
 **Compromise.** Two different transitions signed by the same retiring
 key are `ConflictingTransition` (kind `Evidence`), checkable by anyone.
@@ -1470,6 +1636,66 @@ checking its signatures). Any other gap is `StoredHistoryGap`, kind
 `Caller`: storage lost a transition or the app's pin lists are wrong.
 Fetching cannot help; the app drops the stored transitions and saved
 head, restores from its pins alone and starts again.
+
+### 27.13 Auditors
+
+An auditor (strictly, a witness) replays every log entry, checks the
+log root at each head, and vouches for heads clients send it (§27.7.4).
+It signs with its own hybrid key, an `AuditorSigningKey`: its stored
+secret is `"PQKTAUD1" || seed_ml || seed_ed`, which neither
+`IdentityKeyPair::from_secret_bytes` nor `LogSigningKey::from_secret_bytes`
+accepts, and its id is `SHA-256("pqratchet_kt_v3_AuditorKeyId" ||
+Enc(key))`. Apps ship the public half (`AuditorPublicKey`) with the log's
+key.
+
+**Signed answers.** An `AuditorTreeHead` says "the log tree I replayed,
+through an entry stamped `checked_through_ms`, contains this signed log
+head". Signed body (purpose `TransparencyTreeHead`, as §26.1):
+
+```
+AuditorTreeHeadTBS = "pqratchet_kt_v3_AuditorTreeHead" || u16 ciphersuite
+                     || auditor_id[32] || TreeHeadTBS(head) || u64 checked_through_ms
+Encoding           = 0x03 || TreeHead || u64 checked_through_ms || auditor_id[32]
+                     || bytes16 signature
+```
+
+The labels of the two bodies differ, so a log signature is never an
+auditor signature or the reverse, even under one key. `checked_through_ms`
+is the timestamp of the newest entry the auditor had checked when it
+signed, not the head's. `Auditor::vouch_signed(head, transitions, key)`
+signs a client's own head (if the auditor has reached its size);
+`Auditor::sign_head` signs the auditor's newest head, to publish or to
+serve beside log answers, as KEYTRANS §11.3 does.
+
+`Verifier::check_auditor_head(ath, auditor, consistency, now)` checks, in
+order: the auditor's signature (`BadSignature`); that
+`checked_through_ms` is not further ahead than `max_ahead_ms`
+(`BadTimestamp`) or older than `LogConfig::max_auditor_lag_ms`, default
+one day (`Stale`); then the log's head inside against the client's own,
+as `compare_heads` (an RFC 9162 proof when the sizes differ, from the
+log). Because the answer carries the log's own signature, a client that
+holds another root for the same size gets `Fork`, evidence that does not
+depend on trusting the auditor; a lying auditor can only refuse to
+vouch, or vouch for a head the log really signed.
+
+**Cost.** The auditor keeps every complete, aligned subtree root (about
+twice the leaves, 64 bytes per entry). The root of any prefix is the
+right fold of the subtrees its size's binary digits name, so checking a
+batch costs its leaves plus O(log n) hashes, and `vouch` costs O(log n).
+
+**Persistence.** `Auditor::to_bytes` stores
+`0x01 || u64 checked_through_ms || u8 has_head || [TreeHead] || u64 n ||
+n × leaf hash` (32 bytes per entry; about 2.8 MB for ten years of hourly
+entries). The log's key history is not in it: store
+`LogKeys::transitions` beside it, as for a `Verifier`, and rebuild with
+`LogKeys::restore`. `Auditor::from_bytes(bytes, config)` rebuilds the
+cache, refuses leaves that do not hash to the stored head (`Decode`) and
+a head that does not verify under `config` (`UnknownLogKey` until the
+transitions are restored).
+
+Auditors learn log key transitions from the log itself (§27.12, issue
+#38). They still do not see prefix trees, so they cannot check that
+versions never change; owners and searchers do (§27.7.3).
 
 ## 28. Group chats on MLS (v2, roadmap Phase 5)
 
