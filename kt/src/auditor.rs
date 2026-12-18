@@ -653,6 +653,16 @@ mod tests {
         assert_eq!(sig_src, want);
     }
 
+    /// The key id label is pinned (review of PR #41: no vector covered it).
+    #[test]
+    fn auditor_key_id_label() {
+        use rand_core::SeedableRng;
+        let mut rng = chacha20::ChaCha20Rng::from_seed([3; 32]);
+        let a = AuditorSigningKey::generate(&mut rng);
+        let want = crate::hash::sha256(&[b"pqratchet_kt_v3_AuditorKeyId", &a.public().to_bytes()]);
+        assert_eq!(a.public().id(), &want);
+    }
+
     fn dummy_head(tree_size: u64, root: Hash, key_id: Hash) -> TreeHead {
         use rand_core::SeedableRng;
         let mut rng = chacha20::ChaCha20Rng::from_seed([1; 32]);

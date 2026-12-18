@@ -410,6 +410,9 @@ fn an_owner_kept_behind_gets_stale() {
     w.hours(30 * 24);
     let mut results = Vec::new();
     for _ in 0..4 {
+        // An app restores the monitor from storage before each daily
+        // poll: the time it fell behind must survive.
+        am = Monitor::from_bytes(&am.to_bytes()).expect("restore");
         let r = w.log.monitor(&am.request(), av.known_size(), 1).expect("m");
         let before = am.checked_through();
         let got = am.verify(&mut av, &r, w.now());
@@ -458,4 +461,25 @@ fn a_frozen_contact_answer_is_stale() {
     assert_eq!(cm.verify(&mut bv, &frozen, w.now() + 2 * DAY), Err(Error::Stale));
     assert_eq!(cm, before);
     assert!(cm.verify(&mut bv, &frozen, w.now()).is_ok());
+}
+
+/// A caught-up `Stale` (old head) clears the time the owner fell behind,
+/// so the first partial answer after it is not `Stale` at once.
+#[test]
+fn a_caught_up_stale_resets_the_behind_clock() {
+    let mut w = World::new();
+    let mut am = Monitor::new(b"alice").expect("m");
+    let mut av = w.verifier();
+    am.expect(w.alice.clone());
+    w.log.publish(b"alice", &w.alice, &mut w.rng).expect("publish");
+    w.hours(30 * 24);
+    let r = w.log.monitor(&am.request(), av.known_size(), 1).expect("m");
+    assert_eq!(am.verify(&mut av, &r, w.now()).map(|p| p.caught_up), Ok(false));
+    // Caught up, but checked two days later on the same head: Stale.
+    let r = w.log.monitor(&am.request(), av.known_size(), 10_000).expect("m");
+    assert_eq!(am.verify(&mut av, &r, w.now() + 2 * DAY), Err(Error::Stale));
+    // The log moves on; the owner's first partial answer since then.
+    w.hours(30 * 24);
+    let r = w.log.monitor(&am.request(), av.known_size(), 1).expect("m");
+    assert_eq!(am.verify(&mut av, &r, w.now()).map(|p| p.caught_up), Ok(false));
 }

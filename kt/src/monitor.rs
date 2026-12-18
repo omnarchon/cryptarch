@@ -231,11 +231,10 @@ impl Monitor {
     ///   for more than `max_age_ms` (`now_ms` since the first such
     ///   answer), so the log may be holding the owner back. Progress is
     ///   kept: ask again, and warn if it persists.
-    /// * [`Error::BadRange`] also when a distinguished entry is left to
-    ///   check and the answer checks none (a stalled walk).
     /// * [`Error::BadRange`]: the answer does not match the request (for
     ///   example updates out of order, or a starting entry that is not
-    ///   distinguished).
+    ///   distinguished), or a distinguished entry is left to check and the
+    ///   answer checks none (a stalled walk).
     /// * Any other error: a malformed or dishonest answer; neither the
     ///   monitor nor `verifier` changes.
     pub fn verify(&mut self, verifier: &mut Verifier, resp: &MonitorResponse, now_ms: u64) -> Result<MonitorProgress> {
@@ -330,17 +329,19 @@ impl Monitor {
         *self = next;
         verifier.set_head(head.clone());
         let max_age = verifier.config().max_age_ms;
-        if caught_up && now_ms.saturating_sub(newest) > max_age {
-            return Err(Error::Stale);
-        }
-        // Not caught up for longer than `max_age_ms` (by the client's
-        // clock): a log that walks one entry per answer must not keep the
-        // owner behind forever without an error (review of PR #41, M1).
-        // An owner catching up asks again at once, so this does not fire
-        // for an honest log. Progress is kept.
         if caught_up {
+            // Cleared before the age check below, so a caught-up `Stale`
+            // does not leave an old start behind for the next partial answer.
             self.behind_since = None;
+            if now_ms.saturating_sub(newest) > max_age {
+                return Err(Error::Stale);
+            }
         } else {
+            // Not caught up for longer than `max_age_ms` (by the client's
+            // clock): a log that walks one entry per answer must not keep
+            // the owner behind forever without an error (review of PR #41,
+            // M1). An owner catching up asks again at once, so this does
+            // not fire for an honest log. Progress is kept.
             let since = *self.behind_since.get_or_insert(now_ms);
             if now_ms.saturating_sub(since) > max_age {
                 return Err(Error::Stale);

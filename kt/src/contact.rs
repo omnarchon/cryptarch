@@ -7,7 +7,7 @@
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
-use crate::algo::{Oracle, contact_monitor};
+use crate::algo::contact_monitor;
 use crate::codec::{Reader, put_bytes16, put_u32, put_u64};
 use crate::error::{Error, Result};
 use crate::hash::Hash;
@@ -101,13 +101,9 @@ impl ContactMonitor {
                 return Err(Error::InconsistentLabel);
             }
         }
-        let newest = o.timestamp(n - 1)?;
-        verifier.config().check_future(newest, now_ms)?;
         // As for a search: a log must not freeze the searcher on an old
         // head (review of PR #41, M1).
-        if now_ms.saturating_sub(newest) > verifier.config().max_age_ms {
-            return Err(Error::Stale);
-        }
+        verifier.check_fresh(&mut o, n, now_ms)?;
         commitments.retain(|v, _| map.values().any(|m| v <= m));
         self.map = map;
         self.commitments = commitments;

@@ -50,6 +50,11 @@ All notable changes are listed here. The format follows
   log's transitions again.
 - `ReferenceLog::transition_entry(t, tree_size)` proves the entry at
   the client's own size (`Verifier::known_size`).
+- SPEC §27.12 no longer says auditors alone catch an unlogged log key
+  transition: it gives the client rule (a transition stays pending until
+  `check_transition_logged` passes; send heads signed by the new key to
+  auditors with `vouch_gossip`). SPEC §27.7.3 says a log must check at
+  least one distinguished entry per monitoring answer.
 - `ReferenceLog::monitor` takes a `MonitorRequest`;
   `ReferenceLog::set_rmw_ms`, `remove_version` and `contact_monitor`
   are new. New known-answer values for the search key and the log root.

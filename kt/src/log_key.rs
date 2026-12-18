@@ -728,3 +728,26 @@ impl GossipHead {
         Ok(Self { head, transitions })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The transition's signed body is pinned (review of PR #41: no
+    /// vector covered its label).
+    #[test]
+    fn transition_tbs_layout() {
+        use rand_core::SeedableRng;
+        let mut rng = chacha20::ChaCha20Rng::from_seed([4; 32]);
+        let to = LogSigningKey::generate(&mut rng);
+        let enc = to.public().to_bytes();
+        let mut want = Vec::new();
+        want.extend_from_slice(b"pqratchet_kt_v3_KeyTransition");
+        want.extend_from_slice(&0xF001u16.to_be_bytes());
+        want.extend_from_slice(&[6; 32]);
+        want.extend_from_slice(&9u64.to_be_bytes());
+        want.extend_from_slice(&u16::try_from(enc.len()).expect("fits").to_be_bytes());
+        want.extend_from_slice(&enc);
+        assert_eq!(KeyTransition::tbs(&[6; 32], 9, to.public()), want);
+    }
+}

@@ -1338,7 +1338,13 @@ quiet. Answers that leave the owner not caught up for more than `max_age_ms`
 (by the client's clock, since the first such answer) also return `Stale`,
 progress kept, so a log that walks one entry per answer cannot keep the
 owner behind forever without an error; an owner catching up asks again
-at once and never sees it. Apps must also warn when
+at once and never sees it. That assumes the app keeps asking until
+caught up: one that stops after a partial answer (say its background task
+is killed) and asks again more than `max_age_ms` later, still behind,
+gets `Stale` from an honest log, and should simply carry on asking. A
+log may bound an answer, but it must check at least one distinguished
+entry while one is left, or the answer is `BadRange` however often it is
+sent. Apps must also warn when
 `Monitor::checked_through_ms` falls more than `max_age_ms` behind,
 because a log can stop answering.
 
@@ -1534,14 +1540,37 @@ supplied transition with that hash and that `start_size`, applies it
 entry records, and requires every transition it already knew (from
 `add_transition`) that starts inside the batch to be recorded there;
 otherwise `UnloggedTransition`, kind `Misbehaviour`, and the auditor
-does not move. So every auditor sees every rotation in the order the
-log made it, and a transition served to some clients but not logged is
-caught by the first auditor that reaches its size. A client can check
-a transition it applied with `Verifier::check_transition_logged(t,
-entry)`, given the entry and its inclusion proof under the client's own head
-(`ReferenceLog::transition_entry(t, known_size)`): `Unproven` until its
-head reaches `start_size`, then `UnloggedTransition` unless that entry
-records the hash. A proof for another tree size is `BadInclusion`.
+does not move. So every auditor sees every rotation the log recorded,
+in the order the log made it. An auditor does not see a transition the
+log served to some clients but did not record, unless a client shows it
+one: `Auditor::vouch_gossip` with the client's transitions, or
+`Auditor::add_transition`. A plain `vouch` of a head signed by the
+unrecorded key gives `UnknownLogKey`, which looks transient. Catching an
+unlogged transition is therefore the client's job, by this rule:
+
+1. A transition a client applies with `Verifier::add_transition` is
+   **pending** until checked. The client persists it as pending.
+2. Once the client's head reaches `start_size` (any head signed by the
+   new key does), it asks the log for the recording entry at its own size
+   (`ReferenceLog::transition_entry(t, known_size)`) and calls
+   `Verifier::check_transition_logged(t, entry)`. `Unproven` means the
+   head does not reach `start_size` yet: check again after the next
+   head update.
+3. `Ok` clears the pending mark. `UnloggedTransition` or `BadInclusion`
+   is misbehaviour: keep the transition, the entry and the head, warn the
+   user, and send them to an auditor with `vouch_gossip`. A log that
+   keeps failing to answer for a head past `start_size` is treated the
+   same way.
+4. While a transition is pending, the client sends heads signed by the
+   new key to its auditors with `vouch_gossip` and its transitions,
+   not with plain `vouch`. An auditor whose own head is at or past
+   `start_size` then reports an unlogged rotation as evidence
+   (`RetiredKeyStillSigning` if the log kept signing its heads with the
+   old key, `ConflictingTransition` if it logged a different
+   transition); one that is behind answers `Ok(false)`: ask again later.
+
+A proof for another tree size than the client's is `BadInclusion`; that
+is why the client asks at its own size.
 
 **Compromise.** Two different transitions signed by the same retiring
 key are `ConflictingTransition` (kind `Evidence`), checkable by anyone.

@@ -156,6 +156,12 @@ impl Verifier {
     /// [`Error::UnknownLogKey`]: fetch the log's transitions from
     /// [`LogKeys::current`] and apply them in order. Persist them.
     ///
+    /// A transition applied here is pending until
+    /// [`Verifier::check_transition_logged`] returns `Ok` for it, once
+    /// this client's head reaches its `start_size` (SPEC §27.12, client
+    /// rule): an auditor does not see a transition the log never
+    /// recorded unless a client shows it one.
+    ///
     /// # Errors
     ///
     /// As [`LogKeys::apply`], or [`Error::RetiredKeyStillSigning`] if

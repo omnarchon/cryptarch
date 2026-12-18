@@ -443,18 +443,24 @@ fn review_p2_stalled_monitor_is_refused() {
     let mut w = world();
     let (mut am, mut av) = alice_setup(&mut w);
     w.log.publish(b"alice", &w.mallory, &mut w.rng).expect("swap");
+    let fake_pos = w.log.size();
     w.log.seal(T0 + HOUR, &mut w.rng).expect("seal");
     av.search(b"bob", &w.log.search(b"bob", av.known_size()).expect("s"), T0 + HOUR).expect("search ok");
     // Leaving out the new version and the walk that would find it.
     let mut hidden = w.log.monitor(&am.request(), av.known_size(), 0).expect("m");
     assert_eq!(hidden.updates.len(), 1);
     hidden.updates.clear();
-    assert!(am.verify(&mut av, &hidden, T0 + DAY).is_err());
+    assert_eq!(am.verify(&mut av, &hidden, T0 + DAY), Err(Error::BadRange));
     // A log may answer in parts, but an answer that checks no
     // distinguished entry although one is left is refused.
     for _ in 0..3 {
-        let stalled = w.log.monitor(&am.request(), av.known_size(), 0).expect("m");
-        assert!(am.verify(&mut av, &stalled, T0 + DAY).is_err());
+        // The log answers as if Alice already knew the new version, so
+        // the answer carries no update (and no unused proof items).
+        let mut req = am.request();
+        req.positions.push(fake_pos);
+        let stalled = w.log.monitor(&req, av.known_size(), 0).expect("m");
+        assert!(stalled.updates.is_empty());
+        assert_eq!(am.verify(&mut av, &stalled, T0 + DAY), Err(Error::BadRange));
     }
     assert_eq!(am.checked_through_ms(), T0);
     assert_eq!(monitor_once(&w, &mut am, &mut av, T0 + DAY), Err(Error::UnexpectedValue));
