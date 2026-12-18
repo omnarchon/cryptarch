@@ -20,7 +20,7 @@ def bit(k, d):
 def compute():
     out = []
     # Search key and commitment (SPEC §27.2).
-    out.append(H(b"pqratchet_kt_v1_SearchKey", bytes([5]), b"alice").hex())
+    out.append(H(b"pqratchet_kt_v3_SearchKey", bytes([5]), b"alice", (2).to_bytes(4, "big")).hex())
     ik = bytes([1]) + bytes.fromhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
     out.append(H(b"pqratchet_kt_v1_Commitment", bytes([7]) * 32, bytes([5]), b"alice",
                  (3).to_bytes(4, "big"), len(ik).to_bytes(4, "big"), ik).hex())
@@ -29,8 +29,10 @@ def compute():
     for _ in range(256):
         E.append(H(b"\x11", E[-1], E[-1]))
     out.append(E[256].hex())
-    # A 3-leaf log tree, RFC 9162 (SPEC §27.3).
-    l = [H(b"\x00", i.to_bytes(8, "big"), bytes([i]) * 32) for i in (1, 2, 3)]
+    # A 3-leaf log tree, RFC 9162 (SPEC §27.3), leaves as in SPEC §27.2.
+    # Leaf 2 records a key transition whose log hash is 05..05 (SPEC §27.12).
+    l = [H(b"\x00", i.to_bytes(8, "big"), bytes([i]) * 32,
+           b"\x01" + bytes([5]) * 32 if i == 2 else b"\x00") for i in (1, 2, 3)]
     out.append(H(b"\x01", H(b"\x01", l[0], l[1]), l[2]).hex())
     # A prefix tree with keys 00..00 and 80..80 (SPEC §27.4).
     def single(k, c, depth):

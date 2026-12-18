@@ -1,10 +1,8 @@
 //! Key transparency for pqratchet (roadmap Phase 4, SPEC §27).
 //!
-//! **Experimental and unaudited. The wire format is a prototype** and will
-//! change before any log server is built against it: owner monitoring
-//! currently costs one lookup per log entry, and SPEC §27.10 lists the
-//! choice still to be made (KEYTRANS distinguished entries, or
-//! checkpoints).
+//! **Experimental and unaudited. The wire format is a prototype** (version
+//! 3) and may still change before a log server is built against it (SPEC
+//! §27.10).
 //!
 //! A key-transparency log publishes every user's identity key in an
 //! append-only structure, so that a server cannot quietly hand Bob a fake
@@ -12,10 +10,15 @@
 //!
 //! * Bob's app checks that the key it was given is the one the log shows
 //!   ([`Verifier::search`]).
-//! * Alice's app checks every log entry for her own label and raises an
-//!   alarm if a key she never published appears ([`Monitor`]). The app
-//!   must also warn if monitoring falls behind
-//!   ([`Monitor::checked_through_ms`]), since a log can stop answering.
+//! * Alice's app checks each new version of her own label as the log
+//!   reports it, and every *distinguished* log entry (about one per
+//!   reasonable monitoring window), and raises an alarm if a key she never
+//!   published appears ([`Monitor`]). The app must also warn if monitoring
+//!   falls behind ([`Monitor::checked_through_ms`]), since a log can stop
+//!   answering.
+//! * Bob keeps checking a key he found in a recent entry until a
+//!   distinguished entry covers it ([`ContactMonitor`]), so the log cannot
+//!   show it to him and remove it before Alice looks.
 //! * Clients and auditors check that everyone sees the same log
 //!   ([`Verifier::check_gossip`], [`Auditor`]), so the server cannot
 //!   show Bob one log and Alice another.
@@ -37,13 +40,19 @@
 
 extern crate alloc;
 
+mod algo;
 mod auditor;
 mod codec;
+mod contact;
 mod error;
 mod hash;
+mod ibst;
+mod ladder;
 mod log_key;
 mod log_tree;
+mod monitor;
 mod prefix_tree;
+mod proof;
 pub mod status;
 mod types;
 mod verifier;
@@ -52,19 +61,23 @@ mod verifier;
 pub mod reference;
 
 pub use auditor::{Auditor, AuditorKeyId, AuditorPublicKey, AuditorSigningKey, AuditorTreeHead};
+pub use contact::ContactMonitor;
 pub use error::{Error, ErrorKind, Result};
 pub use hash::Hash;
+pub use ladder::LadderStep;
 pub use log_key::{
     GossipHead, KeyTransition, LogKeyId, LogKeys, LogPublicKey, LogSigningKey, MAX_GOSSIP_TRANSITIONS, MAX_LOG_KEYS,
     MAX_REPLACED_KEYS,
 };
+pub use monitor::{Incident, Monitor, MonitorProgress};
 pub use prefix_tree::PrefixProof;
+pub use proof::{CombinedProof, Ladder, MAX_PROOF_ITEMS, ProvenEntry};
 pub use status::{ContactVerification, LogCheck};
 pub use types::{
-    AuditResponse, CIPHERSUITE, HeadUpdate, LogEntry, Lookup, MAX_ENTRIES, MAX_LABEL_LEN, MonitorResponse,
-    MonitoredEntry, SearchResponse, TreeHead, WIRE_VERSION,
+    AuditResponse, CIPHERSUITE, ContactRequest, ContactResponse, HeadUpdate, LabelValue, LogEntry, MAX_ENTRIES,
+    MAX_LABEL_LEN, MAX_LIST, MonitorRequest, MonitorResponse, SearchResponse, TreeHead, VersionUpdate, WIRE_VERSION,
 };
 pub use verifier::{
-    DEFAULT_MAX_AGE_MS, DEFAULT_MAX_AHEAD_MS, DEFAULT_MAX_AUDITOR_LAG_MS, Incident, LogConfig, Monitor,
-    MonitorProgress, SearchResult, Verifier, compare_heads,
+    ContactEntry, DEFAULT_MAX_AGE_MS, DEFAULT_MAX_AHEAD_MS, DEFAULT_MAX_AUDITOR_LAG_MS, DEFAULT_RMW_MS, LogConfig,
+    SearchResult, Verifier, compare_heads,
 };

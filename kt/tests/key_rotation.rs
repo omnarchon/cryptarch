@@ -85,30 +85,108 @@ fn clients_follow_a_rotation() {
 #[test]
 fn owners_monitor_across_a_rotation() {
     let (w, _) = rotated();
-    let mut m = Monitor::start_at(b"alice", 0, None).expect("monitor");
+    let mut m = Monitor::new(b"alice").expect("monitor");
     m.expect(w.alice.clone());
     let mut v = Verifier::new(w.shipped.clone());
-    let r = w.log.monitor(b"alice", 0, 0, 100).expect("monitor");
+    let r = w.log.monitor(&m.request(), 0, 100).expect("monitor");
     assert_eq!(m.verify(&mut v, &r, T0 + 3), Err(Error::UnknownLogKey));
-    assert_eq!(m.next_entry(), 0, "nothing changes on error");
+    assert_eq!(m.checked_through(), None, "nothing changes on error");
     catch_up(&mut v, &w.log);
     let p = m.verify(&mut v, &r, T0 + 3).expect("monitor");
     assert!(p.caught_up);
-    assert_eq!(m.next_entry(), 4);
+    assert_eq!(m.checked_through(), Some(3));
 }
 
+/// Issue #38: the auditor learns the rotation from the log itself, since
+/// the transition is recorded in the entry that starts it.
 #[test]
 fn auditors_replay_history_signed_by_several_keys() {
     let (w, t) = rotated();
     let mut a = Auditor::new(w.shipped.clone());
     a.update(&w.log.audit(0, 2).expect("audit"), T0 + 3).expect("old key part");
     let rest = w.log.audit(2, 100).expect("audit");
-    assert_eq!(a.update(&rest, T0 + 3), Err(Error::UnknownLogKey));
-    a.add_transition(&t).expect("transition");
+    assert_eq!(rest.transitions, vec![t.clone()]);
+    assert_eq!(rest.entries[0].transition, Some(t.log_hash()));
     a.update(&rest, T0 + 3).expect("new key part");
     assert_eq!(a.vouch(w.log.head_at(1).expect("h1")), Ok(true));
     assert_eq!(a.vouch(w.log.head().expect("h")), Ok(true));
     assert_eq!(a.keys(), w.log.keys());
+    // Supplying the transition by hand first is fine too.
+    let mut b = Auditor::new(w.shipped.clone());
+    b.add_transition(&t).expect("transition");
+    b.update(&w.log.audit(0, 100).expect("audit"), T0 + 3).expect("all");
+    assert_eq!(b.keys(), w.log.keys());
+}
+
+/// Issue #38: a transition that is not recorded in the log, or recorded
+/// in the wrong place, is refused by auditors.
+#[test]
+fn auditors_refuse_unlogged_transitions() {
+    let (w, t) = rotated();
+    let good = w.log.audit(0, 100).expect("audit");
+    let fresh = || Auditor::new(w.shipped.clone());
+
+    // The entry records a transition, but none is supplied.
+    let mut r = good.clone();
+    r.transitions.clear();
+    assert_eq!(fresh().update(&r, T0 + 3), Err(Error::UnloggedTransition));
+    // A transition is supplied but no entry records it.
+    let mut r = good.clone();
+    r.entries[2].transition = None;
+    assert!(fresh().update(&r, T0 + 3).is_err());
+    // It is recorded one entry off.
+    let mut r = good.clone();
+    r.entries[2].transition = None;
+    r.entries[1].transition = Some(t.log_hash());
+    assert!(fresh().update(&r, T0 + 3).is_err());
+    // The entry records some other hash.
+    let mut r = good.clone();
+    r.entries[2].transition = Some([7; 32]);
+    assert_eq!(fresh().update(&r, T0 + 3), Err(Error::UnloggedTransition));
+    // A transition the auditor already knows must still be recorded.
+    let mut a = fresh();
+    a.add_transition(&t).expect("transition");
+    let mut r = good.clone();
+    r.transitions.clear();
+    r.entries[2].transition = None;
+    assert!(a.update(&r, T0 + 3).is_err());
+    // None of that moved an auditor.
+    assert_eq!(a.size(), 0);
+    // The honest answer passes, and survives encoding.
+    let bytes = good.to_bytes();
+    let decoded = pqratchet_kt::AuditResponse::from_bytes(&bytes, w.log.keys()).expect("decode");
+    assert_eq!(decoded, good);
+    fresh().update(&decoded, T0 + 3).expect("honest");
+}
+
+/// Issue #38: a client checks that a transition it applied is recorded in
+/// the log it follows.
+#[test]
+fn clients_check_that_a_transition_is_logged() {
+    let (w, t) = rotated();
+    let mut bob = Verifier::new(w.shipped.clone());
+    catch_up(&mut bob, &w.log);
+    let proven = w.log.transition_entry(&t).expect("logged");
+    assert_eq!(proven.index, t.start_size - 1);
+    // Bob's head does not reach the transition yet.
+    assert_eq!(bob.check_transition_logged(&t, &proven), Err(Error::Unproven));
+    bob.search(b"alice", &w.log.search(b"alice", 0).expect("s"), T0 + 3).expect("ok");
+    assert_eq!(bob.check_transition_logged(&t, &proven), Ok(()));
+    // Another entry, a changed record or a bad proof is refused.
+    let mut other = w.log.transition_entry(&t).expect("logged");
+    other.index -= 1;
+    assert!(bob.check_transition_logged(&t, &other).is_err());
+    let mut other = proven.clone();
+    other.entry.transition = None;
+    assert!(bob.check_transition_logged(&t, &other).is_err());
+    let mut other = proven.clone();
+    other.inclusion[0][0] ^= 1;
+    assert_eq!(bob.check_transition_logged(&t, &other), Err(Error::BadInclusion));
+    // A transition the log never recorded.
+    let mut rng = ChaCha20Rng::from_seed([99; 32]);
+    let mut side = w.log.fork();
+    let unlogged = side.rotate_key(LogSigningKey::generate(&mut rng), &mut rng).expect("rotate");
+    assert!(w.log.transition_entry(&unlogged).is_err());
 }
 
 #[test]

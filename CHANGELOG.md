@@ -6,6 +6,38 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed: KEYTRANS monitoring, wire format version 3 (issues #22 and #38; SPEC §27)
+- **Breaking: key-transparency wire format version 3.** Every
+  `pqratchet-kt` message starts with `0x03`; version 2 messages are
+  refused. The prefix tree is keyed by label-version pairs
+  (`pqratchet_kt_v3_SearchKey`), answers carry a `CombinedProof` (entries
+  with inclusion proofs, and binary ladders), and `Lookup` and
+  `MonitoredEntry` are gone. Stored `Monitor` state is version 3; older
+  monitors must be recreated with `Monitor::start_at`.
+- **Owner monitoring follows distinguished entries** (issue #22). Owners
+  check each new version the log reports and the distinguished entries of
+  KEYTRANS's reasonable monitoring window (`LogConfig::rmw_ms`, default
+  one day), not every entry: a daily check is about 10 KB instead of 3 KB
+  per entry. `Monitor::request` builds the request; `MonitorProgress`
+  has `checked_through` instead of `next_entry`; `Incident` has `version`
+  and `identity` instead of `found`. A key the log reported can still be
+  tolerated as disputed after `acknowledge`; a hidden, changed or lost
+  version is found again.
+- **Searches are greatest-version searches**, and a result newer than
+  the last distinguished entry names an entry to watch:
+  `SearchResult::monitor`, checked with the new `ContactMonitor`
+  (`ContactRequest` / `ContactResponse`). A log that removes a version
+  is `InconsistentLabel`.
+- **Log key transitions are recorded in the log** (issue #38).
+  `LogEntry` has `transition` (the hash of the `KeyTransition` that
+  starts at that entry); `AuditResponse` carries the batch's transitions,
+  and auditors apply them and refuse unlogged ones
+  (`UnloggedTransition`). `Verifier::check_transition_logged` and
+  `ReferenceLog::transition_entry` let a client check one.
+- `ReferenceLog::monitor` takes a `MonitorRequest`;
+  `ReferenceLog::set_rmw_ms`, `remove_version` and `contact_monitor`
+  are new. New known-answer values for the search key and the log root.
+
 ### Added: signed, fast, persistent key-transparency auditors (issue #23; SPEC §27.13)
 - **Signed answers.** `AuditorSigningKey` / `AuditorPublicKey`, a dedicated
   hybrid auditor key (stored secret prefixed `PQKTAUD1`, refused as a log

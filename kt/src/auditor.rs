@@ -207,7 +207,7 @@ impl AuditorTreeHead {
     }
 
     /// Encode:
-    /// `0x02 || TreeHead || u64 checked_through_ms || auditor_id[32] || bytes16 signature`.
+    /// `0x03 || TreeHead || u64 checked_through_ms || auditor_id[32] || bytes16 signature`.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = alloc::vec![WIRE_VERSION];
         self.head.write(&mut out);
@@ -384,15 +384,21 @@ impl Auditor {
     /// # Errors
     ///
     /// [`Error::BadRange`] for a gap, an empty batch, or a batch that does
-    /// not end at the head; [`Error::BadTimestamp`]; [`Error::Inconsistent`]
-    /// if the entries do not hash to the signed root. Nothing changes on
-    /// error.
+    /// not end at the head; [`Error::UnloggedTransition`] if a key
+    /// transition taking effect in the batch is not recorded in its entry,
+    /// or a recorded one is missing; as [`LogKeys::apply`] for a recorded
+    /// transition that does not follow the key history;
+    /// [`Error::BadTimestamp`]; [`Error::Inconsistent`] if the entries do
+    /// not hash to the signed root. Nothing changes on error. Recorded
+    /// transitions are applied: an auditor replaying the log learns every
+    /// key change from the log itself.
     pub fn update(&mut self, resp: &AuditResponse, now_ms: u64) -> Result<()> {
-        resp.head.verify(&self.config.keys)?;
         let end = resp.start.checked_add(resp.entries.len() as u64).ok_or(Error::BadRange)?;
         if resp.start != self.size() || resp.entries.is_empty() || end != resp.head.tree_size {
             return Err(Error::BadRange);
         }
+        let keys = self.logged_transitions(resp)?;
+        resp.head.verify(&keys)?;
         let mut last_ts = self.last_ts;
         for e in &resp.entries {
             if e.timestamp_ms < last_ts {
@@ -411,7 +417,41 @@ impl Auditor {
         }
         self.last_ts = last_ts;
         self.head = Some(resp.head.clone());
+        self.config.keys = keys;
         Ok(())
+    }
+
+    /// The key history after the transitions this batch records (SPEC
+    /// §27.12): each recorded transition must be supplied, take effect at
+    /// its own entry, and follow the history; and every transition the
+    /// auditor already knows that takes effect in this batch must be
+    /// recorded there.
+    fn logged_transitions(&self, resp: &AuditResponse) -> Result<LogKeys> {
+        let mut keys = self.config.keys.clone();
+        let mut supplied = resp.transitions.iter();
+        for (i, e) in resp.entries.iter().enumerate() {
+            let idx = resp.start + i as u64;
+            if let Some(h) = e.transition {
+                let t = supplied.next().ok_or(Error::UnloggedTransition)?;
+                if t.log_hash() != h || t.start_size != idx + 1 {
+                    return Err(Error::UnloggedTransition);
+                }
+                add_transition(self.head.as_ref(), &mut keys, t)?;
+            }
+        }
+        if supplied.next().is_some() {
+            return Err(Error::UnloggedTransition);
+        }
+        for t in keys.transitions() {
+            let Some(idx) = t.start_size.checked_sub(1) else { continue };
+            if idx >= resp.start && idx - resp.start < resp.entries.len() as u64 {
+                let e = &resp.entries[(idx - resp.start) as usize];
+                if e.transition != Some(t.log_hash()) {
+                    return Err(Error::UnloggedTransition);
+                }
+            }
+        }
+        Ok(keys)
     }
 
     /// Whether a head a client saw belongs to the log the auditor saw.
@@ -568,7 +608,7 @@ mod tests {
     use super::*;
 
     fn leaves(n: u8) -> Vec<Hash> {
-        (0..n).map(|i| LogEntry { timestamp_ms: u64::from(i), prefix_root: [i; 32] }.leaf_hash()).collect()
+        (0..n).map(|i| LogEntry::new(u64::from(i), [i; 32]).leaf_hash()).collect()
     }
 
     /// The cached roots agree with the plain RFC 9162 `MTH` for every

@@ -26,6 +26,7 @@ pub type LogKeyId = Hash;
 
 const KEY_ID_LABEL: &[u8] = b"pqratchet_kt_v2_LogKeyId";
 const TRANSITION_LABEL: &[u8] = b"pqratchet_kt_v2_KeyTransition";
+const TRANSITION_LEAF_LABEL: &[u8] = b"pqratchet_kt_v3_TransitionLeaf";
 /// Prefix of a stored [`LogSigningKey`] secret. It makes the encoding 72
 /// bytes, which `IdentityKeyPair::from_secret_bytes` refuses, so a log key
 /// cannot be restored as a user identity by mistake.
@@ -266,8 +267,14 @@ impl KeyTransition {
         self.to.verify(&body, &self.new_signature)
     }
 
+    /// The hash a log entry records for this transition (SPEC §27.12):
+    /// `SHA-256("pqratchet_kt_v3_TransitionLeaf" || to_bytes())`.
+    pub fn log_hash(&self) -> Hash {
+        sha256(&[TRANSITION_LEAF_LABEL, &self.to_bytes()])
+    }
+
     /// Encode:
-    /// `0x02 || from[32] || u64 start_size || bytes16 Enc(to) || bytes16 old_signature || bytes16 new_signature`.
+    /// `0x03 || from[32] || u64 start_size || bytes16 Enc(to) || bytes16 old_signature || bytes16 new_signature`.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = alloc::vec![WIRE_VERSION];
         out.extend_from_slice(&self.from);
@@ -684,7 +691,7 @@ impl GossipHead {
     }
 
     /// Encode:
-    /// `0x02 || TreeHead || u8 n || n × bytes16 Enc(KeyTransition)`, with
+    /// `0x03 || TreeHead || u8 n || n × bytes16 Enc(KeyTransition)`, with
     /// `n` at most [`MAX_GOSSIP_TRANSITIONS`].
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = alloc::vec![WIRE_VERSION];

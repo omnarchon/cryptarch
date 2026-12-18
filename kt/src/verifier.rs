@@ -5,14 +5,15 @@ use alloc::vec::Vec;
 
 use pqratchet::IdentityKey;
 
+use crate::algo::{Oracle, greatest_version_search, update_view};
 use crate::auditor::{AuditorPublicKey, AuditorTreeHead};
-use crate::codec::{Reader, put_bytes16, put_u32, put_u64};
 use crate::error::{Error, Result};
 use crate::hash::Hash;
 use crate::log_key::{GossipHead, KeyTransition, LogKeys, LogPublicKey};
 use crate::log_tree::{verify_consistency, verify_inclusion};
 use crate::prefix_tree::empty_hashes;
-use crate::types::{HeadUpdate, MonitorResponse, SearchResponse, TreeHead, check_label, read_identity};
+use crate::proof::{ClientOracle, CombinedProof, ProvenEntry};
+use crate::types::{HeadUpdate, SearchResponse, TreeHead, check_label};
 
 /// Default for [`LogConfig::max_age_ms`]: one day.
 pub const DEFAULT_MAX_AGE_MS: u64 = 24 * 60 * 60 * 1000;
@@ -21,6 +22,9 @@ pub const DEFAULT_MAX_AHEAD_MS: u64 = 10 * 60 * 1000;
 /// Default for [`LogConfig::max_auditor_lag_ms`]: one day, as
 /// [`DEFAULT_MAX_AGE_MS`].
 pub const DEFAULT_MAX_AUDITOR_LAG_MS: u64 = 24 * 60 * 60 * 1000;
+/// Default for [`LogConfig::rmw_ms`], the reasonable monitoring window:
+/// one day.
+pub const DEFAULT_RMW_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// What a client knows about a log before it talks to it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,6 +43,11 @@ pub struct LogConfig {
     /// newest entry the auditor had checked is older than this (KEYTRANS
     /// `max_auditor_lag`, SPEC §27.13).
     pub max_auditor_lag_ms: u64,
+    /// The log's reasonable monitoring window (KEYTRANS RMW, SPEC §27.7):
+    /// distinguished entries are about this far apart, and owners should
+    /// monitor about this often. Part of the log's configuration: every
+    /// client of a log must use the log's value.
+    pub rmw_ms: u64,
 }
 
 impl LogConfig {
@@ -55,6 +64,7 @@ impl LogConfig {
             max_age_ms: DEFAULT_MAX_AGE_MS,
             max_ahead_ms: DEFAULT_MAX_AHEAD_MS,
             max_auditor_lag_ms: DEFAULT_MAX_AUDITOR_LAG_MS,
+            rmw_ms: DEFAULT_RMW_MS,
         }
     }
 
@@ -70,6 +80,23 @@ pub struct SearchResult {
     pub version: u32,
     /// The identity key.
     pub identity: IdentityKey,
+    /// `Some` if the version was found right of every distinguished entry:
+    /// the owner may not have checked it yet, so the searcher must keep
+    /// monitoring it with a [`crate::ContactMonitor`] until a
+    /// distinguished entry covers it (SPEC §27.7.2).
+    pub monitor: Option<ContactEntry>,
+}
+
+/// A version a searcher must keep monitoring: where the search found it,
+/// and its commitment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContactEntry {
+    /// The search's terminal entry.
+    pub entry: u64,
+    /// The version found.
+    pub version: u32,
+    /// Its commitment there.
+    pub commitment: Hash,
 }
 
 /// A client's view of one log: the newest tree head it has verified.
@@ -185,7 +212,7 @@ impl Verifier {
     }
 
     /// Check that `u` is signed and extends the current head.
-    fn check_update(&self, u: &HeadUpdate) -> Result<()> {
+    pub(crate) fn check_update(&self, u: &HeadUpdate) -> Result<()> {
         u.head.verify(&self.config.keys)?;
         match &self.head {
             None => Ok(()),
@@ -201,34 +228,98 @@ impl Verifier {
         }
     }
 
-    /// Verify the log's answer to a search for `label` and return the
-    /// label's current key (`None` if it has none). On success the
-    /// verifier moves to the answer's tree head; on any error it is
-    /// unchanged and the error means the log misbehaved (or the client's
-    /// clock is badly wrong, for [`Error::Stale`] and [`Error::BadTimestamp`]).
+    /// Verify the log's answer to a search for `label` (greatest-version
+    /// search, SPEC §27.7.2) and return the label's current key (`None` if
+    /// it has none). On success the verifier moves to the answer's tree
+    /// head; on any error it is unchanged and the error means the log
+    /// misbehaved (or the client's clock is badly wrong, for
+    /// [`Error::Stale`] and [`Error::BadTimestamp`]). When the result has
+    /// [`SearchResult::monitor`], add it to a [`crate::ContactMonitor`].
     ///
     /// # Errors
     ///
     /// Any [`Error`] except [`Error::UnexpectedValue`].
     pub fn search(&mut self, label: &[u8], resp: &SearchResponse, now_ms: u64) -> Result<Option<SearchResult>> {
         check_label(label)?;
-        self.check_update(&resp.update)?;
-        let head = &resp.update.head;
-        let last = head.tree_size - 1;
-        if !verify_inclusion(last, head.tree_size, &resp.entry.leaf_hash(), &resp.entry_proof, &head.root) {
+        let (mut o, head) = self.open(&resp.update, &resp.proof, label)?;
+        let n = head.tree_size;
+        let target = resp.value.as_ref().map(|v| v.version);
+        let outcome = greatest_version_search(&mut o, n, self.config.rmw_ms, target)?;
+        o.finish()?;
+        o.check_seen_consistent()?;
+        self.check_fresh(&mut o, n, now_ms)?;
+        let result = match &resp.value {
+            None => None,
+            Some(v) => {
+                let c = o.commitment_at(n - 1, v.version).ok_or(Error::BadPrefixProof)?;
+                if c != v.commitment(label) {
+                    return Err(Error::BadPrefixProof);
+                }
+                let monitor =
+                    outcome.needs_monitoring().map(|entry| ContactEntry { entry, version: v.version, commitment: c });
+                Some(SearchResult { version: v.version, identity: v.identity.clone(), monitor })
+            }
+        };
+        self.head = Some(head.clone());
+        Ok(result)
+    }
+
+    /// Check `update` against this client's head, the proof's entries and
+    /// ladders against the new head, and request the entries a view update
+    /// needs. The caller runs its algorithm next, then
+    /// [`ClientOracle::finish`].
+    pub(crate) fn open<'a>(
+        &self,
+        update: &'a HeadUpdate,
+        proof: &'a CombinedProof,
+        label: &[u8],
+    ) -> Result<(ClientOracle<'a>, &'a TreeHead)> {
+        self.check_update(update)?;
+        let head = &update.head;
+        if head.tree_size == 0 {
+            return Err(Error::BadRange);
+        }
+        let mut o = ClientOracle::new(proof, head, label, &self.empty)?;
+        update_view(&mut o, self.known_size(), head.tree_size)?;
+        Ok((o, head))
+    }
+
+    /// The newest entry is neither in the future nor older than
+    /// `max_age_ms`.
+    pub(crate) fn check_fresh(&self, o: &mut ClientOracle<'_>, n: u64, now_ms: u64) -> Result<()> {
+        let ts = o.timestamp(n - 1)?;
+        self.config.check_future(ts, now_ms)?;
+        if now_ms.saturating_sub(ts) > self.config.max_age_ms { Err(Error::Stale) } else { Ok(()) }
+    }
+
+    pub(crate) fn set_head(&mut self, head: TreeHead) {
+        self.head = Some(head);
+    }
+
+    /// Check that a log key transition this client applied is recorded in
+    /// the log (issue #38, SPEC §27.12): `entry` is entry
+    /// `start_size - 1`, records [`KeyTransition::log_hash`], and is
+    /// included under this client's head.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unproven`] if this client's head does not reach
+    /// `start_size` yet (update the head and retry);
+    /// [`Error::BadInclusion`] for a bad inclusion proof;
+    /// [`Error::UnloggedTransition`] if the entry is not that entry or does
+    /// not record this transition.
+    pub fn check_transition_logged(&self, t: &KeyTransition, entry: &ProvenEntry) -> Result<()> {
+        let head = self.head.as_ref().ok_or(Error::Unproven)?;
+        if head.tree_size < t.start_size || t.start_size == 0 {
+            return Err(Error::Unproven);
+        }
+        if entry.index != t.start_size - 1 || entry.entry.transition != Some(t.log_hash()) {
+            return Err(Error::UnloggedTransition);
+        }
+        if !verify_inclusion(entry.index, head.tree_size, &entry.entry.leaf_hash(), &entry.inclusion, &head.root) {
             return Err(Error::BadInclusion);
         }
-        let ts = resp.entry.timestamp_ms;
-        self.config.check_future(ts, now_ms)?;
-        if now_ms.saturating_sub(ts) > self.config.max_age_ms {
-            return Err(Error::Stale);
-        }
-        let value = resp
-            .lookup
-            .verify(label, &resp.entry.prefix_root, &self.empty)?
-            .map(|(version, identity)| SearchResult { version, identity: identity.clone() });
-        self.head = Some(head.clone());
-        Ok(value)
+        Ok(())
     }
 
     /// Compare this client's head with one another client or auditor saw
@@ -346,355 +437,5 @@ pub fn compare_heads(keys: &LogKeys, a: &TreeHead, b: &TreeHead, consistency: &[
         Ok(())
     } else {
         Err(Error::Unproven)
-    }
-}
-
-/// What [`Monitor::verify`] found. Check `disputed` and `caught_up`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[must_use]
-pub struct MonitorProgress {
-    /// Next entry to ask for.
-    pub next_entry: u64,
-    /// Whether every entry up to the current tree head has been checked.
-    pub caught_up: bool,
-    /// The label still holds a value from an acknowledged [`Incident`],
-    /// not the owner's key. Keep warning the user until this clears (when
-    /// the log shows the owner's key again).
-    pub disputed: bool,
-}
-
-/// A key or version for the owner's label that the owner never announced.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Incident {
-    /// Index of the log entry where it was found.
-    pub entry: u64,
-    /// That entry's timestamp.
-    pub timestamp_ms: u64,
-    /// What the label held there (`None`: the owner's key was removed).
-    pub found: Option<(u32, IdentityKey)>,
-}
-
-/// Most keys announced with [`Monitor::expect`] and not yet seen in the log.
-const MAX_ANNOUNCED: usize = 8;
-/// 2: adds the `disputed` field (1 was never released).
-const MONITOR_STORAGE_VERSION: u8 = 2;
-
-/// The owner's check of their own label (SPEC §27.7.3).
-///
-/// A log that shows anyone a key for this label that the owner did not
-/// publish must put it in some log entry, and the owner checks every
-/// entry. So the owner finds out, as long as every client sees the same
-/// log (which gossip and auditors check) **and** the owner keeps
-/// monitoring: an app must warn when [`Monitor::checked_through_ms`] falls
-/// more than [`LogConfig::max_age_ms`] behind, because a log can also
-/// simply stop answering.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Monitor {
-    label: Vec<u8>,
-    accepted: Option<(u32, IdentityKey)>,
-    announced: Vec<IdentityKey>,
-    next: u64,
-    last_ts: u64,
-    incident: Option<Incident>,
-    /// After [`Monitor::acknowledge`]: the foreign value tolerated (with a
-    /// `disputed` warning) until the owner's key is back.
-    disputed: Option<Option<(u32, IdentityKey)>>,
-}
-
-impl Monitor {
-    /// Start monitoring `label` from the log's first entry. Use this on the
-    /// device that first registers the label.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::InvalidLabel`] if the label is empty or over 255 bytes.
-    pub fn new(label: &[u8]) -> Result<Self> {
-        Self::start_at(label, 0, None)
-    }
-
-    /// Start monitoring at entry `next_entry`, taking `current` as the
-    /// label's value there. For a new device or a reinstall: the app first
-    /// shows the owner their key history (for example from one monitoring
-    /// pass that only displays what it finds), the owner confirms it, and
-    /// monitoring continues from there instead of raising alarms for the
-    /// owner's own earlier keys.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::InvalidLabel`].
-    pub fn start_at(label: &[u8], next_entry: u64, current: Option<(u32, IdentityKey)>) -> Result<Self> {
-        check_label(label)?;
-        Ok(Self {
-            label: label.to_vec(),
-            accepted: current,
-            announced: Vec::new(),
-            next: next_entry,
-            last_ts: 0,
-            incident: None,
-            disputed: None,
-        })
-    }
-
-    /// The label.
-    pub fn label(&self) -> &[u8] {
-        &self.label
-    }
-
-    /// The key the log holds for this label as of the last checked entry.
-    pub fn current(&self) -> Option<(u32, &IdentityKey)> {
-        self.accepted.as_ref().map(|(v, k)| (*v, k))
-    }
-
-    /// The next entry to ask the log for.
-    pub fn next_entry(&self) -> u64 {
-        self.next
-    }
-
-    /// Log time (the newest checked entry's timestamp) up to which every
-    /// entry has been checked. Warn the user if this is more than
-    /// [`LogConfig::max_age_ms`] old.
-    pub fn checked_through_ms(&self) -> u64 {
-        self.last_ts
-    }
-
-    /// The unacknowledged incident, if monitoring found one.
-    pub fn incident(&self) -> Option<&Incident> {
-        self.incident.as_ref()
-    }
-
-    /// Whether the label still holds an acknowledged foreign value.
-    pub fn is_disputed(&self) -> bool {
-        self.disputed.is_some()
-    }
-
-    /// Take back a key announced with [`Monitor::expect`] that will not be
-    /// published after all (a cancelled registration). Returns whether it
-    /// was waiting. If it does appear later, that is an incident.
-    pub fn withdraw(&mut self, identity: &IdentityKey) -> bool {
-        let before = self.announced.len();
-        self.announced.retain(|k| k != identity);
-        before != self.announced.len()
-    }
-
-    /// Say that the owner is about to publish `identity` (their first key,
-    /// or a new one). Call before sending it to the log, and persist the
-    /// monitor. Announcing again (a retry, possibly with another key) is
-    /// fine: any announced key may appear, at any version above the current
-    /// one. Once one appears, it and every key announced before it are
-    /// used up. At most 8 keys wait at once; the oldest is dropped.
-    pub fn expect(&mut self, identity: IdentityKey) {
-        if !self.announced.contains(&identity) {
-            if self.announced.len() == MAX_ANNOUNCED {
-                self.announced.remove(0);
-            }
-            self.announced.push(identity);
-        }
-    }
-
-    /// Check the log's monitoring answer and move forward.
-    ///
-    /// # Errors
-    ///
-    /// * [`Error::UnexpectedValue`]: an entry holds a key or version for
-    ///   this label that the owner did not announce (or drops their key):
-    ///   the log, or someone with access to it, swapped the key. Progress
-    ///   up to that entry is kept, the details are in
-    ///   [`Monitor::incident`], and every later call returns this error
-    ///   until the app calls [`Monitor::acknowledge`]. Warn the user.
-    /// * [`Error::Stale`]: every entry has been checked, but the newest one
-    ///   is older than `max_age_ms`, so the log may be hiding newer ones.
-    ///   Progress is kept. Warn if it persists.
-    /// * [`Error::BadRange`]: the answer does not start at
-    ///   [`Monitor::next_entry`], or returns no entries although the head
-    ///   has more.
-    /// * Any other error: a malformed or dishonest answer; neither the
-    ///   monitor nor `verifier` changes.
-    pub fn verify(&mut self, verifier: &mut Verifier, resp: &MonitorResponse, now_ms: u64) -> Result<MonitorProgress> {
-        if self.incident.is_some() {
-            return Err(Error::UnexpectedValue);
-        }
-        verifier.check_update(&resp.update)?;
-        let head = &resp.update.head;
-        if resp.start != self.next {
-            return Err(Error::BadRange);
-        }
-        let end = resp.start.checked_add(resp.entries.len() as u64).ok_or(Error::BadRange)?;
-        if end > head.tree_size || (resp.entries.is_empty() && resp.start < head.tree_size) {
-            return Err(Error::BadRange);
-        }
-        let mut next = self.clone();
-        for (i, e) in resp.entries.iter().enumerate() {
-            let index = resp.start + i as u64;
-            if !verify_inclusion(index, head.tree_size, &e.entry.leaf_hash(), &e.entry_proof, &head.root) {
-                return Err(Error::BadInclusion);
-            }
-            if e.entry.timestamp_ms < next.last_ts {
-                return Err(Error::BadTimestamp);
-            }
-            verifier.config.check_future(e.entry.timestamp_ms, now_ms)?;
-            let found = e.lookup.verify(&self.label, &e.entry.prefix_root, &verifier.empty)?;
-            if !next.accept(found) {
-                next.incident = Some(Incident {
-                    entry: index,
-                    timestamp_ms: e.entry.timestamp_ms,
-                    found: found.map(|(v, k)| (v, k.clone())),
-                });
-                *self = next;
-                verifier.head = Some(head.clone());
-                return Err(Error::UnexpectedValue);
-            }
-            next.last_ts = e.entry.timestamp_ms;
-            next.next = index + 1;
-        }
-        *self = next;
-        verifier.head = Some(head.clone());
-        let caught_up = end == head.tree_size;
-        if caught_up && now_ms.saturating_sub(self.last_ts) > verifier.config.max_age_ms {
-            return Err(Error::Stale);
-        }
-        Ok(MonitorProgress { next_entry: end, caught_up, disputed: self.disputed.is_some() })
-    }
-
-    /// Whether the label may hold `found` in the next entry; updates the
-    /// accepted value and the announced keys if so.
-    fn accept(&mut self, found: Option<(u32, &IdentityKey)>) -> bool {
-        let ok = match (found, &self.accepted) {
-            (None, None) => true,
-            (None, Some(_)) => false,
-            (Some((v, k)), Some((av, ak))) if v == *av && k == ak => true,
-            (Some((v, k)), acc) => {
-                let newer = acc.as_ref().is_none_or(|(av, _)| v > *av);
-                match self.announced.iter().position(|a| a == k) {
-                    Some(pos) if newer => {
-                        self.announced.drain(..=pos);
-                        self.accepted = Some((v, k.clone()));
-                        true
-                    }
-                    _ => false,
-                }
-            }
-        };
-        if ok {
-            // The owner's value is back: the dispute is over.
-            self.disputed = None;
-            return true;
-        }
-        // Still the acknowledged foreign value: tolerated, but disputed.
-        let same = |d: &Option<(u32, IdentityKey)>| match (d, found) {
-            (None, None) => true,
-            (Some((dv, dk)), Some((v, k))) => *dv == v && dk == k,
-            _ => false,
-        };
-        self.disputed.as_ref().is_some_and(same)
-    }
-
-    /// Acknowledge the current incident, after the app has warned the user,
-    /// and continue monitoring after it. The owner's own key stays the
-    /// baseline: while the label keeps the foreign value found, monitoring
-    /// goes on but reports [`MonitorProgress::disputed`], so the app keeps
-    /// warning; any other foreign value is a new incident. The owner should
-    /// announce ([`Monitor::expect`]) and republish their key; when the log
-    /// shows it, the dispute clears. Returns the incident, for the app's
-    /// records.
-    ///
-    /// If the owner recognises the key as their own (published from
-    /// another device), call this and then [`Monitor::expect`] with that
-    /// key: the next entry that holds it is accepted and the dispute
-    /// clears. Apps should only offer that after the user confirms the key
-    /// on the other device, for example by comparing its safety-number
-    /// digits.
-    pub fn acknowledge(&mut self) -> Option<Incident> {
-        let incident = self.incident.take()?;
-        self.next = incident.entry + 1;
-        self.last_ts = incident.timestamp_ms;
-        self.disputed = Some(incident.found.clone());
-        Some(incident)
-    }
-
-    /// Encode for storage.
-    pub fn to_bytes(&self) -> Vec<u8> {
-        fn put_value(out: &mut Vec<u8>, v: &Option<(u32, IdentityKey)>) {
-            match v {
-                None => out.push(0),
-                Some((v, k)) => {
-                    out.push(1);
-                    put_u32(out, *v);
-                    put_bytes16(out, &k.to_bytes());
-                }
-            }
-        }
-        let mut out = alloc::vec![MONITOR_STORAGE_VERSION];
-        put_bytes16(&mut out, &self.label);
-        put_u64(&mut out, self.next);
-        put_u64(&mut out, self.last_ts);
-        put_value(&mut out, &self.accepted);
-        out.push(self.announced.len() as u8);
-        for k in &self.announced {
-            put_bytes16(&mut out, &k.to_bytes());
-        }
-        match &self.incident {
-            None => out.push(0),
-            Some(i) => {
-                out.push(1);
-                put_u64(&mut out, i.entry);
-                put_u64(&mut out, i.timestamp_ms);
-                put_value(&mut out, &i.found);
-            }
-        }
-        match &self.disputed {
-            None => out.push(0),
-            Some(d) => {
-                out.push(1);
-                put_value(&mut out, d);
-            }
-        }
-        out
-    }
-
-    /// Decode from storage.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Decode`].
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        fn key(r: &mut Reader<'_>) -> Result<IdentityKey> {
-            read_identity(r)
-        }
-        fn value(r: &mut Reader<'_>) -> Result<Option<(u32, IdentityKey)>> {
-            match r.u8()? {
-                0 => Ok(None),
-                1 => {
-                    let v = r.u32()?;
-                    Ok(Some((v, key(r)?)))
-                }
-                _ => Err(Error::Decode),
-            }
-        }
-        let mut r = Reader::new(bytes);
-        if r.u8()? != MONITOR_STORAGE_VERSION {
-            return Err(Error::Decode);
-        }
-        let label = r.bytes16()?.to_vec();
-        check_label(&label).map_err(|_| Error::Decode)?;
-        let next = r.u64()?;
-        let last_ts = r.u64()?;
-        let accepted = value(&mut r)?;
-        let n = usize::from(r.u8()?);
-        if n > MAX_ANNOUNCED {
-            return Err(Error::Decode);
-        }
-        let announced = (0..n).map(|_| key(&mut r)).collect::<Result<Vec<_>>>()?;
-        let incident = match r.u8()? {
-            0 => None,
-            1 => Some(Incident { entry: r.u64()?, timestamp_ms: r.u64()?, found: value(&mut r)? }),
-            _ => return Err(Error::Decode),
-        };
-        let disputed = match r.u8()? {
-            0 => None,
-            1 => Some(value(&mut r)?),
-            _ => return Err(Error::Decode),
-        };
-        r.finish()?;
-        Ok(Self { label, accepted, announced, next, last_ts, incident, disputed })
     }
 }

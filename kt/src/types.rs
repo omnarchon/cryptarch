@@ -9,8 +9,8 @@ use pqratchet::keys::IdentitySignature;
 use crate::codec::{Reader, put_bytes16, put_hashes, put_u16, put_u32, put_u64};
 use crate::error::{Error, Result};
 use crate::hash::{Hash, log_leaf, sha256};
-use crate::log_key::{LogKeyId, LogKeys};
-use crate::prefix_tree::PrefixProof;
+use crate::log_key::{KeyTransition, LogKeyId, LogKeys};
+use crate::proof::CombinedProof;
 
 /// Ciphersuite number signed into every tree head: SHA-256 trees, hybrid
 /// Ed25519 + ML-DSA-65 signatures, no VRF (SPEC §27.1).
@@ -18,7 +18,9 @@ pub const CIPHERSUITE: u16 = 0xF001;
 
 /// Version byte at the start of every encoded message (SPEC §27.6).
 /// 2: tree heads carry the signing key's id (SPEC §27.12).
-pub const WIRE_VERSION: u8 = 2;
+/// 3: label-version search keys, binary ladders and distinguished entries
+/// (SPEC §27.7), key transitions in log entries (SPEC §27.12).
+pub const WIRE_VERSION: u8 = 3;
 
 /// Read and check the version byte.
 pub(crate) fn read_version(r: &mut Reader<'_>) -> Result<()> {
@@ -41,7 +43,7 @@ pub(crate) fn read_identity(r: &mut Reader<'_>) -> Result<IdentityKey> {
 pub const MAX_LABEL_LEN: usize = 255;
 
 const TBS_LABEL: &[u8] = b"pqratchet_kt_v2_TreeHead";
-const INDEX_LABEL: &[u8] = b"pqratchet_kt_v1_SearchKey";
+const INDEX_LABEL: &[u8] = b"pqratchet_kt_v3_SearchKey";
 const COMMIT_LABEL: &[u8] = b"pqratchet_kt_v1_Commitment";
 
 /// Check a label (a user or account id chosen by the app).
@@ -49,9 +51,10 @@ pub(crate) fn check_label(label: &[u8]) -> Result<()> {
     if label.is_empty() || label.len() > MAX_LABEL_LEN { Err(Error::InvalidLabel) } else { Ok(()) }
 }
 
-/// Where a label lives in the prefix tree.
-pub(crate) fn search_key(label: &[u8]) -> Hash {
-    sha256(&[INDEX_LABEL, &[label.len() as u8], label])
+/// Where one version of a label lives in the prefix tree:
+/// `SHA-256("pqratchet_kt_v3_SearchKey" || u8 len || label || u32 version)`.
+pub(crate) fn search_key(label: &[u8], version: u32) -> Hash {
+    sha256(&[INDEX_LABEL, &[label.len() as u8], label, &version.to_be_bytes()])
 }
 
 /// The commitment the prefix tree holds for `label` at `version`.
@@ -69,31 +72,55 @@ pub(crate) fn commitment(opening: &[u8; 32], label: &[u8], version: u32, identit
     ])
 }
 
-/// One leaf of the log tree: the prefix tree's root as of one epoch.
+/// One leaf of the log tree: the prefix tree's root as of one epoch, and
+/// the log key transition that takes effect at this entry, if any.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LogEntry {
     /// When the epoch was sealed, in milliseconds since the Unix epoch.
     pub timestamp_ms: u64,
     /// Root of the prefix tree at that time.
     pub prefix_root: Hash,
+    /// [`KeyTransition::log_hash`] of the transition whose new key signs
+    /// heads from this entry on (`start_size` is this entry's index plus
+    /// one), or `None` (SPEC §27.12).
+    pub transition: Option<Hash>,
 }
 
 impl LogEntry {
-    /// The RFC 9162 leaf hash: `SHA-256(0x00 || u64 timestamp || prefix_root)`.
+    /// An entry without a key transition.
+    pub fn new(timestamp_ms: u64, prefix_root: Hash) -> Self {
+        Self { timestamp_ms, prefix_root, transition: None }
+    }
+
+    /// The leaf hash: `SHA-256(0x00 || u64 timestamp || prefix_root || u8 0)`,
+    /// or `... || u8 1 || transition` with a key transition.
     pub fn leaf_hash(&self) -> Hash {
-        let mut d = [0u8; 40];
-        d[..8].copy_from_slice(&self.timestamp_ms.to_be_bytes());
-        d[8..].copy_from_slice(&self.prefix_root);
+        let mut d = Vec::with_capacity(8 + 32 + 1 + 32);
+        self.write(&mut d);
         log_leaf(&d)
     }
 
     pub(crate) fn write(&self, out: &mut Vec<u8>) {
         put_u64(out, self.timestamp_ms);
         out.extend_from_slice(&self.prefix_root);
+        match &self.transition {
+            None => out.push(0),
+            Some(t) => {
+                out.push(1);
+                out.extend_from_slice(t);
+            }
+        }
     }
 
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self> {
-        Ok(Self { timestamp_ms: r.u64()?, prefix_root: r.hash()? })
+        let timestamp_ms = r.u64()?;
+        let prefix_root = r.hash()?;
+        let transition = match r.u8()? {
+            0 => None,
+            1 => Some(r.hash()?),
+            _ => return Err(Error::Decode),
+        };
+        Ok(Self { timestamp_ms, prefix_root, transition })
     }
 }
 
@@ -171,77 +198,31 @@ impl TreeHead {
     }
 }
 
-/// A label's value in one prefix tree, with its proof.
+/// One version of a label with its commitment opening, which the client
+/// checks against the commitment a ladder showed.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(clippy::large_enum_variant)] // short-lived; boxing would only add noise
-pub enum Lookup {
-    /// The label has a key.
-    Present {
-        /// How many times the key has changed before (0 for the first).
-        version: u32,
-        /// The identity key.
-        identity: IdentityKey,
-        /// Commitment opening.
-        opening: [u8; 32],
-        /// Path to the prefix root.
-        proof: PrefixProof,
-    },
-    /// The label has no key.
-    Absent {
-        /// Path to the prefix root.
-        proof: PrefixProof,
-    },
+pub struct LabelValue {
+    /// The version (0 for the label's first key).
+    pub version: u32,
+    /// The identity key.
+    pub identity: IdentityKey,
+    /// Commitment opening.
+    pub opening: [u8; 32],
 }
 
-impl Lookup {
-    /// Check this lookup against `prefix_root` and return the value.
-    pub(crate) fn verify(
-        &self,
-        label: &[u8],
-        prefix_root: &Hash,
-        empty: &[Hash],
-    ) -> Result<Option<(u32, &IdentityKey)>> {
-        let key = search_key(label);
-        let (root, value) = match self {
-            Lookup::Present { version, identity, opening, proof } => {
-                let c = commitment(opening, label, *version, identity);
-                (proof.root(&key, Some(&c), empty)?, Some((*version, identity)))
-            }
-            Lookup::Absent { proof } => (proof.root(&key, None, empty)?, None),
-        };
-        if root != *prefix_root {
-            return Err(Error::BadPrefixProof);
-        }
-        Ok(value)
+impl LabelValue {
+    pub(crate) fn commitment(&self, label: &[u8]) -> Hash {
+        commitment(&self.opening, label, self.version, &self.identity)
     }
 
     pub(crate) fn write(&self, out: &mut Vec<u8>) {
-        match self {
-            Lookup::Present { version, identity, opening, proof } => {
-                out.push(1);
-                put_u32(out, *version);
-                put_bytes16(out, &identity.to_bytes());
-                out.extend_from_slice(opening);
-                proof.write(out);
-            }
-            Lookup::Absent { proof } => {
-                out.push(0);
-                proof.write(out);
-            }
-        }
+        put_u32(out, self.version);
+        put_bytes16(out, &self.identity.to_bytes());
+        out.extend_from_slice(&self.opening);
     }
 
     pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self> {
-        match r.u8()? {
-            1 => {
-                let version = r.u32()?;
-                let identity = read_identity(r)?;
-                let opening = r.hash()?;
-                Ok(Lookup::Present { version, identity, opening, proof: PrefixProof::read(r)? })
-            }
-            0 => Ok(Lookup::Absent { proof: PrefixProof::read(r)? }),
-            _ => Err(Error::Decode),
-        }
+        Ok(Self { version: r.u32()?, identity: read_identity(r)?, opening: r.hash()? })
     }
 }
 
@@ -265,39 +246,73 @@ impl HeadUpdate {
     }
 }
 
-/// The log's answer to "what is `label`'s key now?".
+/// The log's answer to "what is `label`'s key now?" (greatest-version
+/// search, SPEC §27.7.2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchResponse {
     /// Tree head, and proof that it extends the client's last one.
     pub update: HeadUpdate,
-    /// The newest log entry (index `tree_size - 1`).
-    pub entry: LogEntry,
-    /// Its inclusion proof under the tree head.
-    pub entry_proof: Vec<Hash>,
-    /// The label's value in that entry's prefix tree.
-    pub lookup: Lookup,
+    /// The entries and ladders the search inspects.
+    pub proof: CombinedProof,
+    /// The label's greatest version, or `None` if it has none.
+    pub value: Option<LabelValue>,
 }
 
-/// One log entry as seen by a label's owner.
+/// A new version of the owner's label, as the log reports it to the owner
+/// (KEYTRANS "Updating a Label").
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MonitoredEntry {
-    /// The entry.
-    pub entry: LogEntry,
-    /// Its inclusion proof under the tree head.
-    pub entry_proof: Vec<Hash>,
-    /// The owner's label in that entry's prefix tree.
-    pub lookup: Lookup,
+pub struct VersionUpdate {
+    /// Index of the log entry where the version was created.
+    pub entry: u64,
+    /// The version and its value.
+    pub value: LabelValue,
 }
 
-/// The log's answer to "show me my label in every entry from `start`".
+/// The owner's monitoring request (SPEC §27.7.3): what the owner knows,
+/// so the log can run the same checks. Built by [`crate::Monitor::request`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MonitorRequest {
+    /// The label.
+    pub label: Vec<u8>,
+    /// For each version the owner knows, from 0, the entry where it was
+    /// created (the starting entry for versions accepted at start).
+    pub positions: Vec<u64>,
+    /// The rightmost distinguished entry the owner has checked.
+    pub start: Option<u64>,
+    /// Whether the owner still has to check its starting entry.
+    pub init: bool,
+    /// The owner's contact-monitoring map: entry and version.
+    pub contact: Vec<(u64, u32)>,
+}
+
+/// The log's answer to a [`MonitorRequest`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MonitorResponse {
     /// Tree head, and proof that it extends the client's last one.
     pub update: HeadUpdate,
-    /// Index of the first entry in `entries`.
-    pub start: u64,
-    /// Consecutive entries from `start`.
-    pub entries: Vec<MonitoredEntry>,
+    /// Every version of the label newer than the owner knows, in order.
+    pub updates: Vec<VersionUpdate>,
+    /// The entries and ladders the owner's checks inspect.
+    pub proof: CombinedProof,
+}
+
+/// A searcher's request to keep monitoring versions it looked up (SPEC
+/// §27.7.2). Built by [`crate::ContactMonitor::request`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContactRequest {
+    /// The label.
+    pub label: Vec<u8>,
+    /// Entry and version pairs still being monitored.
+    pub entries: Vec<(u64, u32)>,
+}
+
+/// The log's answer to a [`ContactRequest`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContactResponse {
+    /// Tree head, and proof that it extends the client's last one.
+    pub update: HeadUpdate,
+    /// The entries and ladders contact monitoring inspects.
+    pub proof: CombinedProof,
 }
 
 /// The log's answer to an auditor: consecutive entries from `start`, and
@@ -311,6 +326,9 @@ pub struct AuditResponse {
     /// Consecutive entries from `start` up to the head's size (at most
     /// [`MAX_ENTRIES`]).
     pub entries: Vec<LogEntry>,
+    /// The key transitions those entries record, in entry order (SPEC
+    /// §27.12).
+    pub transitions: Vec<KeyTransition>,
 }
 
 fn finish<T>(r: Reader<'_>, v: T) -> Result<T> {
@@ -323,46 +341,8 @@ impl SearchResponse {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = alloc::vec![WIRE_VERSION];
         self.update.write(&mut out);
-        self.entry.write(&mut out);
-        put_hashes(&mut out, &self.entry_proof);
-        self.lookup.write(&mut out);
-        out
-    }
-
-    /// Decode an answer from the log with key history `keys`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Decode`].
-    pub fn from_bytes(bytes: &[u8], keys: &LogKeys) -> Result<Self> {
-        let mut r = Reader::new(bytes);
-        read_version(&mut r)?;
-        let v = Self {
-            update: HeadUpdate::read(&mut r, keys)?,
-            entry: LogEntry::read(&mut r)?,
-            entry_proof: r.hashes()?,
-            lookup: Lookup::read(&mut r)?,
-        };
-        finish(r, v)
-    }
-}
-
-/// Most entries in one monitoring or audit answer. Longer histories are
-/// fetched in batches (each audit batch ends at a historical head).
-pub const MAX_ENTRIES: u32 = 1 << 16;
-
-impl MonitorResponse {
-    /// Encode (SPEC §27.6).
-    pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = alloc::vec![WIRE_VERSION];
-        self.update.write(&mut out);
-        put_u64(&mut out, self.start);
-        put_u32(&mut out, self.entries.len() as u32);
-        for e in &self.entries {
-            e.entry.write(&mut out);
-            put_hashes(&mut out, &e.entry_proof);
-            e.lookup.write(&mut out);
-        }
+        self.proof.write(&mut out);
+        put_option(&mut out, self.value.as_ref(), LabelValue::write);
         out
     }
 
@@ -375,20 +355,174 @@ impl MonitorResponse {
         let mut r = Reader::new(bytes);
         read_version(&mut r)?;
         let update = HeadUpdate::read(&mut r, keys)?;
-        let start = r.u64()?;
-        let n = r.u32()?;
-        if n > MAX_ENTRIES {
+        let proof = CombinedProof::read(&mut r)?;
+        let value = read_option(&mut r, LabelValue::read)?;
+        finish(r, Self { update, proof, value })
+    }
+}
+
+fn put_option<T>(out: &mut Vec<u8>, v: Option<&T>, f: impl Fn(&T, &mut Vec<u8>)) {
+    match v {
+        None => out.push(0),
+        Some(x) => {
+            out.push(1);
+            f(x, out);
+        }
+    }
+}
+
+fn read_option<T>(r: &mut Reader<'_>, f: impl Fn(&mut Reader<'_>) -> Result<T>) -> Result<Option<T>> {
+    match r.u8()? {
+        0 => Ok(None),
+        1 => Ok(Some(f(r)?)),
+        _ => Err(Error::Decode),
+    }
+}
+
+fn put_pairs(out: &mut Vec<u8>, pairs: &[(u64, u32)]) {
+    put_u32(out, pairs.len() as u32);
+    for (e, v) in pairs {
+        put_u64(out, *e);
+        put_u32(out, *v);
+    }
+}
+
+fn read_pairs(r: &mut Reader<'_>) -> Result<Vec<(u64, u32)>> {
+    let n = r.u32()? as usize;
+    if n > MAX_LIST {
+        return Err(Error::Decode);
+    }
+    (0..n).map(|_| Ok((r.u64()?, r.u32()?))).collect()
+}
+
+/// Most items in a list of a request or answer (versions, updates,
+/// monitored pairs).
+pub const MAX_LIST: usize = 1 << 16;
+
+/// Most entries in one audit answer. Longer histories are fetched in
+/// batches (each audit batch ends at a historical head).
+pub const MAX_ENTRIES: u32 = 1 << 16;
+
+impl MonitorRequest {
+    /// Encode (SPEC §27.6).
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = alloc::vec![WIRE_VERSION];
+        put_bytes16(&mut out, &self.label);
+        put_u32(&mut out, self.positions.len() as u32);
+        for p in &self.positions {
+            put_u64(&mut out, *p);
+        }
+        put_option(&mut out, self.start.as_ref(), |s, o| put_u64(o, *s));
+        out.push(u8::from(self.init));
+        put_pairs(&mut out, &self.contact);
+        out
+    }
+
+    /// Decode.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Decode`].
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        let mut r = Reader::new(bytes);
+        read_version(&mut r)?;
+        let label = r.bytes16()?.to_vec();
+        check_label(&label).map_err(|_| Error::Decode)?;
+        let n = r.u32()? as usize;
+        if n > MAX_LIST {
             return Err(Error::Decode);
         }
-        let mut entries = Vec::new();
-        for _ in 0..n {
-            entries.push(MonitoredEntry {
-                entry: LogEntry::read(&mut r)?,
-                entry_proof: r.hashes()?,
-                lookup: Lookup::read(&mut r)?,
-            });
+        let positions = (0..n).map(|_| r.u64()).collect::<Result<Vec<_>>>()?;
+        let start = read_option(&mut r, |r| r.u64())?;
+        let init = match r.u8()? {
+            0 => false,
+            1 => true,
+            _ => return Err(Error::Decode),
+        };
+        let contact = read_pairs(&mut r)?;
+        finish(r, Self { label, positions, start, init, contact })
+    }
+}
+
+impl MonitorResponse {
+    /// Encode (SPEC §27.6).
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = alloc::vec![WIRE_VERSION];
+        self.update.write(&mut out);
+        put_u32(&mut out, self.updates.len() as u32);
+        for u in &self.updates {
+            put_u64(&mut out, u.entry);
+            u.value.write(&mut out);
         }
-        finish(r, Self { update, start, entries })
+        self.proof.write(&mut out);
+        out
+    }
+
+    /// Decode an answer from the log with key history `keys`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Decode`].
+    pub fn from_bytes(bytes: &[u8], keys: &LogKeys) -> Result<Self> {
+        let mut r = Reader::new(bytes);
+        read_version(&mut r)?;
+        let update = HeadUpdate::read(&mut r, keys)?;
+        let n = r.u32()? as usize;
+        if n > MAX_LIST {
+            return Err(Error::Decode);
+        }
+        let updates = (0..n)
+            .map(|_| Ok(VersionUpdate { entry: r.u64()?, value: LabelValue::read(&mut r)? }))
+            .collect::<Result<Vec<_>>>()?;
+        let proof = CombinedProof::read(&mut r)?;
+        finish(r, Self { update, updates, proof })
+    }
+}
+
+impl ContactRequest {
+    /// Encode (SPEC §27.6).
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = alloc::vec![WIRE_VERSION];
+        put_bytes16(&mut out, &self.label);
+        put_pairs(&mut out, &self.entries);
+        out
+    }
+
+    /// Decode.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Decode`].
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        let mut r = Reader::new(bytes);
+        read_version(&mut r)?;
+        let label = r.bytes16()?.to_vec();
+        check_label(&label).map_err(|_| Error::Decode)?;
+        let entries = read_pairs(&mut r)?;
+        finish(r, Self { label, entries })
+    }
+}
+
+impl ContactResponse {
+    /// Encode (SPEC §27.6).
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = alloc::vec![WIRE_VERSION];
+        self.update.write(&mut out);
+        self.proof.write(&mut out);
+        out
+    }
+
+    /// Decode an answer from the log with key history `keys`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Decode`].
+    pub fn from_bytes(bytes: &[u8], keys: &LogKeys) -> Result<Self> {
+        let mut r = Reader::new(bytes);
+        read_version(&mut r)?;
+        let update = HeadUpdate::read(&mut r, keys)?;
+        let proof = CombinedProof::read(&mut r)?;
+        finish(r, Self { update, proof })
     }
 }
 
@@ -401,6 +535,10 @@ impl AuditResponse {
         put_u32(&mut out, self.entries.len() as u32);
         for e in &self.entries {
             e.write(&mut out);
+        }
+        put_u16(&mut out, self.transitions.len() as u16);
+        for t in &self.transitions {
+            put_bytes16(&mut out, &t.to_bytes());
         }
         out
     }
@@ -420,7 +558,12 @@ impl AuditResponse {
             return Err(Error::Decode);
         }
         let entries = (0..n).map(|_| LogEntry::read(&mut r)).collect::<Result<Vec<_>>>()?;
-        finish(r, Self { head, start, entries })
+        let k = usize::from(r.u16()?);
+        if k > crate::MAX_LOG_KEYS {
+            return Err(Error::Decode);
+        }
+        let transitions = (0..k).map(|_| KeyTransition::from_bytes(r.bytes16()?)).collect::<Result<Vec<_>>>()?;
+        finish(r, Self { head, start, entries, transitions })
     }
 }
 
@@ -456,23 +599,23 @@ mod vectors {
     #[test]
     fn known_answers() {
         let got = [
-            hex(&search_key(b"alice")),
+            hex(&search_key(b"alice", 2)),
             hex(&commitment(&[7; 32], b"alice", 3, &identity())),
             hex(&empty_hashes()[256]),
             hex(&log_tree::root(&[
-                LogEntry { timestamp_ms: 1, prefix_root: [1; 32] }.leaf_hash(),
-                LogEntry { timestamp_ms: 2, prefix_root: [2; 32] }.leaf_hash(),
-                LogEntry { timestamp_ms: 3, prefix_root: [3; 32] }.leaf_hash(),
+                LogEntry::new(1, [1; 32]).leaf_hash(),
+                LogEntry { timestamp_ms: 2, prefix_root: [2; 32], transition: Some([5; 32]) }.leaf_hash(),
+                LogEntry::new(3, [3; 32]).leaf_hash(),
             ])),
             hex(&build::root(&[([0x00; 32], [1; 32]), ([0x80; 32], [2; 32])], &empty_hashes())),
             hex(&TreeHead::tbs(3, &[9; 32], &[4; 32])),
             hex(&crate::auditor::tbs_body(&[5; 32], 3, &[9; 32], &[4; 32], 7)),
         ];
         let want = [
-            "cff12af99be0e4d9c156f551324c77f98a3180c11e82f8cbabe7d6a7577dbe86",
+            "f1af1e6e7e4a02e8699e4e11aa745d1cdfe071017f054fac8f7bcc216013a500",
             "3018dbf7b2b24e1ba71ac82655a986b5a064c532cf7e7dbe301b3eb287c0b0d8",
             "cd79c8a48e07b8bb22867112887b9119fae6c630fde88aef82c0ab4a4a73ed68",
-            "e3178708ea9f9135c540d0dd5581d6494c8ba6ab1ec8887580bae1ce347f0abe",
+            "f6b49014ef25f0908eca85600bcd9720c24925e36e8081c2513519894191e5fe",
             "899fa99e16fbe3ab499599fd8ae2e2e82f3baadac92c588ebfde81de194b1f1a",
             "7071726174636865745f6b745f76325f5472656548656164f001040404040404040404040404040404040404040404040404040404040404040400000000000000030909090909090909090909090909090909090909090909090909090909090909",
             "7071726174636865745f6b745f76325f41756469746f725472656548656164f00105050505050505050505050505050505050505050505050505050505050505057071726174636865745f6b745f76325f5472656548656164f0010404040404040404040404040404040404040404040404040404040404040404000000000000000309090909090909090909090909090909090909090909090909090909090909090000000000000007",

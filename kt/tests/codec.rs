@@ -17,7 +17,8 @@ fn round_trips_and_mutations() {
     let key = log.keys().clone();
 
     let s = log.search(b"alice", 1).expect("search");
-    let m = log.monitor(b"alice", 0, 0, 10).expect("monitor");
+    let monitor = pqratchet_kt::Monitor::new(b"alice").expect("monitor");
+    let m = log.monitor(&monitor.request(), 0, 10).expect("monitor");
     let a = log.audit(0, 100).expect("audit");
     let h = log.head().expect("head").clone();
     let sb = s.to_bytes();
@@ -47,8 +48,9 @@ fn round_trips_and_mutations() {
         let mut extra = bytes.to_vec();
         extra.push(0);
         assert_eq!(decode(&extra), Some(Error::Decode));
-        // Version 1 (heads without a key id) and unknown versions.
-        for v in [1, 3] {
+        // Version 1 (heads without a key id), version 2 (before label
+        // versions and logged transitions) and unknown versions.
+        for v in [1, 2, 4] {
             let mut other = bytes.to_vec();
             other[0] = v;
             assert_eq!(decode(&other), Some(Error::Decode));

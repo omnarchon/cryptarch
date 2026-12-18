@@ -27,7 +27,7 @@ fn main() -> Result<(), pqratchet_kt::Error> {
     log.publish(b"alice", alice.public(), &mut rng)?;
     log.seal(now, &mut rng)?;
     let mut alice_view = Verifier::new(config.clone());
-    let _checked = alice_monitor.verify(&mut alice_view, &log.monitor(b"alice", 0, 0, 100)?, now)?;
+    let _checked = alice_monitor.verify(&mut alice_view, &log.monitor(&alice_monitor.request(), 0, 100)?, now)?;
     println!("Alice published her key and checked her label: OK");
 
     // Bob looks Alice up and compares with the key in her prekey bundle.
@@ -47,7 +47,8 @@ fn main() -> Result<(), pqratchet_kt::Error> {
     println!("Bob, shown Mallory's key on a forked log: {}", status.summary());
 
     // Alice's own view is clean, but gossip and the auditor catch the fork.
-    let _checked = alice_monitor.verify(&mut alice_view, &log.monitor(b"alice", 1, 1, 100)?, now + 1000)?;
+    let r = log.monitor(&alice_monitor.request(), alice_view.known_size(), 100)?;
+    let _checked = alice_monitor.verify(&mut alice_view, &r, now + 1000)?;
     let (Some(a), Some(b)) = (alice_view.head(), bob_view.head()) else { return Ok(()) };
     println!("Gossip between Alice and Bob: {:?}", compare_heads(log.keys(), a, b, &[]));
     let mut auditor = Auditor::new(config);
@@ -65,7 +66,7 @@ fn main() -> Result<(), pqratchet_kt::Error> {
     // If instead the server logs Mallory's key for everyone, Alice's monitor fires.
     log.publish(b"alice", mallory.public(), &mut rng)?;
     log.seal(now + 2000, &mut rng)?;
-    let r = log.monitor(b"alice", alice_monitor.next_entry(), alice_view.known_size(), 100)?;
+    let r = log.monitor(&alice_monitor.request(), alice_view.known_size(), 100)?;
     println!("Alice's monitor after a logged swap: {:?}", alice_monitor.verify(&mut alice_view, &r, now + 2000));
     Ok(())
 }
