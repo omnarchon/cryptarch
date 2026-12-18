@@ -45,11 +45,11 @@ def compute():
                  single(bytes([0x80]) * 32, bytes([2]) * 32, 1)).hex())
     # TreeHeadTBS (SPEC §27.5).
     # key_id = 04..04, tree_size = 3, root = 09..09.
-    out.append((b"pqratchet_kt_v2_TreeHead" + (0xF001).to_bytes(2, "big") + bytes([4]) * 32
+    out.append((b"pqratchet_kt_v3_TreeHead" + (0xF001).to_bytes(2, "big") + bytes([4]) * 32
                 + (3).to_bytes(8, "big") + bytes([9]) * 32).hex())
     # AuditorTreeHeadTBS (SPEC §27.13): auditor id 05..05 over that head,
     # checked_through_ms = 7.
-    out.append((b"pqratchet_kt_v2_AuditorTreeHead" + (0xF001).to_bytes(2, "big") + bytes([5]) * 32
+    out.append((b"pqratchet_kt_v3_AuditorTreeHead" + (0xF001).to_bytes(2, "big") + bytes([5]) * 32
                 + bytes.fromhex(out[-1]) + (7).to_bytes(8, "big")).hex())
     return out
 

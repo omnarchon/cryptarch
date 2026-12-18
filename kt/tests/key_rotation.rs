@@ -166,14 +166,17 @@ fn clients_check_that_a_transition_is_logged() {
     let (w, t) = rotated();
     let mut bob = Verifier::new(w.shipped.clone());
     catch_up(&mut bob, &w.log);
-    let proven = w.log.transition_entry(&t).expect("logged");
-    assert_eq!(proven.index, t.start_size - 1);
-    // Bob's head does not reach the transition yet.
-    assert_eq!(bob.check_transition_logged(&t, &proven), Err(Error::Unproven));
+    // Bob has no head yet: the log cannot prove it at his size, and a
+    // proof for another size does not help.
+    assert_eq!(w.log.transition_entry(&t, bob.known_size()), Err(Error::Unproven));
+    let early = w.log.transition_entry(&t, w.log.size()).expect("logged");
+    assert_eq!(early.index, t.start_size - 1);
+    assert_eq!(bob.check_transition_logged(&t, &early), Err(Error::Unproven));
     bob.search(b"alice", &w.log.search(b"alice", 0).expect("s"), T0 + 3).expect("ok");
+    let proven = w.log.transition_entry(&t, bob.known_size()).expect("logged");
     assert_eq!(bob.check_transition_logged(&t, &proven), Ok(()));
     // Another entry, a changed record or a bad proof is refused.
-    let mut other = w.log.transition_entry(&t).expect("logged");
+    let mut other = proven.clone();
     other.index -= 1;
     assert!(bob.check_transition_logged(&t, &other).is_err());
     let mut other = proven.clone();
@@ -186,7 +189,7 @@ fn clients_check_that_a_transition_is_logged() {
     let mut rng = ChaCha20Rng::from_seed([99; 32]);
     let mut side = w.log.fork();
     let unlogged = side.rotate_key(LogSigningKey::generate(&mut rng), &mut rng).expect("rotate");
-    assert!(w.log.transition_entry(&unlogged).is_err());
+    assert!(w.log.transition_entry(&unlogged, w.log.size()).is_err());
 }
 
 #[test]
@@ -380,4 +383,21 @@ fn a_log_key_is_not_a_user_identity() {
     let head = key.sign_head(1, &[2; 32], &mut rng).expect("sign");
     assert_eq!(&head.key_id, key.public().id());
     assert_eq!(head.verify(&LogKeys::new(key.public().clone())), Ok(()));
+}
+
+/// Review of PR #41, L1: a client whose head is behind the log asks for
+/// the proof at its own size and gets `Ok`; a proof at the log's newer
+/// size is `BadInclusion`.
+#[test]
+fn a_lagging_client_checks_a_logged_transition() {
+    let (w, t) = rotated();
+    let mut bob = Verifier::new(w.shipped.clone());
+    catch_up(&mut bob, &w.log);
+    bob.update_head(&HeadUpdate { head: w.log.head_at(3).expect("h3").clone(), consistency: vec![] }).expect("head 3");
+    assert!(w.log.size() > bob.known_size());
+    let mine = w.log.transition_entry(&t, bob.known_size()).expect("logged");
+    assert_eq!(bob.check_transition_logged(&t, &mine), Ok(()));
+    let newer = w.log.transition_entry(&t, w.log.size()).expect("logged");
+    assert_eq!(bob.check_transition_logged(&t, &newer), Err(Error::BadInclusion));
+    assert_eq!(w.log.transition_entry(&t, w.log.size() + 1), Err(Error::Unproven));
 }

@@ -138,17 +138,27 @@ impl ReferenceLog {
     }
 
     /// The entry recording transition `t`, with its inclusion proof under
-    /// the current head, for [`crate::Verifier::check_transition_logged`].
+    /// the head of `tree_size` entries: the client's
+    /// [`crate::Verifier::known_size`], for
+    /// [`crate::Verifier::check_transition_logged`].
     ///
     /// # Errors
     ///
-    /// [`Error::UnloggedTransition`] if no sealed entry records it.
-    pub fn transition_entry(&self, t: &KeyTransition) -> Result<ProvenEntry> {
+    /// [`Error::UnloggedTransition`] if no sealed entry records it;
+    /// [`Error::Unproven`] if `tree_size` does not reach the entry or is
+    /// past the log's size.
+    pub fn transition_entry(&self, t: &KeyTransition, tree_size: u64) -> Result<ProvenEntry> {
         let idx = t.start_size.checked_sub(1).ok_or(Error::UnloggedTransition)?;
         match self.logged.get(&idx) {
-            Some(x) if x == t => Ok(self.proven(idx as usize)),
-            _ => Err(Error::UnloggedTransition),
+            Some(x) if x == t => {}
+            _ => return Err(Error::UnloggedTransition),
         }
+        let size = usize::try_from(tree_size).map_err(|_| Error::Unproven)?;
+        if tree_size <= idx || size > self.leaves.len() {
+            return Err(Error::Unproven);
+        }
+        let i = idx as usize;
+        Ok(ProvenEntry { index: idx, entry: self.entries[i], inclusion: build::inclusion(i, &self.leaves[..size]) })
     }
 
     /// An exact copy of this log, including its signing key. Tests use it

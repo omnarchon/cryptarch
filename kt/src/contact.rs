@@ -85,8 +85,9 @@ impl ContactMonitor {
     ///
     /// [`Error::InconsistentLabel`] if a monitored version is gone or its
     /// commitment changed: the log showed the searcher a version it later
-    /// hid. Keep the answers and warn the user. Otherwise as
-    /// [`Verifier::search`].
+    /// hid. Keep the answers and warn the user. [`Error::Stale`] if the
+    /// newest entry is older than `max_age_ms`, as for a search. Otherwise
+    /// as [`Verifier::search`].
     pub fn verify(&mut self, verifier: &mut Verifier, resp: &ContactResponse, now_ms: u64) -> Result<bool> {
         let rmw = verifier.config().rmw_ms;
         let (mut o, head) = verifier.open(&resp.update, &resp.proof, &self.label)?;
@@ -102,6 +103,11 @@ impl ContactMonitor {
         }
         let newest = o.timestamp(n - 1)?;
         verifier.config().check_future(newest, now_ms)?;
+        // As for a search: a log must not freeze the searcher on an old
+        // head (review of PR #41, M1).
+        if now_ms.saturating_sub(newest) > verifier.config().max_age_ms {
+            return Err(Error::Stale);
+        }
         commitments.retain(|v, _| map.values().any(|m| v <= m));
         self.map = map;
         self.commitments = commitments;

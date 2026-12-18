@@ -90,6 +90,9 @@ pub struct Monitor {
     /// is reported again.
     ack: Option<(u32, IdentityKey)>,
     disputed: bool,
+    /// `now_ms` of the first answer since the last caught-up one that
+    /// left the owner not caught up.
+    behind_since: Option<u64>,
 }
 
 impl Monitor {
@@ -114,6 +117,7 @@ impl Monitor {
             incident: None,
             ack: None,
             disputed: false,
+            behind_since: None,
         })
     }
 
@@ -223,7 +227,12 @@ impl Monitor {
     ///   until the app calls [`Monitor::acknowledge`]. Warn the user.
     /// * [`Error::Stale`]: every distinguished entry has been checked, but
     ///   the newest entry is older than `max_age_ms`, so the log may be
-    ///   hiding newer ones. Progress is kept. Warn if it persists.
+    ///   hiding newer ones; or answers have left the owner not caught up
+    ///   for more than `max_age_ms` (`now_ms` since the first such
+    ///   answer), so the log may be holding the owner back. Progress is
+    ///   kept: ask again, and warn if it persists.
+    /// * [`Error::BadRange`] also when a distinguished entry is left to
+    ///   check and the answer checks none (a stalled walk).
     /// * [`Error::BadRange`]: the answer does not match the request (for
     ///   example updates out of order, or a starting entry that is not
     ///   distinguished).
@@ -294,6 +303,12 @@ impl Monitor {
             };
             next.versions = cache;
             caught_up = !incomplete;
+            // A distinguished entry is left to check, but the answer checks
+            // none: no progress. Refused, so a log cannot stall the owner
+            // with answers that look fine (review of PR #41, M1).
+            if incomplete && last.is_none() && found.is_none() {
+                return Err(Error::BadRange);
+            }
             if let Some(last) = last {
                 next.start = Some(last);
                 if found.is_none() {
@@ -314,8 +329,22 @@ impl Monitor {
         verifier.config().check_future(newest, now_ms)?;
         *self = next;
         verifier.set_head(head.clone());
-        if caught_up && now_ms.saturating_sub(newest) > verifier.config().max_age_ms {
+        let max_age = verifier.config().max_age_ms;
+        if caught_up && now_ms.saturating_sub(newest) > max_age {
             return Err(Error::Stale);
+        }
+        // Not caught up for longer than `max_age_ms` (by the client's
+        // clock): a log that walks one entry per answer must not keep the
+        // owner behind forever without an error (review of PR #41, M1).
+        // An owner catching up asks again at once, so this does not fire
+        // for an honest log. Progress is kept.
+        if caught_up {
+            self.behind_since = None;
+        } else {
+            let since = *self.behind_since.get_or_insert(now_ms);
+            if now_ms.saturating_sub(since) > max_age {
+                return Err(Error::Stale);
+            }
         }
         Ok(MonitorProgress { checked_through: self.checked_through(), caught_up, disputed: self.disputed })
     }
@@ -522,6 +551,13 @@ impl Monitor {
         }
         put_value(&mut out, self.ack.as_ref());
         out.push(u8::from(self.disputed));
+        match self.behind_since {
+            None => out.push(0),
+            Some(t) => {
+                out.push(1);
+                put_u64(&mut out, t);
+            }
+        }
         out
     }
 
@@ -596,11 +632,29 @@ impl Monitor {
         };
         let ack = read_value(&mut r)?;
         let disputed = read_bool(&mut r)?;
+        let behind_since = match r.u8()? {
+            0 => None,
+            1 => Some(r.u64()?),
+            _ => return Err(Error::Decode),
+        };
         r.finish()?;
         if init && start.is_none() {
             return Err(Error::Decode);
         }
-        Ok(Self { label, versions, accepted, announced, start, init, contact, last_ts, incident, ack, disputed })
+        Ok(Self {
+            label,
+            versions,
+            accepted,
+            announced,
+            start,
+            init,
+            contact,
+            last_ts,
+            incident,
+            ack,
+            disputed,
+            behind_since,
+        })
     }
 }
 

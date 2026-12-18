@@ -25,7 +25,7 @@ use crate::types::{CIPHERSUITE, TreeHead, WIRE_VERSION, read_identity, read_vers
 pub type LogKeyId = Hash;
 
 const KEY_ID_LABEL: &[u8] = b"pqratchet_kt_v2_LogKeyId";
-const TRANSITION_LABEL: &[u8] = b"pqratchet_kt_v2_KeyTransition";
+const TRANSITION_LABEL: &[u8] = b"pqratchet_kt_v3_KeyTransition";
 const TRANSITION_LEAF_LABEL: &[u8] = b"pqratchet_kt_v3_TransitionLeaf";
 /// Prefix of a stored [`LogSigningKey`] secret. It makes the encoding 72
 /// bytes, which `IdentityKeyPair::from_secret_bytes` refuses, so a log key
@@ -229,7 +229,7 @@ pub struct KeyTransition {
 
 impl KeyTransition {
     /// The signed body:
-    /// `"pqratchet_kt_v2_KeyTransition" || u16 ciphersuite || from[32] || u64 start_size || bytes16 Enc(to)`.
+    /// `"pqratchet_kt_v3_KeyTransition" || u16 ciphersuite || from[32] || u64 start_size || bytes16 Enc(to)`.
     pub fn tbs(from: &LogKeyId, start_size: u64, to: &LogPublicKey) -> Vec<u8> {
         let mut m = Vec::new();
         m.extend_from_slice(TRANSITION_LABEL);

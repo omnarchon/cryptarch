@@ -450,12 +450,11 @@ fn review_p2_stalled_monitor_is_refused() {
     assert_eq!(hidden.updates.len(), 1);
     hidden.updates.clear();
     assert!(am.verify(&mut av, &hidden, T0 + DAY).is_err());
-    // A log may answer in parts, but one that never walks further never
-    // reports caught up, and the owner's checked time stops moving.
+    // A log may answer in parts, but an answer that checks no
+    // distinguished entry although one is left is refused.
     for _ in 0..3 {
         let stalled = w.log.monitor(&am.request(), av.known_size(), 0).expect("m");
-        let p = am.verify(&mut av, &stalled, T0 + DAY);
-        assert!(p.is_err() || !p.expect("progress").caught_up);
+        assert!(am.verify(&mut av, &stalled, T0 + DAY).is_err());
     }
     assert_eq!(am.checked_through_ms(), T0);
     assert_eq!(monitor_once(&w, &mut am, &mut av, T0 + DAY), Err(Error::UnexpectedValue));

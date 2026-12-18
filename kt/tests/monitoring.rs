@@ -367,3 +367,95 @@ fn tampered_search_proofs_are_refused() {
     let mut late = w.verifier();
     assert_eq!(late.search(b"alice", &good, w.now() + 2 * DAY), Err(Error::Stale));
 }
+
+/// Review of PR #41, M1: a log that hides a version from the owner and
+/// serves no walk ladders is refused, not answered with `Ok` forever.
+#[test]
+fn a_stalled_owner_walk_is_refused() {
+    let mut w = World::new();
+    let mut am = Monitor::new(b"alice").expect("m");
+    let mut av = w.verifier();
+    am.expect(w.alice.clone());
+    w.log.publish(b"alice", &w.alice, &mut w.rng).expect("publish");
+    w.hours(48);
+    w.monitor_all(&mut am, &mut av).expect("honest");
+    let checked = am.checked_through_ms();
+    w.log.publish(b"alice", &w.mallory, &mut w.rng).expect("swap");
+    let fake_pos = w.log.size();
+    w.hours(10 * 24);
+    // The log answers as if Alice already knew version 1 (so it reports
+    // nothing) and serves no walk ladders.
+    let mut req = am.request();
+    req.positions.push(fake_pos);
+    let r = w.log.monitor(&req, av.known_size(), 0).expect("m");
+    assert!(r.updates.is_empty());
+    let before = am.clone();
+    assert_eq!(am.verify(&mut av, &r, w.now()), Err(Error::BadRange));
+    assert_eq!(am, before);
+    assert_eq!(am.checked_through_ms(), checked);
+    // The honest answer finds Mallory at once.
+    assert_eq!(w.monitor_all(&mut am, &mut av), Err(Error::UnexpectedValue));
+}
+
+/// Review of PR #41, M1: a log that walks one distinguished entry per
+/// answer, to an owner who asks once a day, keeps the owner behind; after
+/// `max_age_ms` of that the owner gets `Stale` (progress kept).
+#[test]
+fn an_owner_kept_behind_gets_stale() {
+    let mut w = World::new();
+    let mut am = Monitor::new(b"alice").expect("m");
+    let mut av = w.verifier();
+    am.expect(w.alice.clone());
+    w.log.publish(b"alice", &w.alice, &mut w.rng).expect("publish");
+    w.hours(30 * 24);
+    let mut results = Vec::new();
+    for _ in 0..4 {
+        let r = w.log.monitor(&am.request(), av.known_size(), 1).expect("m");
+        let before = am.checked_through();
+        let got = am.verify(&mut av, &r, w.now());
+        assert_ne!(am.checked_through(), before, "progress is kept either way");
+        results.push(got.map(|p| p.caught_up));
+        w.hours(24);
+    }
+    assert_eq!(results[0], Ok(false));
+    assert_eq!(results[1], Ok(false));
+    assert_eq!(results[2], Err(Error::Stale));
+    // Catching up clears it (answers stay `Stale` until then).
+    let mut caught_up = false;
+    for _ in 0..100 {
+        let r = w.log.monitor(&am.request(), av.known_size(), 16).expect("m");
+        match am.verify(&mut av, &r, w.now()) {
+            Ok(p) if p.caught_up => {
+                caught_up = true;
+                break;
+            }
+            Ok(_) | Err(Error::Stale) => {}
+            Err(e) => panic!("{e:?}"),
+        }
+    }
+    assert!(caught_up);
+    let r = w.log.monitor(&am.request(), av.known_size(), 1).expect("m");
+    assert!(am.verify(&mut av, &r, w.now()).expect("fresh").caught_up);
+}
+
+/// Review of PR #41, M1: a contact-monitoring answer on a frozen head is
+/// `Stale`, as for a search, and changes nothing.
+#[test]
+fn a_frozen_contact_answer_is_stale() {
+    let mut w = World::new();
+    w.log.publish(b"alice", &w.alice, &mut w.rng).expect("publish");
+    w.hours(240);
+    let alice2 = IdentityKeyPair::generate(&mut w.rng).public().clone();
+    w.log.publish(b"alice", &alice2, &mut w.rng).expect("publish");
+    w.hours(1);
+    let mut bv = w.verifier();
+    let r = w.log.search(b"alice", 0).expect("search");
+    let found = bv.search(b"alice", &r, w.now()).expect("ok").expect("present");
+    let mut cm = ContactMonitor::new(b"alice").expect("contact");
+    cm.add(&found.monitor.expect("monitored")).expect("add");
+    let frozen = w.log.contact_monitor(&cm.request(), bv.known_size()).expect("contact");
+    let before = cm.clone();
+    assert_eq!(cm.verify(&mut bv, &frozen, w.now() + 2 * DAY), Err(Error::Stale));
+    assert_eq!(cm, before);
+    assert!(cm.verify(&mut bv, &frozen, w.now()).is_ok());
+}

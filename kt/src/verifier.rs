@@ -299,7 +299,10 @@ impl Verifier {
     /// Check that a log key transition this client applied is recorded in
     /// the log (issue #38, SPEC §27.12): `entry` is entry
     /// `start_size - 1`, records [`KeyTransition::log_hash`], and is
-    /// included under this client's head.
+    /// included under this client's head. Ask the log for the proof at
+    /// this client's [`Verifier::known_size`]
+    /// ([`crate::reference::ReferenceLog::transition_entry`]); a proof
+    /// for another size does not verify.
     ///
     /// # Errors
     ///

@@ -1101,7 +1101,7 @@ subset. Differences, each one a candidate for review:
 | Searchers keep monitoring the version they looked up (contact monitoring) | Done (`ContactMonitor`), and needed: a search whose version is right of every distinguished entry returns an entry to monitor until a distinguished entry covers it | Same as KEYTRANS. A searcher that skips it loses the guarantee for versions newer than the last distinguished entry. |
 | `CombinedTreeProof`: one log-tree proof for all inspected entries, ladders left out when the client can infer them | `CombinedProof`: each inspected entry with its own inclusion proof, ladders labelled with their entry and purpose, nothing left out | Simpler to check, and an unused item is refused. Costs bytes (§27.9). |
 | Log key changes live in the configuration | The entry that starts a new log key records the transition's hash (§27.12) | Auditors witness every rotation (issue #38). |
-| Re-check the rightmost entry's timestamp whenever a tree head is verified (§11.4) | Done for searches, and for monitors once caught up (`Stale`) | Same intent. |
+| Re-check the rightmost entry's timestamp whenever a tree head is verified (§11.4) | Done for searches and contact monitoring, for monitors once caught up, and for monitors kept behind for more than `max_age_ms` (`Stale`) | Same intent. |
 | Signed `AuditorTreeHead`, bounded by `max_auditor_lag` (§11.3) | Done (§27.13): an `AuditorTreeHead` carries the log's signed head and how far the auditor has checked; clients refuse it past `max_auditor_lag_ms` | The auditor is still a witness of the log tree only: it does not see prefix trees. |
 | Compressed prefix tree | Full-depth (256) sparse Merkle tree, empty siblings marked in a bitmap | One fixed path per key; no special cases in the verifier. Same proof size in practice. |
 | Log tree hashing of its own | RFC 9162 §2.1 hashing and proofs (same left-balanced shape) | Well-known, widely implemented algorithms. |
@@ -1163,7 +1163,7 @@ it, and a version's value never changes once logged.
 
 ```text
 key_id      = H("pqratchet_kt_v2_LogKeyId" || Enc(log key))
-TreeHeadTBS = "pqratchet_kt_v2_TreeHead" || u16 ciphersuite || key_id
+TreeHeadTBS = "pqratchet_kt_v3_TreeHead" || u16 ciphersuite || key_id
               || u64 tree_size || root
 signature   = hybrid signature by that log key, purpose TransparencyTreeHead,
               which by §26.1 covers Enc(log key) || TreeHeadTBS
@@ -1268,7 +1268,8 @@ answer. Each answer moves the monitored entry up its path to the
 nearest ancestor holding the version (a monitoring ladder: versions
 `t`, then the 2^k − 1 below it), and drops it once a distinguished entry
 holds it. An ancestor that lacks the version is `InconsistentLabel`, and
-the searcher should keep both answers as evidence.
+the searcher should keep both answers as evidence. An answer whose newest
+entry is older than `max_age_ms` is `Stale`, as for a search.
 
 **27.7.3 Monitoring** (one's own label). An entry is **distinguished**
 when every entry on the path from the root to it, inclusive, has
@@ -1309,7 +1310,9 @@ It sends `Monitor::request` and checks the answer in this order:
    version must equal the one the owner saw first. The log may stop the
    walk early (to bound its answer); the client then reports
    `caught_up = false` and the next request resumes from the last entry
-   checked.
+   checked. An answer that checks no distinguished entry although one is
+   left is refused (`BadRange`), so a log cannot stall the walk with
+   answers that look fine.
 
 An incident (`UnexpectedValue`) means the label showed a version or key
 the owner never published, or lost or changed one of theirs: someone
@@ -1331,9 +1334,13 @@ not be published after all (a cancelled registration) is taken back
 with `withdraw`; if it appears anyway, that is an incident. Once caught
 up, if the newest entry is older than `max_age_ms` the call returns
 `Stale`: a log that freezes the monitor on an old head cannot keep it
-quiet. Apps must also warn when `Monitor::checked_through_ms` falls more
-than `max_age_ms` behind, because a log can stop answering, or keep
-answering without finishing the walk.
+quiet. Answers that leave the owner not caught up for more than `max_age_ms`
+(by the client's clock, since the first such answer) also return `Stale`,
+progress kept, so a log that walks one entry per answer cannot keep the
+owner behind forever without an error; an owner catching up asks again
+at once and never sees it. Apps must also warn when
+`Monitor::checked_through_ms` falls more than `max_age_ms` behind,
+because a log can stop answering.
 
 A new device or a reinstall uses `Monitor::start_at(label, entry,
 current)` at a distinguished entry, after showing the owner their key
@@ -1469,7 +1476,7 @@ rotations.
 **Planned rotation.** The log signs a transition with both keys:
 
 ```text
-TransitionTBS = "pqratchet_kt_v2_KeyTransition" || u16 ciphersuite
+TransitionTBS = "pqratchet_kt_v3_KeyTransition" || u16 ciphersuite
                 || from_key_id[32] || u64 start_size || bytes16 Enc(new key)
 old_signature = signature by the retiring key, purpose TransparencyTreeHead
 new_signature = signature by the new key over the same body
@@ -1531,10 +1538,10 @@ does not move. So every auditor sees every rotation in the order the
 log made it, and a transition served to some clients but not logged is
 caught by the first auditor that reaches its size. A client can check
 a transition it applied with `Verifier::check_transition_logged(t,
-entry)`, given the entry and its inclusion proof
-(`ReferenceLog::transition_entry`): `Unproven` until its head reaches
-`start_size`, then `UnloggedTransition` unless that entry records the
-hash.
+entry)`, given the entry and its inclusion proof under the client's own head
+(`ReferenceLog::transition_entry(t, known_size)`): `Unproven` until its
+head reaches `start_size`, then `UnloggedTransition` unless that entry
+records the hash. A proof for another tree size is `BadInclusion`.
 
 **Compromise.** Two different transitions signed by the same retiring
 key are `ConflictingTransition` (kind `Evidence`), checkable by anyone.
@@ -1579,7 +1586,7 @@ log root at each head, and vouches for heads clients send it (§27.7.4).
 It signs with its own hybrid key, an `AuditorSigningKey`: its stored
 secret is `"PQKTAUD1" || seed_ml || seed_ed`, which neither
 `IdentityKeyPair::from_secret_bytes` nor `LogSigningKey::from_secret_bytes`
-accepts, and its id is `SHA-256("pqratchet_kt_v2_AuditorKeyId" ||
+accepts, and its id is `SHA-256("pqratchet_kt_v3_AuditorKeyId" ||
 Enc(key))`. Apps ship the public half (`AuditorPublicKey`) with the log's
 key.
 
@@ -1588,7 +1595,7 @@ through an entry stamped `checked_through_ms`, contains this signed log
 head". Signed body (purpose `TransparencyTreeHead`, as §26.1):
 
 ```
-AuditorTreeHeadTBS = "pqratchet_kt_v2_AuditorTreeHead" || u16 ciphersuite
+AuditorTreeHeadTBS = "pqratchet_kt_v3_AuditorTreeHead" || u16 ciphersuite
                      || auditor_id[32] || TreeHeadTBS(head) || u64 checked_through_ms
 Encoding           = 0x03 || TreeHead || u64 checked_through_ms || auditor_id[32]
                      || bytes16 signature

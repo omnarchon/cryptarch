@@ -34,6 +34,22 @@ All notable changes are listed here. The format follows
   and auditors apply them and refuse unlogged ones
   (`UnloggedTransition`). `Verifier::check_transition_logged` and
   `ReferenceLog::transition_entry` let a client check one.
+- **Owners cannot be stalled quietly.** A monitoring answer that checks
+  no distinguished entry although one is left is `BadRange`, and answers
+  that keep the owner not caught up for more than `max_age_ms` are
+  `Stale` (progress kept). `ContactMonitor::verify` refuses an answer
+  older than `max_age_ms` (`Stale`), as searches do.
+- **Signed bodies carry v3 labels:** `pqratchet_kt_v3_TreeHead`,
+  `pqratchet_kt_v3_KeyTransition`, `pqratchet_kt_v3_AuditorTreeHead`
+  and `pqratchet_kt_v3_AuditorKeyId`. The leaf hash changed, so a v2
+  head and a v3 head of the same size must never verify as a fork of
+  one log. Known-answer values 5 and 6 changed.
+- **Stored state:** besides `Monitor`, stored `TreeHead`, `GossipHead`
+  and `KeyTransition` bytes from version 2 no longer decode, and v2
+  signatures no longer verify: start with `Verifier::new` and fetch the
+  log's transitions again.
+- `ReferenceLog::transition_entry(t, tree_size)` proves the entry at
+  the client's own size (`Verifier::known_size`).
 - `ReferenceLog::monitor` takes a `MonitorRequest`;
   `ReferenceLog::set_rmw_ms`, `remove_version` and `contact_monitor`
   are new. New known-answer values for the search key and the log root.

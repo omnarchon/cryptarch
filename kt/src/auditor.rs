@@ -27,11 +27,11 @@ use crate::log_tree;
 use crate::types::{AuditResponse, CIPHERSUITE, LogEntry, TreeHead, WIRE_VERSION, read_version};
 use crate::verifier::{LogConfig, add_transition};
 
-/// An auditor key's id: `SHA-256("pqratchet_kt_v2_AuditorKeyId" || Enc(auditor key))`.
+/// An auditor key's id: `SHA-256("pqratchet_kt_v3_AuditorKeyId" || Enc(auditor key))`.
 pub type AuditorKeyId = Hash;
 
-const KEY_ID_LABEL: &[u8] = b"pqratchet_kt_v2_AuditorKeyId";
-const TBS_LABEL: &[u8] = b"pqratchet_kt_v2_AuditorTreeHead";
+const KEY_ID_LABEL: &[u8] = b"pqratchet_kt_v3_AuditorKeyId";
+const TBS_LABEL: &[u8] = b"pqratchet_kt_v3_AuditorTreeHead";
 /// Prefix of a stored [`AuditorSigningKey`] secret. Like the log key's
 /// prefix, it makes the encoding 72 bytes, which neither
 /// `IdentityKeyPair::from_secret_bytes` nor
@@ -188,7 +188,7 @@ pub struct AuditorTreeHead {
 
 impl AuditorTreeHead {
     /// The signed body:
-    /// `"pqratchet_kt_v2_AuditorTreeHead" || u16 ciphersuite || auditor_id[32] || TreeHeadTBS(head) || u64 checked_through_ms`.
+    /// `"pqratchet_kt_v3_AuditorTreeHead" || u16 ciphersuite || auditor_id[32] || TreeHeadTBS(head) || u64 checked_through_ms`.
     /// The log head's own signature is not covered: the auditor vouches
     /// for the size, root and log key, which the log's signature covers.
     pub fn tbs(auditor_id: &AuditorKeyId, head: &TreeHead, checked_through_ms: u64) -> Vec<u8> {
@@ -645,7 +645,7 @@ mod tests {
         let key_id = [4u8; 32];
         let sig_src = AuditorTreeHead::tbs(&[5; 32], &dummy_head(3, [9; 32], key_id), 7);
         let mut want = Vec::new();
-        want.extend_from_slice(b"pqratchet_kt_v2_AuditorTreeHead");
+        want.extend_from_slice(b"pqratchet_kt_v3_AuditorTreeHead");
         want.extend_from_slice(&0xF001u16.to_be_bytes());
         want.extend_from_slice(&[5; 32]);
         want.extend_from_slice(&TreeHead::tbs(3, &[9; 32], &key_id));
