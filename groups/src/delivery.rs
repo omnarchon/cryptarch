@@ -13,6 +13,7 @@ use std::sync::Arc;
 use pqratchet::IdentityKey;
 use rand_core::TryRng as _;
 use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
 use crate::error::{GroupError, Result};
 
@@ -92,30 +93,36 @@ pub trait DeliveryService {
 }
 
 /// What a device holds to log in to a [`MemoryDeliveryService`]: its device
-/// id and a random 32-byte secret. Stands in for the app's real login
-/// (account password, device token, mutual TLS…). `Debug` leaves the
-/// secret out.
-#[derive(Clone)]
+/// id, the identity (account) it belongs to, and a random 32-byte secret.
+/// Stands in for the app's real login (account password, device token,
+/// mutual TLS…). `Debug` leaves the secret out, and the secret is wiped
+/// when the login is dropped.
 pub struct DeviceLogin {
     device: Vec<u8>,
-    secret: [u8; 32],
+    identity: IdentityKey,
+    secret: Zeroizing<[u8; 32]>,
 }
 
 impl DeviceLogin {
-    /// A new login for `device` with a fresh random secret.
+    /// A new login for `device` of `identity`, with a fresh random secret.
     ///
     /// # Errors
     ///
     /// [`GroupError::Delivery`] if the system random number generator fails.
-    pub fn new(device: &[u8]) -> Result<Self> {
-        let mut secret = [0u8; 32];
-        getrandom::SysRng.try_fill_bytes(&mut secret).map_err(|e| GroupError::Delivery(e.to_string()))?;
-        Ok(Self { device: device.to_vec(), secret })
+    pub fn new(device: &[u8], identity: &IdentityKey) -> Result<Self> {
+        let mut secret = Zeroizing::new([0u8; 32]);
+        getrandom::SysRng.try_fill_bytes(secret.as_mut()).map_err(|e| GroupError::Delivery(e.to_string()))?;
+        Ok(Self { device: device.to_vec(), identity: identity.clone(), secret })
     }
 
     /// The device id this login is for.
     pub fn device(&self) -> &[u8] {
         &self.device
+    }
+
+    /// The identity (account) this device belongs to.
+    pub fn identity(&self) -> &IdentityKey {
+        &self.identity
     }
 }
 
@@ -123,6 +130,15 @@ impl fmt::Debug for DeviceLogin {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DeviceLogin").field("device", &self.device).finish_non_exhaustive()
     }
+}
+
+/// What the service keeps for a registered device.
+#[derive(Debug)]
+struct Registration {
+    /// SHA-256 of the login secret.
+    secret_hash: [u8; 32],
+    /// The identity (account) the device signed up for.
+    identity: IdentityKey,
 }
 
 fn secret_hash(secret: &[u8; 32]) -> [u8; 32] {
@@ -163,8 +179,8 @@ pub struct MemoryDeliveryService {
     /// Welcome for 999 members is about 12 MB (SPEC §28.6).
     welcomes: HashMap<Vec<u8>, VecDeque<Arc<[u8]>>>,
     groups: HashMap<Vec<u8>, GroupLog>,
-    /// SHA-256 of each registered device's login secret.
-    logins: HashMap<Vec<u8>, [u8; 32]>,
+    /// Each registered device's login (secret hash and identity).
+    logins: HashMap<Vec<u8>, Registration>,
 }
 
 /// One device's authenticated connection to a [`MemoryDeliveryService`],
@@ -174,12 +190,18 @@ pub struct MemoryDeliveryService {
 pub struct MemoryConnection<'a> {
     service: &'a mut MemoryDeliveryService,
     device: Vec<u8>,
+    identity: IdentityKey,
 }
 
 impl MemoryConnection<'_> {
     /// The device this connection is logged in as.
     pub fn device(&self) -> &[u8] {
         &self.device
+    }
+
+    /// The identity (account) this connection's device signed up for.
+    pub fn identity(&self) -> &IdentityKey {
+        &self.identity
     }
 }
 
@@ -191,7 +213,12 @@ impl MemoryDeliveryService {
 
     /// Register a device's login, as the app's account layer would when
     /// the device signs up. Its id can then only be used through
-    /// [`Self::connect`] with this login.
+    /// [`Self::connect`] with this login, and it may publish key packages
+    /// only for the login's identity.
+    ///
+    /// A device must register when it is created, before its id is shown
+    /// to anyone: device ids are not secret, and whoever registers an id
+    /// first owns it here ([`Self::add_member`]).
     ///
     /// # Errors
     ///
@@ -200,7 +227,10 @@ impl MemoryDeliveryService {
         if self.logins.contains_key(&login.device) {
             return Err(GroupError::Delivery("device already registered".into()));
         }
-        self.logins.insert(login.device.clone(), secret_hash(&login.secret));
+        self.logins.insert(
+            login.device.clone(),
+            Registration { secret_hash: secret_hash(&login.secret), identity: login.identity.clone() },
+        );
         Ok(())
     }
 
@@ -216,8 +246,9 @@ impl MemoryDeliveryService {
     /// [`GroupError::Delivery`] for an unknown device or a wrong secret.
     pub fn connect(&mut self, login: &DeviceLogin) -> Result<MemoryConnection<'_>> {
         match self.logins.get(&login.device) {
-            Some(h) if same(h, &secret_hash(&login.secret)) => {
-                Ok(MemoryConnection { device: login.device.clone(), service: self })
+            Some(r) if same(&r.secret_hash, &secret_hash(&login.secret)) => {
+                let identity = r.identity.clone();
+                Ok(MemoryConnection { device: login.device.clone(), identity, service: self })
             }
             _ => Err(GroupError::Delivery("login refused".into())),
         }
@@ -228,16 +259,6 @@ impl MemoryDeliveryService {
     /// refused or unreadable can be traced to who sent it.
     pub fn submitter(&self, group_id: &[u8], index: usize) -> Option<&[u8]> {
         self.groups.get(group_id)?.entries.get(index).map(|(s, _)| s.as_slice())
-    }
-
-    /// Store a one-time key package for `owner`.
-    ///
-    /// # Errors
-    ///
-    /// None; returns `Result` to match [`DeliveryService`].
-    pub fn publish_key_package(&mut self, owner: &IdentityKey, key_package: Vec<u8>) -> Result<()> {
-        self.key_packages.entry(owner.to_bytes()).or_default().push_back(key_package);
-        Ok(())
     }
 
     /// Take (and delete) one of `owner`'s key packages.
@@ -278,9 +299,11 @@ impl MemoryDeliveryService {
     ///
     /// The device must already have registered its login
     /// ([`Self::register_device`]): otherwise anyone who knows its id (which
-    /// is not secret) could register it first and act as that member. A
-    /// real server binds the device id to the account when the device signs
-    /// up, before it can be added anywhere.
+    /// is not secret) could register it first and act as that member. This
+    /// only checks that *a* login exists for the id, so the device must
+    /// register when it is created, before anyone can learn its id; a real
+    /// server binds the device id to the account when the device signs up,
+    /// before it can be added anywhere.
     ///
     /// # Errors
     ///
@@ -312,7 +335,18 @@ impl MemoryDeliveryService {
 
 impl DeliveryService for MemoryConnection<'_> {
     fn publish_key_package(&mut self, owner: &IdentityKey, key_package: Vec<u8>) -> Result<()> {
-        self.service.publish_key_package(owner, key_package)
+        // A device publishes only its own account's key packages, and only
+        // key packages whose credential names that account: otherwise a
+        // member who has seen someone's one-time key package could put it
+        // back, and its HPKE init key would be used twice.
+        if owner != &self.identity {
+            return Err(GroupError::Delivery("key package owner is not this device's identity".into()));
+        }
+        if key_package_identity(&key_package).as_ref() != Some(owner) {
+            return Err(GroupError::Delivery("key package is not for this identity".into()));
+        }
+        self.service.key_packages.entry(owner.to_bytes()).or_default().push_back(key_package);
+        Ok(())
     }
 
     fn fetch_key_package(&mut self, owner: &IdentityKey) -> Result<Vec<u8>> {
@@ -367,6 +401,28 @@ impl DeliveryService for MemoryConnection<'_> {
             _ => Err(GroupError::Delivery("sender is not a member of this group".into())),
         }
     }
+}
+
+/// The identity named by the credential of the key package in `bytes`, if
+/// they are a well-formed, self-signed key package whose credential
+/// verifies: what the server can check about a key package without keys.
+pub fn key_package_identity(bytes: &[u8]) -> Option<IdentityKey> {
+    use openmls::prelude::tls_codec::Deserialize as _;
+    use openmls::prelude::{MlsMessageBodyIn, MlsMessageIn, OpenMlsProvider as _, ProtocolVersion};
+    let msg = MlsMessageIn::tls_deserialize_exact(bytes).ok()?;
+    let MlsMessageBodyIn::KeyPackage(kp_in) = msg.extract() else {
+        return None;
+    };
+    let provider = openmls_rust_crypto::OpenMlsRustCrypto::default();
+    let kp = kp_in.validate(provider.crypto(), ProtocolVersion::Mls10).ok()?;
+    let leaf = kp.leaf_node();
+    let v = crate::credential::verify(
+        leaf.credential(),
+        kp.ciphersuite().signature_algorithm(),
+        leaf.signature_key().as_slice(),
+    )
+    .ok()?;
+    Some(v.identity)
 }
 
 /// Whether `bytes` are an MLS `PrivateMessage` carrying a commit for

@@ -1619,9 +1619,15 @@ commit to an unknown group founds it, with its committer as the only
 member; a group whose list later becomes empty stays closed rather than
 going to whoever commits next. `add_member` refuses a device that has not
 registered a login, since anyone could otherwise register a member's
-(public) device id first and act as that member; a real server binds the
-device id to the account at sign-up. Both commits and application
-messages (`send`) are accepted only from members. A real server replaces
+(public) device id first and act as that member; it can only check that
+some login exists, so a device registers when it is created, before its
+id is known, and a real server binds the device id to the account at
+sign-up. Both commits and application messages (`send`) are accepted only
+from members, and only once a first commit has founded the group. A login
+also names the device's identity: a connection publishes key packages
+only for that identity, and only ones whose credential (checked with
+`delivery::key_package_identity`) names it, so a member who has seen
+someone's one-time key package cannot publish it again. A real server replaces
 the login with its own (account, device token, mutual TLS).
 
 If a commit for the current epoch cannot even be read (it fails to decrypt
@@ -1877,7 +1883,9 @@ Total 4,603 bytes. `RecipientKey::verify(owner, now)` checks the signature
 and refuses a key with `now > not_after` (`KeyExpired`), so a server cannot
 keep serving a rotated-out (possibly leaked) key, and a key with
 `not_after − now > MAX_KEY_LIFETIME` (90 days; `InvalidKey`), so no key is
-valid for ever (`not_after = u64::MAX`); it returns a `SealingKey` bound to
+valid for ever (`not_after = u64::MAX`; `RecipientKeyPair::generate` makes
+the same checks with the recipient's clock, so a recipient notices before
+publishing); it returns a `SealingKey` bound to
 `owner` that remembers `not_after`. Expiry is then checked at every use
 (issue #30): `seal(…, now, …)` and `seal_cover` refuse a cached key once
 `now > not_after` (`KeyExpired`; senders re-verify a fresh key), and the

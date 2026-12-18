@@ -22,21 +22,32 @@ impl Member {
     }
 
     pub fn with_client(client: GroupClient) -> Self {
-        let login = DeviceLogin::new(client.device_id()).unwrap();
+        let login = DeviceLogin::new(client.device_id(), client.identity()).unwrap();
         Self { client, login, group: None, cursor: 0 }
     }
 
-    /// This device's authenticated connection to `ds` (registering its
-    /// login on first use).
-    pub fn conn<'a>(&self, ds: &'a mut MemoryDeliveryService) -> MemoryConnection<'a> {
-        if !ds.is_registered(self.client.device_id()) {
+    /// Sign this device up with `ds`, as a device does when it is created
+    /// and before anyone can learn its id. Panics if someone else already
+    /// registered the id: the helpers must never adopt a login they don't
+    /// hold (re-review of #27, R-1).
+    pub fn signup(&self, ds: &mut MemoryDeliveryService) {
+        if ds.is_registered(self.client.device_id()) {
+            assert!(ds.connect(&self.login).is_ok(), "device id registered by someone else");
+        } else {
             ds.register_device(&self.login).unwrap();
         }
+    }
+
+    /// This device's authenticated connection to `ds` (signing up on first
+    /// use).
+    pub fn conn<'a>(&self, ds: &'a mut MemoryDeliveryService) -> MemoryConnection<'a> {
+        self.signup(ds);
         ds.connect(&self.login).unwrap()
     }
 
+    /// Sign up and publish a key package, through this device's own login.
     pub fn publish(&self, ds: &mut MemoryDeliveryService) {
-        ds.publish_key_package(self.client.identity(), self.client.key_package().unwrap()).unwrap();
+        self.conn(ds).publish_key_package(self.client.identity(), self.client.key_package().unwrap()).unwrap();
     }
 
     pub fn op<T>(&mut self, f: impl FnOnce(&mut Group, &GroupClient) -> T) -> T {
@@ -56,10 +67,9 @@ impl Member {
     pub fn join(&mut self, ds: &mut MemoryDeliveryService) {
         let w = ds.fetch_welcome(self.client.identity()).expect("welcome");
         let g = Group::join(&self.client, &w).unwrap();
-        // The device signs up with the server before anyone can add it.
-        if !ds.is_registered(self.client.device_id()) {
-            ds.register_device(&self.login).unwrap();
-        }
+        // The device signed up when it published its key package; make sure
+        // the login on the server is really ours before it is added.
+        self.signup(ds);
         ds.add_member(g.group_id(), self.client.device_id()).unwrap();
         // Everything in the log before the Welcome is already in the state.
         self.cursor = ds.log_len(g.group_id());

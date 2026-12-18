@@ -16,6 +16,19 @@ use core::alloc::{GlobalAlloc, Layout};
 
 use zeroize::Zeroize;
 
+/// How many non-empty blocks a [`WipeOnFree`] has wiped, in debug builds
+/// only, so a test can check that the library's real global allocator is
+/// installed (review of PR 40, L-4). Release builds keep no count.
+#[cfg(debug_assertions)]
+static WIPED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Blocks wiped so far by any [`WipeOnFree`] (debug builds only).
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn wiped_blocks() -> usize {
+    WIPED.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 /// Wraps an allocator `A` and wipes each block before `A` frees it.
 #[derive(Debug, Default)]
 pub struct WipeOnFree<A>(pub A);
@@ -39,6 +52,8 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for WipeOnFree<A> {
             // SAFETY: `ptr` was returned by this allocator for `layout`, so
             // it is valid for writes of `layout.size()` bytes until freed.
             unsafe { core::slice::from_raw_parts_mut(ptr, layout.size()) }.zeroize();
+            #[cfg(debug_assertions)]
+            WIPED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         }
         // SAFETY: same contract as the caller's.
         unsafe { self.0.dealloc(ptr, layout) }

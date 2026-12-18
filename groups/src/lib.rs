@@ -21,19 +21,25 @@
 //!
 //! ```
 //! use pqratchet::IdentityKeyPair;
-//! use pqratchet_groups::{DeviceLogin, Group, GroupClient, GroupEvent, GroupSuite, MemoryDeliveryService};
+//! use pqratchet_groups::{DeliveryService, DeviceLogin, Group, GroupClient, GroupEvent, GroupSuite, MemoryDeliveryService};
 //!
 //! # fn main() -> Result<(), pqratchet_groups::GroupError> {
 //! let mut rng = rand_core::UnwrapErr(getrandom::SysRng);
 //! let mut ds = MemoryDeliveryService::new();
 //! let alice = GroupClient::new(IdentityKeyPair::generate(&mut rng), GroupSuite::default())?;
 //! let bob = GroupClient::new(IdentityKeyPair::generate(&mut rng), GroupSuite::default())?;
-//! ds.publish_key_package(bob.identity(), bob.key_package()?)?;
 //!
-//! // Alice's device logs in to the server; the server takes the sender of
-//! // what she submits from that login, never from the request.
-//! let alice_login = DeviceLogin::new(alice.device_id())?;
+//! // Each device signs up with the server as soon as it is created, before
+//! // anyone can learn its (non-secret) device id. The server then takes the
+//! // sender of everything a device submits from its login, never from the
+//! // request.
+//! let alice_login = DeviceLogin::new(alice.device_id(), alice.identity())?;
 //! ds.register_device(&alice_login)?;
+//! let bob_login = DeviceLogin::new(bob.device_id(), bob.identity())?;
+//! ds.register_device(&bob_login)?;
+//!
+//! // Bob publishes a key package; only his own login may do so.
+//! ds.connect(&bob_login)?.publish_key_package(bob.identity(), bob.key_package()?)?;
 //!
 //! // Alice starts a group and adds Bob.
 //! let mut a = Group::create(&alice)?;
@@ -44,6 +50,8 @@
 //! // Bob joins from the Welcome.
 //! let welcome = ds.fetch_welcome(bob.identity()).expect("welcome");
 //! let mut b = Group::join(&bob, &welcome)?;
+//! // The server lets Bob's (already registered) device post to the group.
+//! ds.add_member(b.group_id(), bob.device_id())?;
 //!
 //! let ct = a.encrypt(&alice, b"hello, quantum-safe group")?;
 //! match b.process(&bob, &ct)? {

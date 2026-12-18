@@ -13,10 +13,13 @@ All notable changes are listed here. The format follows
   (30 days, for envelopes queued while the recipient is offline), all with
   `Error::KeyExpired`. `RecipientKey::verify` refuses a key valid for more
   than `sealed::MAX_KEY_LIFETIME` (90 days), including `not_after =
-  u64::MAX` (`Error::InvalidKey`). **Breaking:** `seal`, `seal_cover` and
-  `open` take `now: u64`; `RecipientKeyPair` stores `not_after`
-  (`RecipientKeyPair::not_after()`), saved state version 2 (version 1
-  blobs are refused with `UnsupportedVersion`).
+  u64::MAX` (`Error::InvalidKey`). `RecipientKeyPair::generate` applies
+  the same checks with the recipient's clock, so a recipient cannot publish
+  a key every sender would refuse. **Breaking:** `seal`, `seal_cover`,
+  `open` and `RecipientKeyPair::generate` take `now: u64`;
+  `RecipientKeyPair` stores `not_after` (`RecipientKeyPair::not_after()`),
+  saved state version 2 (version 1 blobs are refused with
+  `UnsupportedVersion`).
 - **`require_padding` also checks our own policy (#29).** Either side now
   refuses (`Error::NotPadded`) its own `padding` if it never adds a byte
   (`Some(Padding::Off)`, `Some(Padding::Block(0 | 1))`; new
@@ -27,7 +30,8 @@ All notable changes are listed here. The format follows
   block before freeing it (`WipeOnFree`, default feature `wipe-on-free`),
   which covers the `RustBuffer` that Swift or Kotlin frees after copying a
   plaintext out. UniFFI frees every buffer through one function, so no
-  converter could reach it.
+  converter could reach it. An integration test checks that the library's
+  own global allocator is installed.
 - **Groups: receivers refuse long-expired credentials (#28).** A leaf that
   someone else's commit or proposal brings in (add, update, path leaf) is
   refused if its credential expired more than
@@ -41,11 +45,18 @@ All notable changes are listed here. The format follows
   `MemoryDeliveryService` now needs a `DeviceLogin`
   (`register_device`, `connect`) and implements the trait on the returned
   `MemoryConnection`; it records the authenticated submitter of each log
-  entry (`submitter`). Its `publish_key_package` / `fetch_key_package` are
-  inherent methods. `add_member` now returns `Result` and refuses a device
-  that has not registered a login (or a group not yet founded); only the
-  first commit to an unknown group founds it, so an emptied group cannot
-  be claimed; and `send` is refused for non-members.
+  entry (`submitter`). `DeviceLogin::new` takes the device's identity
+  (its account), and a connection publishes key packages only for that
+  identity and only ones whose credential names it (new
+  `delivery::key_package_identity`), so nobody can put back someone else's
+  one-time key package; `fetch_key_package` stays an inherent method.
+  `add_member` now returns `Result` and refuses a device that has not
+  registered a login (or a group not yet founded); a device must register
+  when it is created, before its id is known. Only the first commit to an
+  unknown group founds it, so an emptied group cannot be claimed, and a
+  group exists on the server only from that first commit: `send` to it is
+  refused before then, and always for non-members. The `DeviceLogin`
+  secret is no longer `Clone` and is wiped on drop.
 
 ### Fixed: restoring a saved session no longer reuses message keys (issue #32; SPEC §30)
 - **Root cause of review finding H1 (PR #8).** Restoring a session blob

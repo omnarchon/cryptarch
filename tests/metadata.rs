@@ -262,7 +262,7 @@ struct Recipient {
 
 fn recipient(id: u32) -> Recipient {
     let bob = bob_with(hybrid());
-    let (keys, public) = RecipientKeyPair::generate(&bob.id, id, NOT_AFTER, &mut rng()).expect("generate");
+    let (keys, public) = RecipientKeyPair::generate(&bob.id, id, NOT_AFTER, NOW, &mut rng()).expect("generate");
     Recipient { published: public.to_bytes(), bob, keys }
 }
 
@@ -284,7 +284,7 @@ fn a_whole_conversation_through_sealed_envelopes() {
     let to_bob = sealing_key(&r);
     assert_eq!(to_bob.id(), 7);
     // Bob seals his replies to Alice's recipient key.
-    let (alice_keys, alice_pub) = RecipientKeyPair::generate(&alice_id, 1, NOT_AFTER, &mut rng()).expect("gen");
+    let (alice_keys, alice_pub) = RecipientKeyPair::generate(&alice_id, 1, NOT_AFTER, NOW, &mut rng()).expect("gen");
     let to_alice = alice_pub.verify(alice_id.public(), NOW).expect("verify");
 
     let (mut a, first) = Session::initiate(&alice_id, &r.bob.upload.next_bundle(), b"hi", &mut rng()).expect("init");
@@ -445,7 +445,7 @@ fn recipient_keys_are_signed_by_a_hybrid_identity() {
     assert_eq!(RecipientKey::from_bytes(&t), Err(Error::Malformed));
     assert!(RecipientKey::from_bytes(&r.published[..100]).is_err());
     // Classic identities cannot make one.
-    assert_eq!(RecipientKeyPair::generate(&classic(), 1, NOT_AFTER, &mut rng()).err(), Some(Error::InvalidKey));
+    assert_eq!(RecipientKeyPair::generate(&classic(), 1, NOT_AFTER, NOW, &mut rng()).err(), Some(Error::InvalidKey));
 }
 
 #[test]
@@ -605,7 +605,7 @@ fn sealed_sender_enforces_expiry_when_sealing_and_opening() {
     // `not_after + OPEN_GRACE` saturates instead of wrapping around: a
     // same-id key with `not_after = u64::MAX` gets past the expiry check
     // (and fails only because the envelope is not for it).
-    let (forever, _) = RecipientKeyPair::generate(&hybrid(), 30, u64::MAX, &mut rng()).expect("generate");
+    let (forever, _) = RecipientKeyPair::generate_unchecked(&hybrid(), 30, u64::MAX, &mut rng()).expect("generate");
     assert_eq!(sealed::open(&forever, &env, u64::MAX), Err(Error::Decrypt));
 }
 
@@ -617,7 +617,7 @@ fn recipient_keys_have_a_maximum_lifetime() {
     for (not_after, ok) in
         [(NOW + sealed::MAX_KEY_LIFETIME, true), (NOW + sealed::MAX_KEY_LIFETIME + 1, false), (u64::MAX, false)]
     {
-        let (_, public) = RecipientKeyPair::generate(&bob, 1, not_after, &mut rng()).expect("generate");
+        let (_, public) = RecipientKeyPair::generate_unchecked(&bob, 1, not_after, &mut rng()).expect("generate");
         let r = public.verify(bob.public(), NOW);
         if ok {
             r.expect("within the cap");
@@ -662,4 +662,18 @@ fn require_padding_refuses_an_exact_own_policy() {
             Session::initiate_with_options(&a_id, &b.upload.next_bundle(), b"x", &opts, &mut rng()).expect("init");
         Session::accept_with_options(&b.id, &mut b.prekeys, &first, &opts, &mut rng()).expect("accept");
     }
+}
+
+/// Review of PR 40 (L-5): the recipient gets the same lifetime checks as
+/// its senders when it makes a key, instead of publishing one that every
+/// sender refuses.
+#[test]
+fn generate_checks_the_lifetime() {
+    let bob = hybrid();
+    let make = |not_after| RecipientKeyPair::generate(&bob, 1, not_after, NOW, &mut rng()).err();
+    assert_eq!(make(NOW + sealed::MAX_KEY_LIFETIME), None);
+    assert_eq!(make(NOW), None);
+    assert_eq!(make(NOW - 1), Some(Error::KeyExpired));
+    assert_eq!(make(NOW + sealed::MAX_KEY_LIFETIME + 1), Some(Error::InvalidKey));
+    assert_eq!(make(u64::MAX), Some(Error::InvalidKey));
 }

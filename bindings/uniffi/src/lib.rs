@@ -18,6 +18,9 @@
 mod wipe;
 
 pub use wipe::WipeOnFree;
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub use wipe::wiped_blocks;
 
 #[cfg(all(feature = "wipe-on-free", not(test)))]
 #[global_allocator]

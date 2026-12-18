@@ -30,7 +30,7 @@
 //! let week = 7 * 24 * 3600;
 //!
 //! // Bob publishes a recipient key next to his prekeys and keeps the secret half.
-//! let (bob_sealed, published) = sealed::RecipientKeyPair::generate(&bob_id, 1, now + week, &mut rng)?;
+//! let (bob_sealed, published) = sealed::RecipientKeyPair::generate(&bob_id, 1, now + week, now, &mut rng)?;
 //! let published = published.to_bytes();
 //!
 //! // Alice checks it is signed by the Bob she knows and not expired, then seals to it.
@@ -325,11 +325,42 @@ impl RecipientKeyPair {
     /// time, seconds), signed by `identity`. Returns the secret half to
     /// keep and the [`RecipientKey`] to publish.
     ///
+    /// `now` is the recipient's clock. The same lifetime rules senders
+    /// apply in [`RecipientKey::verify`] are checked here, so a recipient
+    /// cannot publish a key every sender would refuse (and then receive
+    /// nothing, with no local error).
+    ///
     /// # Errors
     ///
-    /// [`Error::InvalidKey`] for a classic identity: sealed sender needs a
-    /// hybrid one (upgrade with [`IdentityKeyPair::upgrade`]).
+    /// [`Error::InvalidKey`] for a classic identity (sealed sender needs a
+    /// hybrid one; upgrade with [`IdentityKeyPair::upgrade`]), or if
+    /// `not_after` is more than [`MAX_KEY_LIFETIME`] after `now`;
+    /// [`Error::KeyExpired`] if `not_after` is before `now`.
     pub fn generate<R: CryptoRng + ?Sized>(
+        identity: &IdentityKeyPair,
+        id: u32,
+        not_after: u64,
+        now: u64,
+        rng: &mut R,
+    ) -> Result<(Self, RecipientKey)> {
+        if now > not_after {
+            return Err(Error::KeyExpired);
+        }
+        if not_after - now > MAX_KEY_LIFETIME {
+            return Err(Error::InvalidKey);
+        }
+        Self::generate_unchecked(identity, id, not_after, rng)
+    }
+
+    /// [`Self::generate`] without the lifetime checks. Only for tests that
+    /// play a recipient who publishes a bad key on purpose; apps use
+    /// [`Self::generate`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidKey`] for a classic identity.
+    #[doc(hidden)]
+    pub fn generate_unchecked<R: CryptoRng + ?Sized>(
         identity: &IdentityKeyPair,
         id: u32,
         not_after: u64,

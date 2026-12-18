@@ -28,7 +28,7 @@ fn main() -> Result<(), pqratchet::Error> {
     let alice_id = IdentityKeyPair::generate(&mut rng);
     let bob_id = IdentityKeyPair::generate(&mut rng);
     let (mut server, mut bob_prekeys) = PreKeySecrets::generate(&bob_id, PreKeyOptions::default(), &mut rng);
-    let (bob_keys, bob_published) = RecipientKeyPair::generate(&bob_id, 1, now + 7 * 24 * 3600, &mut rng)?;
+    let (bob_keys, bob_published) = RecipientKeyPair::generate(&bob_id, 1, now + 7 * 24 * 3600, now, &mut rng)?;
     let to_bob = bob_published.verify(bob_id.public(), now)?;
 
     let (mut alice, first) = Session::initiate(&alice_id, &server.next_bundle(), b"Hi Bob", &mut rng)?;
