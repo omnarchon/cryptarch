@@ -1649,8 +1649,12 @@ sign-up. Both commits and application messages (`send`) are accepted only
 from members, and only once a first commit has founded the group. A login
 also names the device's identity: a connection publishes key packages
 only for that identity, and only ones whose credential (checked with
-`delivery::key_package_identity`) names it, so a member who has seen
-someone's one-time key package cannot publish it again. A real server replaces
+`delivery::key_package_identity`) names it. That identity is only what
+the device claimed at sign-up, so the service also refuses any key package
+whose HPKE init key it has accepted before: a member who has seen
+someone's one-time key package cannot publish it again, under any login.
+A real server does the same, and checks the identity against its own
+accounts. A real server replaces
 the login with its own (account, device token, mutual TLS).
 
 If a commit for the current epoch cannot even be read (it fails to decrypt

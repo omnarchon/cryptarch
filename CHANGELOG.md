@@ -48,8 +48,10 @@ All notable changes are listed here. The format follows
   entry (`submitter`). `DeviceLogin::new` takes the device's identity
   (its account), and a connection publishes key packages only for that
   identity and only ones whose credential names it (new
-  `delivery::key_package_identity`), so nobody can put back someone else's
-  one-time key package; `fetch_key_package` stays an inherent method.
+  `delivery::key_package_identity`). The service also refuses any key
+  package whose HPKE init key it has accepted before, whoever publishes
+  it, so a one-time key package cannot be put back after it was fetched;
+  `fetch_key_package` stays an inherent method.
   `add_member` now returns `Result` and refuses a device that has not
   registered a login (or a group not yet founded); a device must register
   when it is created, before its id is known. Only the first commit to an

@@ -2,7 +2,7 @@
 //! PR 40 L-4). The unit tests swap in a spy allocator, so they cannot see
 //! the production one; an integration test links the library as an app
 //! does, with its real `#[global_allocator]`.
-#![cfg(all(feature = "wipe-on-free", debug_assertions))]
+#![cfg(feature = "wipe-on-free")]
 
 #[test]
 fn library_installs_the_wiping_allocator() {

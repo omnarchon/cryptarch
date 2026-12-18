@@ -175,6 +175,9 @@ struct GroupLog {
 #[derive(Debug, Default)]
 pub struct MemoryDeliveryService {
     key_packages: HashMap<Vec<u8>, VecDeque<Vec<u8>>>,
+    /// SHA-256 of the HPKE init key of every key package ever accepted, so
+    /// a one-time key package cannot be published (and used) twice.
+    seen_init_keys: HashSet<[u8; 32]>,
     /// One shared copy per Welcome, however many members it adds: a
     /// Welcome for 999 members is about 12 MB (SPEC §28.6).
     welcomes: HashMap<Vec<u8>, VecDeque<Arc<[u8]>>>,
@@ -214,7 +217,9 @@ impl MemoryDeliveryService {
     /// Register a device's login, as the app's account layer would when
     /// the device signs up. Its id can then only be used through
     /// [`Self::connect`] with this login, and it may publish key packages
-    /// only for the login's identity.
+    /// only for the login's identity. The identity is taken as given (a
+    /// real server knows it from its own accounts); the service does not
+    /// rely on it alone to stop a key package being published twice.
     ///
     /// A device must register when it is created, before its id is shown
     /// to anyone: device ids are not secret, and whoever registers an id
@@ -336,14 +341,23 @@ impl MemoryDeliveryService {
 impl DeliveryService for MemoryConnection<'_> {
     fn publish_key_package(&mut self, owner: &IdentityKey, key_package: Vec<u8>) -> Result<()> {
         // A device publishes only its own account's key packages, and only
-        // key packages whose credential names that account: otherwise a
-        // member who has seen someone's one-time key package could put it
-        // back, and its HPKE init key would be used twice.
+        // key packages whose credential names that account. The identity a
+        // login names is only what the device said at sign-up, though, so
+        // what really stops a member who has seen someone's one-time key
+        // package from putting it back (and its HPKE init key being used
+        // twice) is that the service refuses any init key it has accepted
+        // before.
         if owner != &self.identity {
             return Err(GroupError::Delivery("key package owner is not this device's identity".into()));
         }
-        if key_package_identity(&key_package).as_ref() != Some(owner) {
+        let Some((identity, init_key)) = key_package_parts(&key_package) else {
+            return Err(GroupError::Delivery("not a valid key package".into()));
+        };
+        if &identity != owner {
             return Err(GroupError::Delivery("key package is not for this identity".into()));
+        }
+        if !self.service.seen_init_keys.insert(Sha256::digest(&init_key).into()) {
+            return Err(GroupError::Delivery("key package was published before".into()));
         }
         self.service.key_packages.entry(owner.to_bytes()).or_default().push_back(key_package);
         Ok(())
@@ -407,6 +421,12 @@ impl DeliveryService for MemoryConnection<'_> {
 /// they are a well-formed, self-signed key package whose credential
 /// verifies: what the server can check about a key package without keys.
 pub fn key_package_identity(bytes: &[u8]) -> Option<IdentityKey> {
+    key_package_parts(bytes).map(|(identity, _)| identity)
+}
+
+/// The identity and HPKE init key of a valid key package (see
+/// [`key_package_identity`]).
+fn key_package_parts(bytes: &[u8]) -> Option<(IdentityKey, Vec<u8>)> {
     use openmls::prelude::tls_codec::Deserialize as _;
     use openmls::prelude::{MlsMessageBodyIn, MlsMessageIn, OpenMlsProvider as _, ProtocolVersion};
     let msg = MlsMessageIn::tls_deserialize_exact(bytes).ok()?;
@@ -422,7 +442,7 @@ pub fn key_package_identity(bytes: &[u8]) -> Option<IdentityKey> {
         leaf.signature_key().as_slice(),
     )
     .ok()?;
-    Some(v.identity)
+    Some((v.identity, kp.hpke_init_key().as_slice().to_vec()))
 }
 
 /// Whether `bytes` are an MLS `PrivateMessage` carrying a commit for

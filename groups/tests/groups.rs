@@ -518,14 +518,15 @@ fn send_requires_membership() {
 /// adding the id to the group for the squatter.
 #[test]
 #[should_panic(expected = "registered by someone else")]
-fn squatted_device_is_not_adopted_at_join() {
+fn squatted_device_id_is_never_adopted() {
     let mut ds = MemoryDeliveryService::new();
     let mut alice = Member::new(GroupSuite::default());
     let mut bob = Member::new(GroupSuite::default());
     // Mallory registers Bob's (non-secret) id before Bob signs up.
     let mallory = DeviceLogin::new(bob.client.device_id(), alice.client.identity()).unwrap();
     ds.register_device(&mallory).unwrap();
-    // Bob's first contact with the server notices.
+    // Bob's first contact with the server (publishing a key package)
+    // notices, before anyone could add the id to a group.
     bob.publish(&mut ds);
     alice.create(&ds);
     bob.join(&mut ds);
@@ -567,4 +568,27 @@ fn key_packages_are_tied_to_the_connection() {
     bob.conn(&mut ds).publish_key_package(bob.client.identity(), bob_kp.clone()).unwrap();
     assert_eq!(ds.fetch_key_package(bob.client.identity()).unwrap(), bob_kp);
     assert_eq!(pqratchet_groups::delivery::key_package_identity(&bob_kp).as_ref(), Some(bob.client.identity()));
+}
+
+/// Re-review of PR 40 (L-3 bypass): the identity a login names is what the
+/// device said at sign-up, so Mallory can sign up a device "for" Bob. She
+/// still cannot put back Bob's one-time key package: the service refuses
+/// any init key it has accepted before, whoever publishes it.
+#[test]
+fn a_fetched_key_package_cannot_be_published_again() {
+    let mut ds = MemoryDeliveryService::new();
+    let bob = Member::new(GroupSuite::default());
+    bob.publish(&mut ds);
+    let kp = ds.fetch_key_package(bob.client.identity()).unwrap();
+    let mallory = DeviceLogin::new(b"mallory-device-1", bob.client.identity()).unwrap();
+    ds.register_device(&mallory).unwrap();
+    let r = ds.connect(&mallory).unwrap().publish_key_package(bob.client.identity(), kp.clone());
+    assert!(matches!(r, Err(GroupError::Delivery(_))), "{r:?}");
+    // Not even Bob can publish the same one twice.
+    let r = bob.conn(&mut ds).publish_key_package(bob.client.identity(), kp);
+    assert!(matches!(r, Err(GroupError::Delivery(_))), "{r:?}");
+    assert!(ds.fetch_key_package(bob.client.identity()).is_err());
+    // A fresh one is fine.
+    bob.publish(&mut ds);
+    assert!(ds.fetch_key_package(bob.client.identity()).is_ok());
 }
