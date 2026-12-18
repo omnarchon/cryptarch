@@ -41,6 +41,14 @@
    Mutants of check_identity (negative controls for the check itself):
      MUT_ROW1     drop row 1 (pinned hybrid, presented classic -> Downgrade)
      MUT_ROW2     row 2 returns Same instead of Downgrade
+   App behaviour:
+     USER_ACCEPTS the app shows IdentityChanged as a warning (SPEC §26.8,
+                  "warn the user") and the user accepts it for the honest
+                  contact's hybrid pin. Downgrade stays a hard refusal. In
+                  these runs only D_A, D_B and the secrecy queries are
+                  meaningful: a user who accepts any changed key loses
+                  authentication by definition. With MUT_ROW1 it shows that
+                  row 1 is what keeps a hybrid pin from being downgraded.
    Primitive scenarios as in pqxdh_v2.pvm: SC_NONE, SC_EDBROKEN (X25519 and
    Ed25519 broken from the start, an active quantum attacker), SC_MLDSABROKEN,
    SC_KEMBROKEN, and combinations. REQSIG: Bob requires the initiator
@@ -146,6 +154,17 @@ letfun is_downgrade(pinned: bitstring, presented: bitstring) =
      presented == pinned                               -> Same
      valid upgrade from pinned with identity presented -> Upgraded
      otherwise                                         -> IdentityChanged *)
+(* Honest identity keys (declared here: USER_ACCEPTS names them). *)
+free edA, edB: exponent [private].
+free mlA, mlB: mlsk [private].
+
+(* What an IdentityChanged result does: refused, or, with USER_ACCEPTS,
+   accepted by the user for the honest contacts' hybrid pins. *)
+#ifdef USER_ACCEPTS
+#define CHANGED (if pinned = enc(mlpk(mlB), pub(edB)) || pinned = enc(mlpk(mlA), pub(edA)) then ok else err)
+#else
+#define CHANGED err
+#endif
 letfun check_identity(pinned: bitstring, presented: bitstring, upg: bitstring) =
 #ifdef MUT_ROW1
   let row1 = false in
@@ -162,12 +181,10 @@ letfun check_identity(pinned: bitstring, presented: bitstring, upg: bitstring) =
 #endif
   else if valid = true then
     (let (uik: bitstring, s1: bitstring, s2: bitstring) = upg in
-      (if uik = presented then ok else err) else err)
-  else err.
+      (if uik = presented then ok else CHANGED) else CHANGED)
+  else CHANGED.
 
 (* ---------- honest keys and secrets ---------- *)
-free edA, edB: exponent [private].
-free mlA, mlB: mlsk [private].
 free sA: bitstring [private].                     (* Alice -> an identity of Bob *)
 free sB_signed, sB_unsigned: bitstring [private]. (* Bob -> an identity of Alice *)
 
@@ -212,6 +229,18 @@ query f: bitstring, k: bitstring, a: bitstring, s: bitstring;
   event(AliceConfirm(f, k, a, HYB_B, s)) ==> event(BobAccept(f, k, a, HYB_B, s)).
 query f: bitstring, k: bitstring, a: bitstring, s: bitstring;
   event(AliceConfirm(f, k, a, CL_B, s)) ==> event(BobAccept(f, k, a, CL_B, s)).
+
+(* R2-R4: sanity, the classic paths are live (otherwise D_A and Q7c could be
+   vacuously true): Bob's grace-period classic responder accepts honest
+   Alice, Alice completes a handshake with Bob's classic key, Bob's hybrid
+   responder accepts honest Alice. Expected reachable (false) whenever the
+   pin allows the path; see formal/README.md. *)
+query f: bitstring, k: bitstring, s: bitstring;
+  event(BobAccept(f, k, IK_A, CL_B, s)).
+query f: bitstring, k: bitstring, s: bitstring;
+  event(AliceConfirm(f, k, IK_A, CL_B, s)).
+query f: bitstring, k: bitstring, s: bitstring;
+  event(BobAccept(f, k, IK_A, HYB_B, s)).
 
 (* R: sanity, the honest handshake with Bob's hybrid key completes. Expected
    FALSE ("not event ... is false" = reachable) in every scenario, so the

@@ -25,14 +25,19 @@ if [ $# -eq 0 ]; then
     echo "$n" >> "$jobs"
   done
   # Classic identities, the v1/v2 mix and check_identity (SPEC §26.8,
-  # issue #16). The last six are negative controls and mutants.
+  # issue #16). The six before the last two are negative controls and
+  # mutants. The last two (USER_ACCEPTS, with and without row 1) show that
+  # row 1 of check_identity is load-bearing for an app that lets the user
+  # accept IdentityChanged.
   for sc in PIN_HYBRID+SC_NONE PIN_HYBRID+SC_EDBROKEN PIN_HYBRID+SC_MLDSABROKEN \
             PIN_HYBRID+SC_KEMBROKEN PIN_HYBRID+SC_EDBROKEN+REQSIG \
             PIN_UPGRADE+SC_NONE PIN_UPGRADE+SC_EDBROKEN PIN_CLASSIC+SC_NONE \
             ALICE_CLASSIC+PIN_HYBRID+SC_NONE ALICE_CLASSIC+PIN_HYBRID+SC_EDBROKEN NOPIN+SC_NONE \
+            ALICE_CLASSIC+NOPIN+SC_NONE \
             NOPIN+SC_EDBROKEN PIN_CLASSIC+SC_EDBROKEN MUT_ROW2+PIN_UPGRADE+SC_EDBROKEN \
             MUT_ROW1+PIN_HYBRID+SC_EDBROKEN PIN_HYBRID+SC_EDBROKEN+SC_MLDSABROKEN \
-            PIN_HYBRID+SC_EDBROKEN+SC_KEMBROKEN; do
+            PIN_HYBRID+SC_EDBROKEN+SC_KEMBROKEN \
+            USER_ACCEPTS+PIN_HYBRID+SC_EDBROKEN USER_ACCEPTS+MUT_ROW1+PIN_HYBRID+SC_EDBROKEN; do
     n="pin-$sc"
     defs=$(echo "$sc" | tr '+' '\n' | sed 's/^/-D/' | tr '\n' ' ')
     # shellcheck disable=SC2086

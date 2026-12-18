@@ -82,6 +82,9 @@ RESULT event(BobAccept(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,s)) ==> event(Al
 RESULT event(BobAccept(unsigned,k,cl(pub(edA[])),b,s)) ==> event(AliceInit(unsigned,k,cl(pub(edA[])),b,s)) is true.
 RESULT event(AliceConfirm(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) ==> event(BobAccept(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) is true.
 RESULT event(AliceConfirm(f,k,a,cl(pub(edB[])),s)) ==> event(BobAccept(f,k,a,cl(pub(edB[])),s)) is true.
+RESULT not event(BobAccept(f,k,enc(mlpk(mlA[]),pub(edA[])),cl(pub(edB[])),s)) is true.
+RESULT not event(AliceConfirm(f,k,enc(mlpk(mlA[]),pub(edA[])),cl(pub(edB[])),s)) is true.
+RESULT not event(BobAccept(f,k,enc(mlpk(mlA[]),pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
 RESULT not event(AliceConfirm(f,k,enc(mlpk(mlA[]),pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
 == pin-PIN_HYBRID+SC_EDBROKEN (exit 0)
 RESULT not attacker(sA[]) is true.
@@ -94,6 +97,9 @@ RESULT event(BobAccept(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,s)) ==> event(Al
 RESULT event(BobAccept(unsigned,k,cl(pub(edA[])),b,s)) ==> event(AliceInit(unsigned,k,cl(pub(edA[])),b,s)) is true.
 RESULT event(AliceConfirm(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) ==> event(BobAccept(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) is true.
 RESULT event(AliceConfirm(f,k,a,cl(pub(edB[])),s)) ==> event(BobAccept(f,k,a,cl(pub(edB[])),s)) is true.
+RESULT not event(BobAccept(f,k,enc(mlpk(mlA[]),pub(edA[])),cl(pub(edB[])),s)) is false.
+RESULT not event(AliceConfirm(f,k,enc(mlpk(mlA[]),pub(edA[])),cl(pub(edB[])),s)) is true.
+RESULT not event(BobAccept(f,k,enc(mlpk(mlA[]),pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
 RESULT not event(AliceConfirm(f,k,enc(mlpk(mlA[]),pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
 == pin-PIN_HYBRID+SC_MLDSABROKEN (exit 0)
 RESULT not attacker(sA[]) is true.
@@ -106,6 +112,9 @@ RESULT event(BobAccept(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,s)) ==> event(Al
 RESULT event(BobAccept(unsigned,k,cl(pub(edA[])),b,s)) ==> event(AliceInit(unsigned,k,cl(pub(edA[])),b,s)) is true.
 RESULT event(AliceConfirm(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) ==> event(BobAccept(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) is true.
 RESULT event(AliceConfirm(f,k,a,cl(pub(edB[])),s)) ==> event(BobAccept(f,k,a,cl(pub(edB[])),s)) is true.
+RESULT not event(BobAccept(f,k,enc(mlpk(mlA[]),pub(edA[])),cl(pub(edB[])),s)) is true.
+RESULT not event(AliceConfirm(f,k,enc(mlpk(mlA[]),pub(edA[])),cl(pub(edB[])),s)) is true.
+RESULT not event(BobAccept(f,k,enc(mlpk(mlA[]),pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
 RESULT not event(AliceConfirm(f,k,enc(mlpk(mlA[]),pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
 == pin-PIN_HYBRID+SC_KEMBROKEN (exit 0)
 RESULT not attacker(sA[]) is true.
@@ -118,6 +127,9 @@ RESULT event(BobAccept(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,s)) ==> event(Al
 RESULT event(BobAccept(unsigned,k,cl(pub(edA[])),b,s)) ==> event(AliceInit(unsigned,k,cl(pub(edA[])),b,s)) is true.
 RESULT event(AliceConfirm(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) ==> event(BobAccept(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) is true.
 RESULT event(AliceConfirm(f,k,a,cl(pub(edB[])),s)) ==> event(BobAccept(f,k,a,cl(pub(edB[])),s)) is true.
+RESULT not event(BobAccept(f,k,enc(mlpk(mlA[]),pub(edA[])),cl(pub(edB[])),s)) is true.
+RESULT not event(AliceConfirm(f,k,enc(mlpk(mlA[]),pub(edA[])),cl(pub(edB[])),s)) is true.
+RESULT not event(BobAccept(f,k,enc(mlpk(mlA[]),pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
 RESULT not event(AliceConfirm(f,k,enc(mlpk(mlA[]),pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
 == pin-PIN_HYBRID+SC_EDBROKEN+REQSIG (exit 0)
 RESULT not attacker(sA[]) is true.
@@ -130,6 +142,9 @@ RESULT event(BobAccept(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,s)) ==> event(Al
 RESULT event(BobAccept(unsigned,k,cl(pub(edA[])),b,s)) ==> event(AliceInit(unsigned,k,cl(pub(edA[])),b,s)) is true.
 RESULT event(AliceConfirm(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) ==> event(BobAccept(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) is true.
 RESULT event(AliceConfirm(f,k,a,cl(pub(edB[])),s)) ==> event(BobAccept(f,k,a,cl(pub(edB[])),s)) is true.
+RESULT not event(BobAccept(f,k,enc(mlpk(mlA[]),pub(edA[])),cl(pub(edB[])),s)) is true.
+RESULT not event(AliceConfirm(f,k,enc(mlpk(mlA[]),pub(edA[])),cl(pub(edB[])),s)) is true.
+RESULT not event(BobAccept(f,k,enc(mlpk(mlA[]),pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
 RESULT not event(AliceConfirm(f,k,enc(mlpk(mlA[]),pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
 == pin-PIN_UPGRADE+SC_NONE (exit 0)
 RESULT not attacker(sA[]) is true.
@@ -142,6 +157,9 @@ RESULT event(BobAccept(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,s)) ==> event(Al
 RESULT event(BobAccept(unsigned,k,cl(pub(edA[])),b,s)) ==> event(AliceInit(unsigned,k,cl(pub(edA[])),b,s)) is true.
 RESULT event(AliceConfirm(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) ==> event(BobAccept(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) is true.
 RESULT event(AliceConfirm(f,k,a,cl(pub(edB[])),s)) ==> event(BobAccept(f,k,a,cl(pub(edB[])),s)) is true.
+RESULT not event(BobAccept(f,k,enc(mlpk(mlA[]),pub(edA[])),cl(pub(edB[])),s)) is true.
+RESULT not event(AliceConfirm(f,k,enc(mlpk(mlA[]),pub(edA[])),cl(pub(edB[])),s)) is true.
+RESULT not event(BobAccept(f,k,enc(mlpk(mlA[]),pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
 RESULT not event(AliceConfirm(f,k,enc(mlpk(mlA[]),pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
 == pin-PIN_UPGRADE+SC_EDBROKEN (exit 0)
 RESULT not attacker(sA[]) is true.
@@ -154,6 +172,9 @@ RESULT event(BobAccept(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,s)) ==> event(Al
 RESULT event(BobAccept(unsigned,k,cl(pub(edA[])),b,s)) ==> event(AliceInit(unsigned,k,cl(pub(edA[])),b,s)) is true.
 RESULT event(AliceConfirm(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) ==> event(BobAccept(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) is true.
 RESULT event(AliceConfirm(f,k,a,cl(pub(edB[])),s)) ==> event(BobAccept(f,k,a,cl(pub(edB[])),s)) is true.
+RESULT not event(BobAccept(f,k,enc(mlpk(mlA[]),pub(edA[])),cl(pub(edB[])),s)) is false.
+RESULT not event(AliceConfirm(f,k,enc(mlpk(mlA[]),pub(edA[])),cl(pub(edB[])),s)) is true.
+RESULT not event(BobAccept(f,k,enc(mlpk(mlA[]),pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
 RESULT not event(AliceConfirm(f,k,enc(mlpk(mlA[]),pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
 == pin-PIN_CLASSIC+SC_NONE (exit 0)
 RESULT not attacker(sA[]) is true.
@@ -166,6 +187,9 @@ RESULT event(BobAccept(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,s)) ==> event(Al
 RESULT event(BobAccept(unsigned,k,cl(pub(edA[])),b,s)) ==> event(AliceInit(unsigned,k,cl(pub(edA[])),b,s)) is true.
 RESULT event(AliceConfirm(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) ==> event(BobAccept(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) is true.
 RESULT event(AliceConfirm(f,k,a,cl(pub(edB[])),s)) ==> event(BobAccept(f,k,a,cl(pub(edB[])),s)) is true.
+RESULT not event(BobAccept(f,k,enc(mlpk(mlA[]),pub(edA[])),cl(pub(edB[])),s)) is false.
+RESULT not event(AliceConfirm(f,k,enc(mlpk(mlA[]),pub(edA[])),cl(pub(edB[])),s)) is false.
+RESULT not event(BobAccept(f,k,enc(mlpk(mlA[]),pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is true.
 RESULT not event(AliceConfirm(f,k,enc(mlpk(mlA[]),pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is true.
 == pin-ALICE_CLASSIC+PIN_HYBRID+SC_NONE (exit 0)
 RESULT not attacker(sA[]) is true.
@@ -178,6 +202,9 @@ RESULT event(BobAccept(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,s)) ==> event(Al
 RESULT event(BobAccept(unsigned,k,cl(pub(edA[])),b,s)) ==> event(AliceInit(unsigned,k,cl(pub(edA[])),b,s)) is true.
 RESULT event(AliceConfirm(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) ==> event(BobAccept(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) is true.
 RESULT event(AliceConfirm(f,k,a,cl(pub(edB[])),s)) ==> event(BobAccept(f,k,a,cl(pub(edB[])),s)) is true.
+RESULT not event(BobAccept(f,k,cl(pub(edA[])),cl(pub(edB[])),s)) is true.
+RESULT not event(AliceConfirm(f,k,cl(pub(edA[])),cl(pub(edB[])),s)) is true.
+RESULT not event(BobAccept(f,k,cl(pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
 RESULT not event(AliceConfirm(f,k,cl(pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
 == pin-ALICE_CLASSIC+PIN_HYBRID+SC_EDBROKEN (exit 0)
 RESULT not attacker(sA[]) is true.
@@ -190,6 +217,9 @@ RESULT event(BobAccept(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,s)) ==> event(Al
 RESULT event(BobAccept(unsigned,k,cl(pub(edA[])),b,s)) ==> event(AliceInit(unsigned,k,cl(pub(edA[])),b,s)) is false.
 RESULT event(AliceConfirm(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) ==> event(BobAccept(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) is true.
 RESULT event(AliceConfirm(f,k,a,cl(pub(edB[])),s)) ==> event(BobAccept(f,k,a,cl(pub(edB[])),s)) is true.
+RESULT not event(BobAccept(f,k,cl(pub(edA[])),cl(pub(edB[])),s)) is false.
+RESULT not event(AliceConfirm(f,k,cl(pub(edA[])),cl(pub(edB[])),s)) is true.
+RESULT not event(BobAccept(f,k,cl(pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
 RESULT not event(AliceConfirm(f,k,cl(pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
 == pin-NOPIN+SC_NONE (exit 0)
 RESULT not attacker(sA[]) is true.
@@ -202,7 +232,25 @@ RESULT event(BobAccept(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,s)) ==> event(Al
 RESULT event(BobAccept(unsigned,k,cl(pub(edA[])),b,s)) ==> event(AliceInit(unsigned,k,cl(pub(edA[])),b,s)) is true.
 RESULT event(AliceConfirm(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) ==> event(BobAccept(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) is true.
 RESULT event(AliceConfirm(f,k,a,cl(pub(edB[])),s)) ==> event(BobAccept(f,k,a,cl(pub(edB[])),s)) is true.
+RESULT not event(BobAccept(f,k,enc(mlpk(mlA[]),pub(edA[])),cl(pub(edB[])),s)) is false.
+RESULT not event(AliceConfirm(f,k,enc(mlpk(mlA[]),pub(edA[])),cl(pub(edB[])),s)) is false.
+RESULT not event(BobAccept(f,k,enc(mlpk(mlA[]),pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
 RESULT not event(AliceConfirm(f,k,enc(mlpk(mlA[]),pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
+== pin-ALICE_CLASSIC+NOPIN+SC_NONE (exit 0)
+RESULT not attacker(sA[]) is true.
+RESULT not attacker(sB_signed[]) is true.
+RESULT not attacker(sB_unsigned[]) is true.
+RESULT not event(AliceInit(f,k,a,cl(pub(edB[])),s)) is false.
+RESULT not event(BobAccept(f,k,cl(pub(edA[])),b,s)) is false.
+RESULT event(BobAccept(signed,k,enc(mlpk(mlA[]),pub(edA[])),b,s)) ==> event(AliceInit(signed,k,enc(mlpk(mlA[]),pub(edA[])),b,s)) is true.
+RESULT event(BobAccept(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,s)) ==> event(AliceInit(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,s)) is true.
+RESULT event(BobAccept(unsigned,k,cl(pub(edA[])),b,s)) ==> event(AliceInit(unsigned,k,cl(pub(edA[])),b,s)) is true.
+RESULT event(AliceConfirm(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) ==> event(BobAccept(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) is true.
+RESULT event(AliceConfirm(f,k,a,cl(pub(edB[])),s)) ==> event(BobAccept(f,k,a,cl(pub(edB[])),s)) is true.
+RESULT not event(BobAccept(f,k,cl(pub(edA[])),cl(pub(edB[])),s)) is false.
+RESULT not event(AliceConfirm(f,k,cl(pub(edA[])),cl(pub(edB[])),s)) is false.
+RESULT not event(BobAccept(f,k,cl(pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
+RESULT not event(AliceConfirm(f,k,cl(pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
 == pin-NOPIN+SC_EDBROKEN (exit 0)
 RESULT not attacker(sA[]) is false.
 RESULT not attacker(sB_signed[]) is true.
@@ -214,6 +262,9 @@ RESULT event(BobAccept(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,s)) ==> event(Al
 RESULT event(BobAccept(unsigned,k,cl(pub(edA[])),b,s)) ==> event(AliceInit(unsigned,k,cl(pub(edA[])),b,s)) is false.
 RESULT event(AliceConfirm(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) ==> event(BobAccept(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) is true.
 RESULT event(AliceConfirm(f,k,a,cl(pub(edB[])),s)) ==> event(BobAccept(f,k,a,cl(pub(edB[])),s)) is false.
+RESULT not event(BobAccept(f,k,enc(mlpk(mlA[]),pub(edA[])),cl(pub(edB[])),s)) is false.
+RESULT not event(AliceConfirm(f,k,enc(mlpk(mlA[]),pub(edA[])),cl(pub(edB[])),s)) is false.
+RESULT not event(BobAccept(f,k,enc(mlpk(mlA[]),pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
 RESULT not event(AliceConfirm(f,k,enc(mlpk(mlA[]),pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
 == pin-PIN_CLASSIC+SC_EDBROKEN (exit 0)
 RESULT not attacker(sA[]) is false.
@@ -226,6 +277,9 @@ RESULT event(BobAccept(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,s)) ==> event(Al
 RESULT event(BobAccept(unsigned,k,cl(pub(edA[])),b,s)) ==> event(AliceInit(unsigned,k,cl(pub(edA[])),b,s)) is true.
 RESULT event(AliceConfirm(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) ==> event(BobAccept(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) is true.
 RESULT event(AliceConfirm(f,k,a,cl(pub(edB[])),s)) ==> event(BobAccept(f,k,a,cl(pub(edB[])),s)) is false.
+RESULT not event(BobAccept(f,k,enc(mlpk(mlA[]),pub(edA[])),cl(pub(edB[])),s)) is false.
+RESULT not event(AliceConfirm(f,k,enc(mlpk(mlA[]),pub(edA[])),cl(pub(edB[])),s)) is false.
+RESULT not event(BobAccept(f,k,enc(mlpk(mlA[]),pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
 RESULT not event(AliceConfirm(f,k,enc(mlpk(mlA[]),pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is true.
 == pin-MUT_ROW2+PIN_UPGRADE+SC_EDBROKEN (exit 0)
 RESULT not attacker(sA[]) is false.
@@ -238,6 +292,9 @@ RESULT event(BobAccept(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,s)) ==> event(Al
 RESULT event(BobAccept(unsigned,k,cl(pub(edA[])),b,s)) ==> event(AliceInit(unsigned,k,cl(pub(edA[])),b,s)) is true.
 RESULT event(AliceConfirm(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) ==> event(BobAccept(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) is true.
 RESULT event(AliceConfirm(f,k,a,cl(pub(edB[])),s)) ==> event(BobAccept(f,k,a,cl(pub(edB[])),s)) is false.
+RESULT not event(BobAccept(f,k,enc(mlpk(mlA[]),pub(edA[])),cl(pub(edB[])),s)) is false.
+RESULT not event(AliceConfirm(f,k,enc(mlpk(mlA[]),pub(edA[])),cl(pub(edB[])),s)) is false.
+RESULT not event(BobAccept(f,k,enc(mlpk(mlA[]),pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
 RESULT not event(AliceConfirm(f,k,enc(mlpk(mlA[]),pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
 == pin-MUT_ROW1+PIN_HYBRID+SC_EDBROKEN (exit 0)
 RESULT not attacker(sA[]) is true.
@@ -250,6 +307,9 @@ RESULT event(BobAccept(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,s)) ==> event(Al
 RESULT event(BobAccept(unsigned,k,cl(pub(edA[])),b,s)) ==> event(AliceInit(unsigned,k,cl(pub(edA[])),b,s)) is true.
 RESULT event(AliceConfirm(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) ==> event(BobAccept(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) is true.
 RESULT event(AliceConfirm(f,k,a,cl(pub(edB[])),s)) ==> event(BobAccept(f,k,a,cl(pub(edB[])),s)) is true.
+RESULT not event(BobAccept(f,k,enc(mlpk(mlA[]),pub(edA[])),cl(pub(edB[])),s)) is false.
+RESULT not event(AliceConfirm(f,k,enc(mlpk(mlA[]),pub(edA[])),cl(pub(edB[])),s)) is true.
+RESULT not event(BobAccept(f,k,enc(mlpk(mlA[]),pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
 RESULT not event(AliceConfirm(f,k,enc(mlpk(mlA[]),pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
 == pin-PIN_HYBRID+SC_EDBROKEN+SC_MLDSABROKEN (exit 0)
 RESULT not attacker(sA[]) is false.
@@ -262,6 +322,9 @@ RESULT event(BobAccept(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,s)) ==> event(Al
 RESULT event(BobAccept(unsigned,k,cl(pub(edA[])),b,s)) ==> event(AliceInit(unsigned,k,cl(pub(edA[])),b,s)) is true.
 RESULT event(AliceConfirm(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) ==> event(BobAccept(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) is false.
 RESULT event(AliceConfirm(f,k,a,cl(pub(edB[])),s)) ==> event(BobAccept(f,k,a,cl(pub(edB[])),s)) is true.
+RESULT not event(BobAccept(f,k,enc(mlpk(mlA[]),pub(edA[])),cl(pub(edB[])),s)) is false.
+RESULT not event(AliceConfirm(f,k,enc(mlpk(mlA[]),pub(edA[])),cl(pub(edB[])),s)) is true.
+RESULT not event(BobAccept(f,k,enc(mlpk(mlA[]),pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
 RESULT not event(AliceConfirm(f,k,enc(mlpk(mlA[]),pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
 == pin-PIN_HYBRID+SC_EDBROKEN+SC_KEMBROKEN (exit 0)
 RESULT not attacker(sA[]) is false.
@@ -274,4 +337,37 @@ RESULT event(BobAccept(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,s)) ==> event(Al
 RESULT event(BobAccept(unsigned,k,cl(pub(edA[])),b,s)) ==> event(AliceInit(unsigned,k,cl(pub(edA[])),b,s)) is true.
 RESULT event(AliceConfirm(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) ==> event(BobAccept(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) is false.
 RESULT event(AliceConfirm(f,k,a,cl(pub(edB[])),s)) ==> event(BobAccept(f,k,a,cl(pub(edB[])),s)) is true.
+RESULT not event(BobAccept(f,k,enc(mlpk(mlA[]),pub(edA[])),cl(pub(edB[])),s)) is false.
+RESULT not event(AliceConfirm(f,k,enc(mlpk(mlA[]),pub(edA[])),cl(pub(edB[])),s)) is true.
+RESULT not event(BobAccept(f,k,enc(mlpk(mlA[]),pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
+RESULT not event(AliceConfirm(f,k,enc(mlpk(mlA[]),pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
+== pin-USER_ACCEPTS+PIN_HYBRID+SC_EDBROKEN (exit 0)
+RESULT not attacker(sA[]) is true.
+RESULT not attacker(sB_signed[]) is true.
+RESULT not attacker(sB_unsigned[]) is false.
+RESULT not event(AliceInit(f,k,a,cl(pub(edB[])),s)) is true.
+RESULT not event(BobAccept(f,k,cl(pub(edA[])),b,s)) is true.
+RESULT event(BobAccept(signed,k,enc(mlpk(mlA[]),pub(edA[])),b,s)) ==> event(AliceInit(signed,k,enc(mlpk(mlA[]),pub(edA[])),b,s)) is true.
+RESULT event(BobAccept(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,s)) ==> event(AliceInit(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,s)) is false.
+RESULT event(BobAccept(unsigned,k,cl(pub(edA[])),b,s)) ==> event(AliceInit(unsigned,k,cl(pub(edA[])),b,s)) is true.
+RESULT event(AliceConfirm(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) ==> event(BobAccept(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) is true.
+RESULT event(AliceConfirm(f,k,a,cl(pub(edB[])),s)) ==> event(BobAccept(f,k,a,cl(pub(edB[])),s)) is true.
+RESULT not event(BobAccept(f,k,enc(mlpk(mlA[]),pub(edA[])),cl(pub(edB[])),s)) is false.
+RESULT not event(AliceConfirm(f,k,enc(mlpk(mlA[]),pub(edA[])),cl(pub(edB[])),s)) is true.
+RESULT not event(BobAccept(f,k,enc(mlpk(mlA[]),pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
+RESULT not event(AliceConfirm(f,k,enc(mlpk(mlA[]),pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
+== pin-USER_ACCEPTS+MUT_ROW1+PIN_HYBRID+SC_EDBROKEN (exit 0)
+RESULT not attacker(sA[]) is false.
+RESULT not attacker(sB_signed[]) is true.
+RESULT not attacker(sB_unsigned[]) is false.
+RESULT not event(AliceInit(f,k,a,cl(pub(edB[])),s)) is false.
+RESULT not event(BobAccept(f,k,cl(pub(edA[])),b,s)) is false.
+RESULT event(BobAccept(signed,k,enc(mlpk(mlA[]),pub(edA[])),b,s)) ==> event(AliceInit(signed,k,enc(mlpk(mlA[]),pub(edA[])),b,s)) is true.
+RESULT event(BobAccept(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,s)) ==> event(AliceInit(unsigned,k,enc(mlpk(mlA[]),pub(edA[])),b,s)) is false.
+RESULT event(BobAccept(unsigned,k,cl(pub(edA[])),b,s)) ==> event(AliceInit(unsigned,k,cl(pub(edA[])),b,s)) is false.
+RESULT event(AliceConfirm(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) ==> event(BobAccept(f,k,a,enc(mlpk(mlB[]),pub(edB[])),s)) is true.
+RESULT event(AliceConfirm(f,k,a,cl(pub(edB[])),s)) ==> event(BobAccept(f,k,a,cl(pub(edB[])),s)) is false.
+RESULT not event(BobAccept(f,k,enc(mlpk(mlA[]),pub(edA[])),cl(pub(edB[])),s)) is false.
+RESULT not event(AliceConfirm(f,k,enc(mlpk(mlA[]),pub(edA[])),cl(pub(edB[])),s)) is false.
+RESULT not event(BobAccept(f,k,enc(mlpk(mlA[]),pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.
 RESULT not event(AliceConfirm(f,k,enc(mlpk(mlA[]),pub(edA[])),enc(mlpk(mlB[]),pub(edB[])),s)) is false.

@@ -1033,8 +1033,14 @@ contact's hybrid key or valid upgrade is known, neither side ever runs a
 handshake with that contact's Ed25519 key as a classic identity, even
 with Ed25519 and X25519 broken. Its negative controls (no pin, a classic
 pin without the upgrade, and row 2 of §26.8 mutated to `Same`) find the
-downgrade, so the proof rests on the pin and on row 2. Row 1 only chooses
-the error: without it the same case is `IdentityChanged`.
+downgrade, so the proof rests on the pin and on row 2. Row 1 matters for an
+app that lets the user accept `IdentityChanged`, as this section allows:
+without row 1 a classic key from a hybrid-pinned contact is only an
+`IdentityChanged` warning, and a user who accepts it is downgraded (the
+model finds the attack with Ed25519 broken). Row 1 makes it a `Downgrade`
+the user cannot accept, and with it the proof holds for such apps too.
+Sanity queries check that the classic, v1 and hybrid paths of the model
+really run.
 
 Negative controls (Ed25519 together with ML-DSA or ML-KEM broken) find the
 expected attacks. `formal/models/identity_upgrade.pvm` proves the upgrade
