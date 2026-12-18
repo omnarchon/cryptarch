@@ -25,7 +25,8 @@ use crate::types::{CIPHERSUITE, TreeHead, WIRE_VERSION, read_identity, read_vers
 pub type LogKeyId = Hash;
 
 const KEY_ID_LABEL: &[u8] = b"pqratchet_kt_v2_LogKeyId";
-const TRANSITION_LABEL: &[u8] = b"pqratchet_kt_v2_KeyTransition";
+const TRANSITION_LABEL: &[u8] = b"pqratchet_kt_v3_KeyTransition";
+const TRANSITION_LEAF_LABEL: &[u8] = b"pqratchet_kt_v3_TransitionLeaf";
 /// Prefix of a stored [`LogSigningKey`] secret. It makes the encoding 72
 /// bytes, which `IdentityKeyPair::from_secret_bytes` refuses, so a log key
 /// cannot be restored as a user identity by mistake.
@@ -228,7 +229,7 @@ pub struct KeyTransition {
 
 impl KeyTransition {
     /// The signed body:
-    /// `"pqratchet_kt_v2_KeyTransition" || u16 ciphersuite || from[32] || u64 start_size || bytes16 Enc(to)`.
+    /// `"pqratchet_kt_v3_KeyTransition" || u16 ciphersuite || from[32] || u64 start_size || bytes16 Enc(to)`.
     pub fn tbs(from: &LogKeyId, start_size: u64, to: &LogPublicKey) -> Vec<u8> {
         let mut m = Vec::new();
         m.extend_from_slice(TRANSITION_LABEL);
@@ -266,8 +267,14 @@ impl KeyTransition {
         self.to.verify(&body, &self.new_signature)
     }
 
+    /// The hash a log entry records for this transition (SPEC §27.12):
+    /// `SHA-256("pqratchet_kt_v3_TransitionLeaf" || to_bytes())`.
+    pub fn log_hash(&self) -> Hash {
+        sha256(&[TRANSITION_LEAF_LABEL, &self.to_bytes()])
+    }
+
     /// Encode:
-    /// `0x02 || from[32] || u64 start_size || bytes16 Enc(to) || bytes16 old_signature || bytes16 new_signature`.
+    /// `0x03 || from[32] || u64 start_size || bytes16 Enc(to) || bytes16 old_signature || bytes16 new_signature`.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = alloc::vec![WIRE_VERSION];
         out.extend_from_slice(&self.from);
@@ -684,7 +691,7 @@ impl GossipHead {
     }
 
     /// Encode:
-    /// `0x02 || TreeHead || u8 n || n × bytes16 Enc(KeyTransition)`, with
+    /// `0x03 || TreeHead || u8 n || n × bytes16 Enc(KeyTransition)`, with
     /// `n` at most [`MAX_GOSSIP_TRANSITIONS`].
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = alloc::vec![WIRE_VERSION];
@@ -719,5 +726,28 @@ impl GossipHead {
         }
         r.finish()?;
         Ok(Self { head, transitions })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The transition's signed body is pinned (review of PR #41: no
+    /// vector covered its label).
+    #[test]
+    fn transition_tbs_layout() {
+        use rand_core::SeedableRng;
+        let mut rng = chacha20::ChaCha20Rng::from_seed([4; 32]);
+        let to = LogSigningKey::generate(&mut rng);
+        let enc = to.public().to_bytes();
+        let mut want = Vec::new();
+        want.extend_from_slice(b"pqratchet_kt_v3_KeyTransition");
+        want.extend_from_slice(&0xF001u16.to_be_bytes());
+        want.extend_from_slice(&[6; 32]);
+        want.extend_from_slice(&9u64.to_be_bytes());
+        want.extend_from_slice(&u16::try_from(enc.len()).expect("fits").to_be_bytes());
+        want.extend_from_slice(&enc);
+        assert_eq!(KeyTransition::tbs(&[6; 32], 9, to.public()), want);
     }
 }

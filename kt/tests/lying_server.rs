@@ -8,8 +8,7 @@ use pqratchet::{IdentityKey, IdentityKeyPair};
 use pqratchet_kt::reference::ReferenceLog;
 use pqratchet_kt::{
     AuditResponse, Auditor, ContactVerification, Error, ErrorKind, GossipHead, HeadUpdate, LogCheck, LogConfig,
-    LogEntry, LogPublicKey, LogSigningKey, Lookup, Monitor, MonitorResponse, SearchResponse, TreeHead, Verifier,
-    compare_heads,
+    LogEntry, LogPublicKey, LogSigningKey, Monitor, SearchResponse, TreeHead, Verifier, compare_heads,
 };
 use rand_core::SeedableRng;
 
@@ -29,9 +28,13 @@ struct World {
     mallory: IdentityKey,
 }
 
+/// Every log here uses a reasonable monitoring window of zero, so every
+/// entry is distinguished and the owner checks each one: the scenarios
+/// stay small. `tests/monitoring.rs` covers a realistic window.
 fn world() -> World {
     let mut rng = ChaCha20Rng::from_seed([42; 32]);
-    let log = ReferenceLog::new(LogSigningKey::generate(&mut rng));
+    let mut log = ReferenceLog::new(LogSigningKey::generate(&mut rng));
+    log.set_rmw_ms(0);
     let alice = IdentityKeyPair::generate(&mut rng).public().clone();
     let bob = IdentityKeyPair::generate(&mut rng).public().clone();
     let mallory = IdentityKeyPair::generate(&mut rng).public().clone();
@@ -39,7 +42,9 @@ fn world() -> World {
 }
 
 fn config(log: &ReferenceLog) -> LogConfig {
-    LogConfig::new(log.public_key().clone())
+    let mut c = LogConfig::new(log.public_key().clone());
+    c.rmw_ms = 0;
+    c
 }
 
 fn verifier(log: &ReferenceLog) -> Verifier {
@@ -54,14 +59,14 @@ fn alice_setup(w: &mut World) -> (Monitor, Verifier) {
     w.log.publish(b"bob", &w.bob, &mut w.rng).expect("publish");
     w.log.seal(T0, &mut w.rng).expect("seal");
     let mut v = verifier(&w.log);
-    let r = w.log.monitor(b"alice", 0, 0, 100).expect("monitor");
+    let r = w.log.monitor(&m.request(), 0, 100).expect("monitor");
     let p = m.verify(&mut v, &r, T0).expect("first monitor");
     assert!(p.caught_up);
     (m, v)
 }
 
 fn monitor_once(w: &World, m: &mut Monitor, v: &mut Verifier, now: u64) -> Result<(), Error> {
-    let r = w.log.monitor(b"alice", m.next_entry(), v.known_size(), 100).expect("monitor");
+    let r = w.log.monitor(&m.request(), v.known_size(), 100).expect("monitor");
     m.verify(v, &r, now).map(|_| ())
 }
 
@@ -112,12 +117,18 @@ fn unlogged_fake_key_is_rejected_by_the_searcher() {
     alice_setup(&mut w);
     let mut bv = verifier(&w.log);
     let mut r = w.log.search(b"alice", 0).expect("search");
-    let Lookup::Present { version, opening, proof, .. } = r.lookup.clone() else { panic!("present") };
-    r.lookup = Lookup::Present { version, identity: w.mallory.clone(), opening, proof: proof.clone() };
+    let real = r.value.clone().expect("present");
+    r.value.as_mut().expect("present").identity = w.mallory.clone();
     assert_eq!(bv.search(b"alice", &r, T0), Err(Error::BadPrefixProof));
-    // Nor can it claim Alice has no key.
-    r.lookup = Lookup::Absent { proof };
-    assert_eq!(bv.search(b"alice", &r, T0), Err(Error::BadPrefixProof));
+    // Nor can it claim Alice has no key, or an older version.
+    r.value = None;
+    assert!(bv.search(b"alice", &r, T0).is_err());
+    let mut old = real.clone();
+    old.version = 1;
+    r.value = Some(old);
+    assert!(bv.search(b"alice", &r, T0).is_err());
+    r.value = Some(real);
+    r.value.as_mut().expect("present").identity = w.mallory.clone();
     // A failed answer leaves the verifier where it was.
     assert_eq!(bv.known_size(), 0);
     // And the app warns.
@@ -126,7 +137,8 @@ fn unlogged_fake_key_is_rejected_by_the_searcher() {
 }
 
 /// The server logs a fake key for Alice so that Bob's check passes, then
-/// quietly restores the real one. Alice's monitor catches it.
+/// quietly removes it again. Alice's monitor catches it at the entry
+/// that held it.
 #[test]
 fn logged_fake_key_is_caught_by_the_owner() {
     let mut w = world();
@@ -139,15 +151,19 @@ fn logged_fake_key_is_caught_by_the_owner() {
     let seen = bv.search(b"alice", &r, T0 + HOUR).expect("Bob's check passes").expect("present");
     assert_eq!(seen.identity, w.mallory);
 
-    // Restore Alice's key at the same version number she had.
-    w.log.set(b"alice", 0, &w.alice.clone(), &mut w.rng).expect("restore");
+    // Hide the fake version again, so the log never reports it to Alice.
+    w.log.remove_version(b"alice", 1);
     w.log.seal(T0 + 2 * HOUR, &mut w.rng).expect("seal");
 
     assert_eq!(monitor_once(&w, &mut am, &mut av, T0 + 2 * HOUR), Err(Error::UnexpectedValue));
     let incident = am.incident().expect("incident").clone();
-    assert_eq!((incident.entry, incident.found), (1, Some((1, w.mallory.clone()))));
+    assert_eq!((incident.entry, incident.version, incident.identity), (1, Some(1), None));
     // The alarm stays until the app acknowledges it.
-    assert_eq!(am.next_entry(), 1);
+    assert_eq!(am.checked_through(), Some(0));
+    assert_eq!(monitor_once(&w, &mut am, &mut av, T0 + 3 * HOUR), Err(Error::UnexpectedValue));
+    // A version the log did not report cannot be tolerated: it is found
+    // again after acknowledging.
+    am.acknowledge().expect("incident");
     assert_eq!(monitor_once(&w, &mut am, &mut av, T0 + 3 * HOUR), Err(Error::UnexpectedValue));
 }
 
@@ -176,7 +192,7 @@ fn removal_and_squatting_are_caught_by_the_owner() {
     let mut m = Monitor::new(b"alice").expect("monitor");
     m.expect(w.alice.clone());
     let mut v = verifier(&w.log);
-    let r = w.log.monitor(b"alice", 0, 0, 10).expect("monitor");
+    let r = w.log.monitor(&m.request(), 0, 10).expect("monitor");
     assert_eq!(m.verify(&mut v, &r, T0), Err(Error::UnexpectedValue));
 }
 
@@ -280,13 +296,13 @@ fn forged_heads_and_proofs_are_rejected() {
     r.update.head.root[0] ^= 1;
     assert_eq!(verifier(&w.log).search(b"alice", &r, T0), Err(Error::BadSignature));
     let mut r = good.clone();
-    r.entry.prefix_root[0] ^= 1;
+    r.proof.entries[0].entry.prefix_root[0] ^= 1;
     assert_eq!(verifier(&w.log).search(b"alice", &r, T0), Err(Error::BadInclusion));
     let mut r = good.clone();
-    r.entry_proof[0][0] ^= 1;
+    r.proof.entries[0].inclusion[0][0] ^= 1;
     assert_eq!(verifier(&w.log).search(b"alice", &r, T0), Err(Error::BadInclusion));
     let mut r = good.clone();
-    r.entry_proof.pop();
+    r.proof.entries[0].inclusion.pop();
     assert_eq!(verifier(&w.log).search(b"alice", &r, T0), Err(Error::BadInclusion));
 
     // A classic (non-PQ) log key is refused outright.
@@ -296,28 +312,66 @@ fn forged_heads_and_proofs_are_rejected() {
 }
 
 #[test]
-fn monitoring_answers_must_cover_every_entry_in_order() {
+fn monitoring_answers_must_be_complete_and_in_order() {
     let mut w = world();
     let (mut am, mut av) = alice_setup(&mut w);
-    for i in 1..4 {
+    let k1 = key(11);
+    let k2 = key(12);
+    am.expect(k1.clone());
+    am.expect(k2.clone());
+    w.log.publish(b"alice", &k1, &mut w.rng).expect("publish");
+    w.log.seal(T0 + HOUR, &mut w.rng).expect("seal");
+    w.log.publish(b"alice", &k2, &mut w.rng).expect("publish");
+    for i in 2..5 {
         w.log.seal(T0 + i * HOUR, &mut w.rng).expect("seal");
     }
-    // Skipping an entry.
-    let mut r = w.log.monitor(b"alice", 1, av.known_size(), 100).expect("monitor");
-    r.entries.remove(0);
-    assert_eq!(am.verify(&mut av, &r, T0 + 4 * HOUR), Err(Error::BadInclusion));
-    r.start = 2;
-    assert_eq!(am.verify(&mut av, &r, T0 + 4 * HOUR), Err(Error::BadRange));
-    // Reordering entries.
-    let mut r = w.log.monitor(b"alice", 1, av.known_size(), 100).expect("monitor");
-    r.entries.swap(0, 1);
-    assert_eq!(am.verify(&mut av, &r, T0 + 4 * HOUR), Err(Error::BadInclusion));
+    let now = T0 + 5 * HOUR;
+    // Leaving out an entry the checks need.
+    let mut r = w.log.monitor(&am.request(), av.known_size(), 100).expect("monitor");
+    r.proof.entries.pop();
+    assert!(am.verify(&mut av, &r, now).is_err());
+    // Leaving out, reordering or renumbering a version update.
+    let good = w.log.monitor(&am.request(), av.known_size(), 100).expect("monitor");
+    assert_eq!(good.updates.len(), 2);
+    let mut r = good.clone();
+    r.updates.remove(0);
+    assert!(am.verify(&mut av, &r, now).is_err());
+    let mut r = good.clone();
+    r.updates.swap(0, 1);
+    assert_eq!(am.verify(&mut av, &r, now), Err(Error::BadRange));
+    let mut r = good.clone();
+    r.updates[1].entry = r.updates[0].entry;
+    assert!(am.verify(&mut av, &r, now).is_err());
+    // A reported key that does not match the tree.
+    let mut r = good.clone();
+    r.updates[0].value.identity = k2.clone();
+    assert_eq!(am.verify(&mut av, &r, now), Err(Error::BadPrefixProof));
+    // An extra, unused proof item.
+    let mut r = good.clone();
+    let extra = r.proof.entries[0].clone();
+    r.proof.entries.push(extra);
+    assert!(am.verify(&mut av, &r, now).is_err());
+    // None of that moved the monitor or the verifier, or raised an alarm.
+    assert!(am.incident().is_none());
+    assert_eq!(av.known_size(), 1);
+    assert_eq!(am.current(), Some((0, &w.alice)));
+
     // Partial answers are fine and resume where they stopped.
-    let r = w.log.monitor(b"alice", 1, av.known_size(), 2).expect("monitor");
-    let p = am.verify(&mut av, &r, T0 + 4 * HOUR).expect("partial");
-    assert_eq!((p.next_entry, p.caught_up), (3, false));
-    let r = w.log.monitor(b"alice", 3, av.known_size(), 2).expect("monitor");
-    assert!(am.verify(&mut av, &r, T0 + 4 * HOUR).expect("rest").caught_up);
+    let r = w.log.monitor(&am.request(), av.known_size(), 1).expect("monitor");
+    let p = am.verify(&mut av, &r, now).expect("partial");
+    assert!(!p.caught_up);
+    assert_eq!(am.current(), Some((2, &k2)));
+    let mut rounds = 1;
+    loop {
+        let r = w.log.monitor(&am.request(), av.known_size(), 1).expect("monitor");
+        rounds += 1;
+        if am.verify(&mut av, &r, now).expect("rest").caught_up {
+            break;
+        }
+        assert!(rounds < 10, "never caught up");
+    }
+    assert!(rounds > 1);
+    assert_eq!(am.checked_through(), Some(4));
 
     // The monitor survives a restart.
     let restored = Monitor::from_bytes(&am.to_bytes()).expect("decode");
@@ -372,13 +426,10 @@ fn key(seed: u8) -> IdentityKey {
 fn review_p1_frozen_monitor_reports_stale() {
     let mut w = world();
     let (mut am, mut av) = alice_setup(&mut w);
+    let frozen_log = w.log.fork();
     w.log.publish(b"alice", &w.mallory, &mut w.rng).expect("swap");
     w.log.seal(T0 + HOUR, &mut w.rng).expect("seal");
-    let frozen = MonitorResponse {
-        update: HeadUpdate { head: w.log.head_at(1).expect("h1").clone(), consistency: Vec::new() },
-        start: am.next_entry(),
-        entries: Vec::new(),
-    };
+    let frozen = frozen_log.monitor(&am.request(), av.known_size(), 100).expect("frozen");
     // Within max_age this is indistinguishable from a quiet log...
     assert!(am.verify(&mut av, &frozen, T0 + HOUR).expect("fresh enough").caught_up);
     // ...but not a month later.
@@ -392,14 +443,26 @@ fn review_p2_stalled_monitor_is_refused() {
     let mut w = world();
     let (mut am, mut av) = alice_setup(&mut w);
     w.log.publish(b"alice", &w.mallory, &mut w.rng).expect("swap");
+    let fake_pos = w.log.size();
     w.log.seal(T0 + HOUR, &mut w.rng).expect("seal");
     av.search(b"bob", &w.log.search(b"bob", av.known_size()).expect("s"), T0 + HOUR).expect("search ok");
-    let stalled = MonitorResponse {
-        update: HeadUpdate { head: w.log.head().expect("h").clone(), consistency: Vec::new() },
-        start: am.next_entry(),
-        entries: Vec::new(),
-    };
-    assert_eq!(am.verify(&mut av, &stalled, T0 + DAY), Err(Error::BadRange));
+    // Leaving out the new version and the walk that would find it.
+    let mut hidden = w.log.monitor(&am.request(), av.known_size(), 0).expect("m");
+    assert_eq!(hidden.updates.len(), 1);
+    hidden.updates.clear();
+    assert_eq!(am.verify(&mut av, &hidden, T0 + DAY), Err(Error::BadRange));
+    // A log may answer in parts, but an answer that checks no
+    // distinguished entry although one is left is refused.
+    for _ in 0..3 {
+        // The log answers as if Alice already knew the new version, so
+        // the answer carries no update (and no unused proof items).
+        let mut req = am.request();
+        req.positions.push(fake_pos);
+        let stalled = w.log.monitor(&req, av.known_size(), 0).expect("m");
+        assert!(stalled.updates.is_empty());
+        assert_eq!(am.verify(&mut av, &stalled, T0 + DAY), Err(Error::BadRange));
+    }
+    assert_eq!(am.checked_through_ms(), T0);
     assert_eq!(monitor_once(&w, &mut am, &mut av, T0 + DAY), Err(Error::UnexpectedValue));
 }
 
@@ -417,7 +480,7 @@ fn review_p3_retry_with_another_key_is_accepted() {
     w.log.seal(T0, &mut w.rng).expect("seal");
     w.log.seal(T0 + 1, &mut w.rng).expect("seal");
     let mut av = verifier(&w.log);
-    let r = w.log.monitor(b"alice", 0, 0, 100).expect("m");
+    let r = w.log.monitor(&am.request(), 0, 100).expect("m");
     assert!(am.verify(&mut av, &r, T0 + 1).expect("no false alarm").caught_up);
     assert_eq!(am.current(), Some((1, &retry)));
     // The superseded first key may not come back later.
@@ -438,7 +501,7 @@ fn review_p4_new_device_starts_at_a_confirmed_entry() {
     let mut av = verifier(&w.log);
     let mut am = Monitor::start_at(b"alice", 2, Some((1, alice2.clone()))).expect("m");
     w.log.seal(T0 + 2 * HOUR, &mut w.rng).expect("seal");
-    let r = w.log.monitor(b"alice", 2, 0, 100).expect("m");
+    let r = w.log.monitor(&am.request(), 0, 100).expect("m");
     assert!(am.verify(&mut av, &r, T0 + 2 * HOUR).expect("ok").caught_up);
 }
 
@@ -491,8 +554,13 @@ fn review_p7_auditor_catches_up_in_batches() {
     assert_eq!(a.size(), 10);
     assert_eq!(a.vouch(w.log.head().expect("h")), Ok(true));
     // Oversized batches still do not decode.
-    let entry = LogEntry { timestamp_ms: T0, prefix_root: [0; 32] };
-    let big = AuditResponse { head: w.log.head().expect("h").clone(), start: 0, entries: vec![entry; 65_537] };
+    let entry = LogEntry::new(T0, [0; 32]);
+    let big = AuditResponse {
+        head: w.log.head().expect("h").clone(),
+        start: 0,
+        entries: vec![entry; 65_537],
+        transitions: vec![],
+    };
     assert_eq!(AuditResponse::from_bytes(&big.to_bytes(), w.log.keys()), Err(Error::Decode));
 }
 
@@ -510,14 +578,15 @@ fn review_p8_lagging_replica_is_not_a_warning() {
     assert!(!LogCheck::of(&w.alice, out).is_warning());
 }
 
-/// p9: after acknowledging an incident, monitoring continues, keeps
-/// reporting the dispute while the foreign key stays, catches a different
-/// swap, and clears once the owner's republished key appears.
+/// p9: after acknowledging an incident in which the log reported a
+/// foreign key, monitoring continues, keeps reporting the dispute while
+/// the foreign key stays, catches a different swap, and clears once the
+/// owner's republished key appears.
 #[test]
 fn review_p9_monitoring_continues_after_acknowledge() {
     let mut w = world();
     let (mut am, mut av) = alice_setup(&mut w);
-    w.log.set(b"alice", 0, &w.mallory.clone(), &mut w.rng).expect("swap");
+    w.log.publish(b"alice", &w.mallory.clone(), &mut w.rng).expect("swap");
     w.log.seal(T0 + HOUR, &mut w.rng).expect("seal");
     for i in 2..5 {
         w.log.seal(T0 + i * HOUR, &mut w.rng).expect("seal");
@@ -525,9 +594,10 @@ fn review_p9_monitoring_continues_after_acknowledge() {
     assert_eq!(monitor_once(&w, &mut am, &mut av, T0 + 5 * HOUR), Err(Error::UnexpectedValue));
     assert_eq!(monitor_once(&w, &mut am, &mut av, T0 + 5 * HOUR), Err(Error::UnexpectedValue));
     let incident = am.acknowledge().expect("incident");
-    assert_eq!(incident.entry, 1);
-    // Entries 2..5 still hold Mallory's key: checked, but disputed.
-    let r = w.log.monitor(b"alice", am.next_entry(), av.known_size(), 100).expect("m");
+    assert_eq!((incident.entry, incident.version), (1, Some(1)));
+    assert_eq!(incident.identity, Some(w.mallory.clone()));
+    // Entries 1..5 still hold Mallory's key: checked, but disputed.
+    let r = w.log.monitor(&am.request(), av.known_size(), 100).expect("m");
     let p = am.verify(&mut av, &r, T0 + 5 * HOUR).expect("checked");
     assert!(p.disputed && p.caught_up);
     // The owner's own key stays the baseline.
@@ -536,10 +606,10 @@ fn review_p9_monitoring_continues_after_acknowledge() {
     am.expect(w.alice.clone());
     w.log.publish(b"alice", &w.alice.clone(), &mut w.rng).expect("republish");
     w.log.seal(T0 + 6 * HOUR, &mut w.rng).expect("seal");
-    let r = w.log.monitor(b"alice", am.next_entry(), av.known_size(), 100).expect("m");
+    let r = w.log.monitor(&am.request(), av.known_size(), 100).expect("m");
     let p = am.verify(&mut av, &r, T0 + 6 * HOUR).expect("republish accepted");
     assert!(!p.disputed);
-    assert_eq!(am.current(), Some((1, &w.alice)));
+    assert_eq!(am.current(), Some((2, &w.alice)));
     // A second swap is flagged again.
     w.log.publish(b"alice", &w.mallory.clone(), &mut w.rng).expect("swap again");
     w.log.seal(T0 + 7 * HOUR, &mut w.rng).expect("seal");
@@ -549,20 +619,34 @@ fn review_p9_monitoring_continues_after_acknowledge() {
     assert_eq!(restored, am);
 }
 
+/// p9, second half: a key changed under one of the owner's versions is
+/// never tolerated, even after acknowledging.
+#[test]
+fn review_p9_a_changed_version_is_found_again_after_acknowledge() {
+    let mut w = world();
+    let (mut am, mut av) = alice_setup(&mut w);
+    w.log.set(b"alice", 0, &w.mallory.clone(), &mut w.rng).expect("swap");
+    w.log.seal(T0 + HOUR, &mut w.rng).expect("seal");
+    assert_eq!(monitor_once(&w, &mut am, &mut av, T0 + HOUR), Err(Error::UnexpectedValue));
+    let incident = am.acknowledge().expect("incident");
+    assert_eq!((incident.version, incident.identity), (Some(0), None));
+    assert_eq!(monitor_once(&w, &mut am, &mut av, T0 + HOUR), Err(Error::UnexpectedValue));
+}
+
 /// Re-review: if the log ignores the owner's republish after an
 /// acknowledged incident, monitoring never reports all clear.
 #[test]
 fn rereview_ignored_republish_stays_disputed() {
     let mut w = world();
     let (mut am, mut av) = alice_setup(&mut w);
-    w.log.set(b"alice", 1, &w.mallory.clone(), &mut w.rng).expect("swap");
+    w.log.publish(b"alice", &w.mallory.clone(), &mut w.rng).expect("swap");
     w.log.seal(T0 + HOUR, &mut w.rng).expect("seal");
     assert_eq!(monitor_once(&w, &mut am, &mut av, T0 + HOUR), Err(Error::UnexpectedValue));
     am.acknowledge().expect("incident");
     am.expect(w.alice.clone()); // the log never publishes it
     for i in 2..50 {
         w.log.seal(T0 + i * HOUR, &mut w.rng).expect("seal");
-        let r = w.log.monitor(b"alice", am.next_entry(), av.known_size(), 100).expect("m");
+        let r = w.log.monitor(&am.request(), av.known_size(), 100).expect("m");
         let p = am.verify(&mut av, &r, T0 + i * HOUR).expect("checked");
         assert!(p.disputed, "entry {i} reported all clear");
         assert!(am.is_disputed());
@@ -583,9 +667,9 @@ fn rereview_other_device_key_is_accepted_after_acknowledge() {
     w.log.seal(T0 + 2 * HOUR, &mut w.rng).expect("seal");
     assert_eq!(monitor_once(&w, &mut am, &mut av, T0 + 2 * HOUR), Err(Error::UnexpectedValue));
     let incident = am.acknowledge().expect("incident");
-    let (_, found) = incident.found.expect("a key");
+    let found = incident.identity.expect("a key");
     am.expect(found);
-    let r = w.log.monitor(b"alice", am.next_entry(), av.known_size(), 100).expect("m");
+    let r = w.log.monitor(&am.request(), av.known_size(), 100).expect("m");
     let p = am.verify(&mut av, &r, T0 + 2 * HOUR).expect("accepted");
     assert!(!p.disputed && p.caught_up);
     assert_eq!(am.current(), Some((1, &other_device)));

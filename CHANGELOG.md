@@ -6,6 +6,79 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed: KEYTRANS monitoring, wire format version 3 (issues #22 and #38; SPEC §27)
+- **Breaking: key-transparency wire format version 3.** Every
+  `pqratchet-kt` message starts with `0x03`; version 2 messages are
+  refused. The prefix tree is keyed by label-version pairs
+  (`pqratchet_kt_v3_SearchKey`), answers carry a `CombinedProof` (entries
+  with inclusion proofs, and binary ladders), and `Lookup` and
+  `MonitoredEntry` are gone. Stored `Monitor` state is version 3; older
+  monitors must be recreated with `Monitor::start_at`.
+- **Owner monitoring follows distinguished entries** (issue #22). Owners
+  check each new version the log reports and the distinguished entries of
+  KEYTRANS's reasonable monitoring window (`LogConfig::rmw_ms`, default
+  one day), not every entry: a daily check is about 10 KB instead of 3 KB
+  per entry. `Monitor::request` builds the request; `MonitorProgress`
+  has `checked_through` instead of `next_entry`; `Incident` has `version`
+  and `identity` instead of `found`. A key the log reported can still be
+  tolerated as disputed after `acknowledge`; a hidden, changed or lost
+  version is found again.
+- **Searches are greatest-version searches**, and a result newer than
+  the last distinguished entry names an entry to watch:
+  `SearchResult::monitor`, checked with the new `ContactMonitor`
+  (`ContactRequest` / `ContactResponse`). A log that removes a version
+  is `InconsistentLabel`.
+- **Log key transitions are recorded in the log** (issue #38).
+  `LogEntry` has `transition` (the hash of the `KeyTransition` that
+  starts at that entry); `AuditResponse` carries the batch's transitions,
+  and auditors apply them and refuse unlogged ones
+  (`UnloggedTransition`). `Verifier::check_transition_logged` and
+  `ReferenceLog::transition_entry` let a client check one.
+- **Owners cannot be stalled quietly.** A monitoring answer that checks
+  no distinguished entry although one is left is `BadRange`, and answers
+  that keep the owner not caught up for more than `max_age_ms` are
+  `Stale` (progress kept). `ContactMonitor::verify` refuses an answer
+  older than `max_age_ms` (`Stale`), as searches do.
+- **Signed bodies carry v3 labels:** `pqratchet_kt_v3_TreeHead`,
+  `pqratchet_kt_v3_KeyTransition`, `pqratchet_kt_v3_AuditorTreeHead`
+  and `pqratchet_kt_v3_AuditorKeyId`. The leaf hash changed, so a v2
+  head and a v3 head of the same size must never verify as a fork of
+  one log. Known-answer values 5 and 6 changed.
+- **Stored state:** besides `Monitor`, stored `TreeHead`, `GossipHead`
+  and `KeyTransition` bytes from version 2 no longer decode, and v2
+  signatures no longer verify: start with `Verifier::new` and fetch the
+  log's transitions again.
+- `ReferenceLog::transition_entry(t, tree_size)` proves the entry at
+  the client's own size (`Verifier::known_size`).
+- SPEC §27.12 no longer says auditors alone catch an unlogged log key
+  transition: it gives the client rule (a transition stays pending until
+  `check_transition_logged` passes; send heads signed by the new key to
+  auditors with `vouch_gossip`). SPEC §27.7.3 says a log must check at
+  least one distinguished entry per monitoring answer.
+- `ReferenceLog::monitor` takes a `MonitorRequest`;
+  `ReferenceLog::set_rmw_ms`, `remove_version` and `contact_monitor`
+  are new. New known-answer values for the search key and the log root.
+
+### Added: signed, fast, persistent key-transparency auditors (issue #23; SPEC §27.13)
+- **Signed answers.** `AuditorSigningKey` / `AuditorPublicKey`, a dedicated
+  hybrid auditor key (stored secret prefixed `PQKTAUD1`, refused as a log
+  key or a user identity). `Auditor::vouch_signed` and
+  `Auditor::sign_head` return an `AuditorTreeHead`: the log's own signed
+  head, how far the auditor has checked (`checked_through_ms`), and the
+  auditor's signature. `Verifier::check_auditor_head` checks it; a head
+  of the same size with another root is `Fork` evidence that does not
+  depend on the auditor.
+- **Maximum lag.** `LogConfig::max_auditor_lag_ms` (default
+  `DEFAULT_MAX_AUDITOR_LAG_MS`, one day; KEYTRANS `max_auditor_lag`).
+  Older auditor answers are `Stale`. **Breaking** for code that builds
+  `LogConfig` with a struct literal.
+- **O(log n) vouching.** The auditor caches every complete subtree root,
+  so `vouch` and each batch's root check cost O(log n) hashes instead of
+  rehashing the whole log.
+- **Persistence.** `Auditor::to_bytes` / `Auditor::from_bytes(bytes,
+  config)` (32 bytes per entry), and `Auditor::checked_through_ms`.
+- New known-answer vector for `AuditorTreeHeadTBS`.
+
 ### Added: formal model of classic identities and the downgrade check (issue #16; SPEC §26.9)
 - `formal/models/identity_pin.pvm` (ProVerif) models classic and hybrid
   identities side by side, the v1/v2 mix, the grace-period classic key and
