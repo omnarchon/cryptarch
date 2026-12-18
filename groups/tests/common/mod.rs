@@ -10,6 +10,7 @@ pub fn rng() -> rand_core::UnwrapErr<getrandom::SysRng> {
 /// One test member: device, group state and read cursor on the log.
 pub struct Member {
     pub client: GroupClient,
+    pub login: DeviceLogin,
     pub group: Option<Group>,
     pub cursor: usize,
 }
@@ -17,7 +18,21 @@ pub struct Member {
 impl Member {
     pub fn new(suite: GroupSuite) -> Self {
         let client = GroupClient::new(IdentityKeyPair::generate(&mut rng()), suite).unwrap();
-        Self { client, group: None, cursor: 0 }
+        Self::with_client(client)
+    }
+
+    pub fn with_client(client: GroupClient) -> Self {
+        let login = DeviceLogin::new(client.device_id()).unwrap();
+        Self { client, login, group: None, cursor: 0 }
+    }
+
+    /// This device's authenticated connection to `ds` (registering its
+    /// login on first use).
+    pub fn conn<'a>(&self, ds: &'a mut MemoryDeliveryService) -> MemoryConnection<'a> {
+        if !ds.is_registered(self.client.device_id()) {
+            ds.register_device(&self.login).unwrap();
+        }
+        ds.connect(&self.login).unwrap()
     }
 
     pub fn publish(&self, ds: &mut MemoryDeliveryService) {
@@ -56,14 +71,14 @@ impl Member {
     }
 
     pub fn send(&mut self, ds: &mut MemoryDeliveryService, text: &[u8]) {
-        let g = self.group.as_mut().unwrap();
-        let ct = g.encrypt(&self.client, text).unwrap();
-        ds.send(g.group_id(), self.client.device_id(), &ct).unwrap();
+        let ct = self.group.as_mut().unwrap().encrypt(&self.client, text).unwrap();
+        let gid = self.group.as_ref().unwrap().group_id().to_vec();
+        self.conn(ds).send(&gid, &ct).unwrap();
     }
 
     pub fn commit(&mut self, ds: &mut MemoryDeliveryService, out: &CommitOutput) -> CommitDecision {
-        let g = self.group.as_mut().unwrap();
-        g.publish_commit(&self.client, ds, out).unwrap()
+        let mut conn = self.conn(ds);
+        self.group.as_mut().unwrap().publish_commit(&self.client, &mut conn, out).unwrap()
     }
 }
 

@@ -390,7 +390,7 @@ fn junk_commit_is_refused_by_the_delivery_service() {
     for (i, (bytes, e)) in
         [(b"junk".to_vec(), epoch), (app, epoch), (real.commit.clone(), epoch + 1)].into_iter().enumerate()
     {
-        let r = ds.submit_commit(&gid, e, b"x", &bytes, None);
+        let r = ms[0].conn(&mut ds).submit_commit(&gid, e, &bytes, None);
         assert!(matches!(r, Err(GroupError::Delivery(_))), "case {i}: {r:?}");
     }
     assert_eq!(ms[1].commit(&mut ds, &real), CommitDecision::Accepted);
@@ -413,4 +413,58 @@ fn failed_commit_leaves_nothing_pending() {
     assert_eq!(ms[0].op(|g, c| g.commit_pending_proposals(c)).unwrap_err(), GroupError::CredentialExpired);
     // Nothing was left pending: Alice can still send.
     ms[0].op(|g, c| g.encrypt(c, b"hi")).unwrap();
+}
+
+/// Alice (pqratchet) and Pat (plain OpenMLS, so free to break the rules)
+/// in one group.
+fn alice_and_plain_pat() -> (MemoryDeliveryService, Vec<Member>, IdentityKeyPair, Plain) {
+    let mut ds = MemoryDeliveryService::new();
+    let mut ms = group_of(1, SUITE, &mut ds);
+    let pid = IdentityKeyPair::generate(&mut rng());
+    let mut pat = Plain::honest(&pid);
+    let out = ms[0].op(|g, c| g.add(c, &[pat.key_package(caps())])).unwrap();
+    ms[0].commit(&mut ds, &out);
+    pat.join(out.welcome.as_ref().unwrap());
+    (ds, ms, pid, pat)
+}
+
+/// Issue #28: a malicious member running plain OpenMLS cannot add a key
+/// package whose credential expired long ago. Receivers refuse credentials
+/// expired by more than `RECEIVER_EXPIRY_GRACE`, in a commit and in a
+/// proposal; one that lapsed recently (late delivery, clock skew) is still
+/// accepted, so honest members do not split the group.
+#[test]
+fn receivers_refuse_long_expired_credentials() {
+    let day = 24 * 3600;
+    let recently = credential::now() - day;
+    let long_ago = credential::now() - credential::RECEIVER_EXPIRY_GRACE - day;
+
+    // A commit adding a credential that lapsed a day ago: accepted.
+    let (_ds, mut ms, pid, mut pat) = alice_and_plain_pat();
+    let late = Plain::issued(&IdentityKeyPair::generate(&mut rng()), recently);
+    let (commit, _) = pat.add(&[late.key_package(caps())]);
+    assert!(matches!(ms[0].op(|g, c| g.process(c, &commit)).unwrap(), GroupEvent::Commit(_)));
+
+    // A commit adding one that expired over a week ago: refused, naming
+    // Pat, and Alice stays in her epoch.
+    let stale = Plain::issued(&IdentityKeyPair::generate(&mut rng()), long_ago);
+    let epoch = ms[0].g().epoch();
+    let (commit, _) = pat.add(&[stale.key_package(caps())]);
+    match ms[0].op(|g, c| g.process(c, &commit)).unwrap_err() {
+        GroupError::CommitRefused { committer, reason } => {
+            assert_eq!(&*committer, pid.public());
+            assert_eq!(*reason, GroupError::CredentialExpired);
+        }
+        e => panic!("{e:?}"),
+    }
+    assert_eq!(ms[0].g().epoch(), epoch, "refused commit must not be merged");
+
+    // A proposal to add it: refused too.
+    let (_ds, mut ms, _pid, mut pat) = alice_and_plain_pat();
+    let stale = Plain::issued(&IdentityKeyPair::generate(&mut rng()), long_ago);
+    let p = pat.propose_add(&stale.key_package(caps()));
+    assert_eq!(ms[0].op(|g, c| g.process(c, &p)).unwrap_err(), GroupError::CredentialExpired);
+    let late = Plain::issued(&IdentityKeyPair::generate(&mut rng()), recently);
+    let p = pat.propose_add(&late.key_package(caps()));
+    assert!(matches!(ms[0].op(|g, c| g.process(c, &p)).unwrap(), GroupEvent::Proposal { .. }));
 }

@@ -329,7 +329,7 @@ fn signer_rotation_moves_the_leaf_and_keeps_the_identity() {
 fn short_lived(secs: u64) -> Member {
     let client =
         GroupClient::with_validity(IdentityKeyPair::generate(&mut rng()), GroupSuite::default(), secs).unwrap();
-    Member { client, group: None, cursor: 0 }
+    Member::with_client(client)
 }
 
 fn wait_past_expiry() {
@@ -400,9 +400,49 @@ fn replayed_commit_with_rewritten_epoch() {
     forged[37..45].copy_from_slice(&epoch.to_be_bytes());
     assert!(delivery::is_commit_for(&forged, &gid, epoch));
     // An outsider is refused by the server's membership check.
-    assert!(matches!(ds.submit_commit(&gid, epoch, b"outsider", &forged, None), Err(GroupError::Delivery(_))));
-    // If it does get in (say, via a member's device), members say so plainly.
-    let d = ms[0].client.device_id().to_vec();
-    assert_eq!(ds.submit_commit(&gid, epoch, &d, &forged, None).unwrap(), CommitDecision::Accepted);
+    let outsider = Member::new(GroupSuite::default());
+    assert!(matches!(outsider.conn(&mut ds).submit_commit(&gid, epoch, &forged, None), Err(GroupError::Delivery(_))));
+    // If it does get in (say, via a member's device), members say so plainly,
+    // and the server knows which device submitted it.
+    assert_eq!(ms[0].conn(&mut ds).submit_commit(&gid, epoch, &forged, None).unwrap(), CommitDecision::Accepted);
     assert_eq!(ms[1].sync(&ds).pop().unwrap().unwrap_err(), GroupError::UnreadableCommit);
+    assert_eq!(ds.submitter(&gid, ds.log_len(&gid) - 1), Some(ms[0].client.device_id()));
+}
+
+/// Issue #27: the in-memory delivery service takes the sender from the
+/// device's authenticated connection, not from the request. Knowing a
+/// member's device id (which is not secret) is not enough to commit or
+/// send as them.
+#[test]
+fn delivery_service_authenticates_the_sender() {
+    let mut ds = MemoryDeliveryService::new();
+    let mut ms = group_of(2, GroupSuite::default(), &mut ds);
+    let gid = ms[0].g().group_id().to_vec();
+    let alice_device = ms[0].client.device_id().to_vec();
+
+    // Mallory knows Alice's device id. She cannot register it again...
+    let forged = DeviceLogin::new(&alice_device).unwrap();
+    assert!(matches!(ds.register_device(&forged), Err(GroupError::Delivery(_))));
+    // ...nor log in as Alice without Alice's secret.
+    assert!(matches!(ds.connect(&forged), Err(GroupError::Delivery(_))));
+    // An unregistered device cannot log in at all.
+    let mallory = Member::new(GroupSuite::default());
+    assert!(matches!(ds.connect(&mallory.login), Err(GroupError::Delivery(_))));
+
+    // With her own login she is herself, and not a member, so her commit
+    // (a real one, made by Bob) is refused.
+    let out = ms[1].op(|g, c| g.update(c)).unwrap();
+    let epoch = out.epoch;
+    let mut conn = mallory.conn(&mut ds);
+    assert_eq!(conn.device(), mallory.client.device_id());
+    assert!(matches!(conn.submit_commit(&gid, epoch, &out.commit, None), Err(GroupError::Delivery(_))));
+
+    // What a member sends is recorded under the device it logged in as.
+    ms[1].commit(&mut ds, &out);
+    assert_eq!(ds.submitter(&gid, ds.log_len(&gid) - 1), Some(ms[1].client.device_id()));
+    ms[0].sync(&ds).into_iter().for_each(|e| {
+        e.unwrap();
+    });
+    ms[0].send(&mut ds, b"hi");
+    assert_eq!(ds.submitter(&gid, ds.log_len(&gid) - 1), Some(alice_device.as_slice()));
 }

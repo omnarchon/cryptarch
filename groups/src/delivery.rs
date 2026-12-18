@@ -7,9 +7,12 @@
 //! `PrivateMessage`s, plus the group id and epoch in their header.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::fmt;
 use std::sync::Arc;
 
 use pqratchet::IdentityKey;
+use rand_core::TryRng as _;
+use sha2::{Digest, Sha256};
 
 use crate::error::{GroupError, Result};
 
@@ -23,9 +26,15 @@ pub enum CommitDecision {
     Rejected,
 }
 
-/// What the app's server provides. The app implements this over its own
-/// network protocol; [`MemoryDeliveryService`] is an in-memory version for
-/// tests and examples.
+/// What the app's server provides, seen from one device. The app
+/// implements this over its own network protocol, as **this device's
+/// authenticated connection** to its server; [`MemoryConnection`] is an
+/// in-memory version for tests and examples.
+///
+/// No method takes a sender: the server must know who is calling from the
+/// connection itself (the app's login), never from anything in the
+/// request, because device ids are not secret
+/// ([`crate::GroupClient::device_id`]).
 pub trait DeliveryService {
     /// Store a one-time key package for `owner`.
     ///
@@ -51,8 +60,9 @@ pub trait DeliveryService {
     /// the old epoch while the service has moved on (SPEC §28.5). It must at
     /// least check the parts it can see: that the bytes are an MLS
     /// `PrivateMessage` of content type commit, for this group and epoch
-    /// ([`is_commit_for`]), **and** that the sender is an authenticated member
-    /// of the group by the server's own accounts. The header is not
+    /// ([`is_commit_for`]), **and** that the connection's authenticated
+    /// device is a member of the group by the server's own accounts. The
+    /// header is not
     /// authenticated to the server, so without the second check anyone can
     /// replay an old commit with its epoch rewritten and freeze the group;
     /// members then see [`crate::GroupError::UnreadableCommit`], which
@@ -69,7 +79,6 @@ pub trait DeliveryService {
         &mut self,
         group_id: &[u8],
         epoch: u64,
-        sender: &[u8],
         commit: &[u8],
         welcome: Option<(&[IdentityKey], &[u8])>,
     ) -> Result<CommitDecision>;
@@ -79,7 +88,50 @@ pub trait DeliveryService {
     /// # Errors
     ///
     /// [`GroupError::Delivery`] if the service fails.
-    fn send(&mut self, group_id: &[u8], sender: &[u8], message: &[u8]) -> Result<()>;
+    fn send(&mut self, group_id: &[u8], message: &[u8]) -> Result<()>;
+}
+
+/// What a device holds to log in to a [`MemoryDeliveryService`]: its device
+/// id and a random 32-byte secret. Stands in for the app's real login
+/// (account password, device token, mutual TLS…). `Debug` leaves the
+/// secret out.
+#[derive(Clone)]
+pub struct DeviceLogin {
+    device: Vec<u8>,
+    secret: [u8; 32],
+}
+
+impl DeviceLogin {
+    /// A new login for `device` with a fresh random secret.
+    ///
+    /// # Errors
+    ///
+    /// [`GroupError::Delivery`] if the system random number generator fails.
+    pub fn new(device: &[u8]) -> Result<Self> {
+        let mut secret = [0u8; 32];
+        getrandom::SysRng.try_fill_bytes(&mut secret).map_err(|e| GroupError::Delivery(e.to_string()))?;
+        Ok(Self { device: device.to_vec(), secret })
+    }
+
+    /// The device id this login is for.
+    pub fn device(&self) -> &[u8] {
+        &self.device
+    }
+}
+
+impl fmt::Debug for DeviceLogin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DeviceLogin").field("device", &self.device).finish_non_exhaustive()
+    }
+}
+
+fn secret_hash(secret: &[u8; 32]) -> [u8; 32] {
+    Sha256::digest(secret).into()
+}
+
+/// Constant-time equality of two hashes.
+fn same(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 #[derive(Debug, Default)]
@@ -93,13 +145,14 @@ struct GroupLog {
 
 /// An in-memory delivery service for tests and examples. Not a server.
 ///
-/// **Do not copy its membership check into a real server.** It trusts the
-/// `sender` id the caller passes, and device ids are not secret
-/// ([`crate::GroupClient::device_id`]), so anyone who knows a member's id
-/// can submit commits as them. A real server must take the sender from the
-/// authenticated connection (the app's login), never from the request, and
-/// should keep who submitted each commit so it can name them when members
-/// report it (SPEC §28.4).
+/// It models what a real server must do about senders (SPEC §28.4): a
+/// device first registers a [`DeviceLogin`] ([`Self::register_device`]),
+/// then every request goes through a [`MemoryConnection`] opened with that
+/// login ([`Self::connect`]), and the connection, not the request, says
+/// who is sending. Knowing a member's device id is not enough to commit or
+/// send as them. Each log entry keeps the authenticated device that
+/// submitted it, so a refused commit can be traced to its submitter
+/// ([`Self::submitter`]).
 ///
 /// Members read a group's ordered log with [`MemoryDeliveryService::fetch`],
 /// keeping their own cursor; their own messages are skipped.
@@ -110,12 +163,93 @@ pub struct MemoryDeliveryService {
     /// Welcome for 999 members is about 12 MB (SPEC §28.6).
     welcomes: HashMap<Vec<u8>, VecDeque<Arc<[u8]>>>,
     groups: HashMap<Vec<u8>, GroupLog>,
+    /// SHA-256 of each registered device's login secret.
+    logins: HashMap<Vec<u8>, [u8; 32]>,
+}
+
+/// One device's authenticated connection to a [`MemoryDeliveryService`],
+/// from [`MemoryDeliveryService::connect`]. Everything it submits is
+/// recorded as coming from that device.
+#[derive(Debug)]
+pub struct MemoryConnection<'a> {
+    service: &'a mut MemoryDeliveryService,
+    device: Vec<u8>,
+}
+
+impl MemoryConnection<'_> {
+    /// The device this connection is logged in as.
+    pub fn device(&self) -> &[u8] {
+        &self.device
+    }
 }
 
 impl MemoryDeliveryService {
     /// An empty service.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Register a device's login, as the app's account layer would when
+    /// the device signs up. Its id can then only be used through
+    /// [`Self::connect`] with this login.
+    ///
+    /// # Errors
+    ///
+    /// [`GroupError::Delivery`] if the device id is already registered.
+    pub fn register_device(&mut self, login: &DeviceLogin) -> Result<()> {
+        if self.logins.contains_key(&login.device) {
+            return Err(GroupError::Delivery("device already registered".into()));
+        }
+        self.logins.insert(login.device.clone(), secret_hash(&login.secret));
+        Ok(())
+    }
+
+    /// Whether `device` has registered a login.
+    pub fn is_registered(&self, device: &[u8]) -> bool {
+        self.logins.contains_key(device)
+    }
+
+    /// Log in: open a connection for `login`'s device.
+    ///
+    /// # Errors
+    ///
+    /// [`GroupError::Delivery`] for an unknown device or a wrong secret.
+    pub fn connect(&mut self, login: &DeviceLogin) -> Result<MemoryConnection<'_>> {
+        match self.logins.get(&login.device) {
+            Some(h) if same(h, &secret_hash(&login.secret)) => {
+                Ok(MemoryConnection { device: login.device.clone(), service: self })
+            }
+            _ => Err(GroupError::Delivery("login refused".into())),
+        }
+    }
+
+    /// The authenticated device that submitted entry `index` of a group's
+    /// log (as counted by [`Self::log_len`]), so a commit members report as
+    /// refused or unreadable can be traced to who sent it.
+    pub fn submitter(&self, group_id: &[u8], index: usize) -> Option<&[u8]> {
+        self.groups.get(group_id)?.entries.get(index).map(|(s, _)| s.as_slice())
+    }
+
+    /// Store a one-time key package for `owner`.
+    ///
+    /// # Errors
+    ///
+    /// None; returns `Result` to match [`DeliveryService`].
+    pub fn publish_key_package(&mut self, owner: &IdentityKey, key_package: Vec<u8>) -> Result<()> {
+        self.key_packages.entry(owner.to_bytes()).or_default().push_back(key_package);
+        Ok(())
+    }
+
+    /// Take (and delete) one of `owner`'s key packages.
+    ///
+    /// # Errors
+    ///
+    /// [`GroupError::Delivery`] if there is none.
+    pub fn fetch_key_package(&mut self, owner: &IdentityKey) -> Result<Vec<u8>> {
+        self.key_packages
+            .get_mut(&owner.to_bytes())
+            .and_then(VecDeque::pop_front)
+            .ok_or_else(|| GroupError::Delivery("no key package".into()))
     }
 
     /// Messages in `group_id` after `*cursor` not sent by `reader`, in
@@ -159,38 +293,35 @@ impl MemoryDeliveryService {
     }
 }
 
-impl DeliveryService for MemoryDeliveryService {
+impl DeliveryService for MemoryConnection<'_> {
     fn publish_key_package(&mut self, owner: &IdentityKey, key_package: Vec<u8>) -> Result<()> {
-        self.key_packages.entry(owner.to_bytes()).or_default().push_back(key_package);
-        Ok(())
+        self.service.publish_key_package(owner, key_package)
     }
 
     fn fetch_key_package(&mut self, owner: &IdentityKey) -> Result<Vec<u8>> {
-        self.key_packages
-            .get_mut(&owner.to_bytes())
-            .and_then(VecDeque::pop_front)
-            .ok_or_else(|| GroupError::Delivery("no key package".into()))
+        self.service.fetch_key_package(owner)
     }
 
     fn submit_commit(
         &mut self,
         group_id: &[u8],
         epoch: u64,
-        sender: &[u8],
         commit: &[u8],
         welcome: Option<(&[IdentityKey], &[u8])>,
     ) -> Result<CommitDecision> {
         if !is_commit_for(commit, group_id, epoch) {
             return Err(GroupError::Delivery("not a commit for this group and epoch".into()));
         }
-        let log = self.groups.entry(group_id.to_vec()).or_insert_with(|| GroupLog {
+        // The sender is the device this connection logged in as.
+        let sender = &self.device;
+        let log = self.service.groups.entry(group_id.to_vec()).or_insert_with(|| GroupLog {
             next_epoch: epoch,
             entries: Vec::new(),
             members: HashSet::new(),
         });
         // The first committer of a group bootstraps its member list.
         if log.members.is_empty() {
-            log.members.insert(sender.to_vec());
+            log.members.insert(sender.clone());
         }
         if !log.members.contains(sender) {
             return Err(GroupError::Delivery("sender is not a member of this group".into()));
@@ -199,18 +330,18 @@ impl DeliveryService for MemoryDeliveryService {
             return Ok(CommitDecision::Rejected);
         }
         log.next_epoch += 1;
-        log.entries.push((sender.to_vec(), commit.to_vec()));
+        log.entries.push((sender.clone(), commit.to_vec()));
         if let Some((to, w)) = welcome {
             let w: Arc<[u8]> = Arc::from(w);
             for id in to {
-                self.welcomes.entry(id.to_bytes()).or_default().push_back(Arc::clone(&w));
+                self.service.welcomes.entry(id.to_bytes()).or_default().push_back(Arc::clone(&w));
             }
         }
         Ok(CommitDecision::Accepted)
     }
 
-    fn send(&mut self, group_id: &[u8], sender: &[u8], message: &[u8]) -> Result<()> {
-        self.groups.entry(group_id.to_vec()).or_default().entries.push((sender.to_vec(), message.to_vec()));
+    fn send(&mut self, group_id: &[u8], message: &[u8]) -> Result<()> {
+        self.service.groups.entry(group_id.to_vec()).or_default().entries.push((self.device.clone(), message.to_vec()));
         Ok(())
     }
 }

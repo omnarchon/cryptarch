@@ -21,7 +21,7 @@
 //!
 //! ```
 //! use pqratchet::IdentityKeyPair;
-//! use pqratchet_groups::{DeliveryService, Group, GroupClient, GroupEvent, GroupSuite, MemoryDeliveryService};
+//! use pqratchet_groups::{DeviceLogin, Group, GroupClient, GroupEvent, GroupSuite, MemoryDeliveryService};
 //!
 //! # fn main() -> Result<(), pqratchet_groups::GroupError> {
 //! let mut rng = rand_core::UnwrapErr(getrandom::SysRng);
@@ -30,11 +30,16 @@
 //! let bob = GroupClient::new(IdentityKeyPair::generate(&mut rng), GroupSuite::default())?;
 //! ds.publish_key_package(bob.identity(), bob.key_package()?)?;
 //!
+//! // Alice's device logs in to the server; the server takes the sender of
+//! // what she submits from that login, never from the request.
+//! let alice_login = DeviceLogin::new(alice.device_id())?;
+//! ds.register_device(&alice_login)?;
+//!
 //! // Alice starts a group and adds Bob.
 //! let mut a = Group::create(&alice)?;
 //! let kp = ds.fetch_key_package(bob.identity())?;
 //! let commit = a.add(&alice, &[kp])?;
-//! a.publish_commit(&alice, &mut ds, &commit)?;
+//! a.publish_commit(&alice, &mut ds.connect(&alice_login)?, &commit)?;
 //!
 //! // Bob joins from the Welcome.
 //! let welcome = ds.fetch_welcome(bob.identity()).expect("welcome");
@@ -61,7 +66,7 @@ pub mod group;
 pub mod suite;
 
 pub use client::GroupClient;
-pub use delivery::{CommitDecision, DeliveryService, MemoryDeliveryService};
+pub use delivery::{CommitDecision, DeliveryService, DeviceLogin, MemoryConnection, MemoryDeliveryService};
 pub use error::{GroupError, Result};
 pub use group::{CommitOutput, CommitSummary, Group, GroupEvent, ProposalKind};
 pub use suite::GroupSuite;

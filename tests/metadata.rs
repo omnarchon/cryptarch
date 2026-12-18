@@ -271,7 +271,7 @@ fn sealing_key(r: &Recipient) -> SealingKey {
 }
 
 fn open_message(keys: &RecipientKeyPair, env: &[u8]) -> sealed::SealedMessage {
-    match sealed::open(keys, env).expect("open") {
+    match sealed::open(keys, env, NOW).expect("open") {
         Opened::Message(m) => m,
         Opened::Cover => panic!("expected a message"),
     }
@@ -288,7 +288,7 @@ fn a_whole_conversation_through_sealed_envelopes() {
     let to_alice = alice_pub.verify(alice_id.public(), NOW).expect("verify");
 
     let (mut a, first) = Session::initiate(&alice_id, &r.bob.upload.next_bundle(), b"hi", &mut rng()).expect("init");
-    let env = sealed::seal(&to_bob, alice_id.public(), &first, Padding::default(), &mut rng()).expect("seal");
+    let env = sealed::seal(&to_bob, alice_id.public(), &first, Padding::default(), NOW, &mut rng()).expect("seal");
     assert_eq!(wire::kind(&env), Ok(Kind::SealedEnvelope));
     assert_eq!(sealed::key_id(&env), Ok(7));
     assert!(wire::decode_incoming(&env).is_err(), "not a session message");
@@ -302,11 +302,12 @@ fn a_whole_conversation_through_sealed_envelopes() {
 
     for i in 0..10u8 {
         let reply = b.encrypt(&[i; 3]).expect("enc");
-        let env = sealed::seal(&to_alice, r.bob.id.public(), &reply, Padding::default(), &mut rng()).expect("seal");
+        let env =
+            sealed::seal(&to_alice, r.bob.id.public(), &reply, Padding::default(), NOW, &mut rng()).expect("seal");
         let m = open_message(&alice_keys, &env);
         assert_eq!(a.decrypt_sealed(&m, &mut rng()), Ok(Received::Message(vec![i; 3])));
         let msg = a.encrypt(&[i]).expect("enc");
-        let env = sealed::seal(&to_bob, alice_id.public(), &msg, Padding::default(), &mut rng()).expect("seal");
+        let env = sealed::seal(&to_bob, alice_id.public(), &msg, Padding::default(), NOW, &mut rng()).expect("seal");
         let m = open_message(&r.keys, &env);
         assert_eq!(b.decrypt_sealed(&m, &mut rng()), Ok(Received::Message(vec![i])));
     }
@@ -322,7 +323,7 @@ fn a_false_sender_claim_is_refused() {
 
     // Mallory's prekey message, sealed claiming to be from Alice.
     let (_, evil) = Session::initiate(&mallory_id, &r.bob.upload.next_bundle(), b"I am Alice", &mut rng()).expect("i");
-    let env = sealed::seal(&to_bob, alice_id.public(), &evil, Padding::default(), &mut rng()).expect("seal");
+    let env = sealed::seal(&to_bob, alice_id.public(), &evil, Padding::default(), NOW, &mut rng()).expect("seal");
     let m = open_message(&r.keys, &env);
     assert_eq!(
         Session::accept_sealed(&r.bob.id, &mut r.bob.prekeys, &m, &SessionOptions::default(), &mut rng()).err(),
@@ -343,7 +344,7 @@ fn a_false_sender_claim_is_refused() {
     );
 
     // The real one goes through.
-    let env = sealed::seal(&to_bob, alice_id.public(), &first, Padding::default(), &mut rng()).expect("seal");
+    let env = sealed::seal(&to_bob, alice_id.public(), &first, Padding::default(), NOW, &mut rng()).expect("seal");
     let m = open_message(&r.keys, &env);
     let (mut b, _) =
         Session::accept_sealed(&r.bob.id, &mut r.bob.prekeys, &m, &SessionOptions::default(), &mut rng()).expect("acc");
@@ -351,10 +352,10 @@ fn a_false_sender_claim_is_refused() {
     // A genuine message of Alice's, sealed naming Mallory: refused, and the
     // session is untouched, so the correctly labelled copy still decrypts.
     let msg = a.encrypt(b"two").expect("enc");
-    let env = sealed::seal(&to_bob, mallory_id.public(), &msg, Padding::default(), &mut rng()).expect("seal");
+    let env = sealed::seal(&to_bob, mallory_id.public(), &msg, Padding::default(), NOW, &mut rng()).expect("seal");
     let m = open_message(&r.keys, &env);
     assert_eq!(b.decrypt_sealed(&m, &mut rng()), Err(Error::SenderMismatch));
-    let env = sealed::seal(&to_bob, alice_id.public(), &msg, Padding::default(), &mut rng()).expect("seal");
+    let env = sealed::seal(&to_bob, alice_id.public(), &msg, Padding::default(), NOW, &mut rng()).expect("seal");
     assert_eq!(b.decrypt_sealed(&open_message(&r.keys, &env), &mut rng()), Ok(Received::Message(b"two".to_vec())));
 }
 
@@ -366,7 +367,7 @@ fn envelopes_hide_message_size_and_kind() {
     let mut lens = Vec::new();
     for len in [0usize, 50, 150, 200] {
         let env =
-            sealed::seal(&to_bob, alice_id.public(), &vec![1; len], Padding::default(), &mut rng()).expect("seal");
+            sealed::seal(&to_bob, alice_id.public(), &vec![1; len], Padding::default(), NOW, &mut rng()).expect("seal");
         lens.push(env.len());
         assert_eq!(
             env.len(),
@@ -380,11 +381,11 @@ fn envelopes_hide_message_size_and_kind() {
     // A cover envelope is the same size as a message of that length.
     for len in [0usize, 300, 3000] {
         let real =
-            sealed::seal(&to_bob, alice_id.public(), &vec![1; len], Padding::default(), &mut rng()).expect("seal");
-        let cover = sealed::seal_cover(&to_bob, len, Padding::default(), &mut rng()).expect("cover");
+            sealed::seal(&to_bob, alice_id.public(), &vec![1; len], Padding::default(), NOW, &mut rng()).expect("seal");
+        let cover = sealed::seal_cover(&to_bob, len, Padding::default(), NOW, &mut rng()).expect("cover");
         assert_eq!(real.len(), cover.len());
         assert_eq!(&real[..6], &cover[..6], "same version, kind and key id");
-        assert_eq!(sealed::open(&r.keys, &cover), Ok(Opened::Cover));
+        assert_eq!(sealed::open(&r.keys, &cover, NOW), Ok(Opened::Cover));
     }
 }
 
@@ -394,31 +395,31 @@ fn envelopes_open_only_for_their_recipient_and_unmodified() {
     let r = recipient(5);
     let other = recipient(5);
     let to_bob = sealing_key(&r);
-    let env = sealed::seal(&to_bob, alice_id.public(), b"secret", Padding::default(), &mut rng()).expect("seal");
+    let env = sealed::seal(&to_bob, alice_id.public(), b"secret", Padding::default(), NOW, &mut rng()).expect("seal");
     assert_eq!(open_message(&r.keys, &env).message, b"secret");
 
     // Same key id, different recipient.
-    assert_eq!(sealed::open(&other.keys, &env), Err(Error::Decrypt));
+    assert_eq!(sealed::open(&other.keys, &env, NOW), Err(Error::Decrypt));
     // A rotated-away key id.
     let rotated = recipient(6);
-    assert_eq!(sealed::open(&rotated.keys, &env), Err(Error::UnknownPreKey));
+    assert_eq!(sealed::open(&rotated.keys, &env, NOW), Err(Error::UnknownPreKey));
 
     // Every byte is covered: header bytes by the AEAD's associated data and
     // the key derivation, the rest by the tag.
     for i in (0..env.len()).step_by(13).chain([env.len() - 1]) {
         let mut t = env.clone();
         t[i] ^= 0x01;
-        assert!(sealed::open(&r.keys, &t).is_err(), "byte {i}");
+        assert!(sealed::open(&r.keys, &t, NOW).is_err(), "byte {i}");
     }
     let mut t = env.clone();
     t.push(0);
-    assert_eq!(sealed::open(&r.keys, &t), Err(Error::Malformed));
+    assert_eq!(sealed::open(&r.keys, &t, NOW), Err(Error::Malformed));
     for n in [0, 1, 2, 6, 38, 1126, 1130, env.len() - 1] {
-        assert!(sealed::open(&r.keys, &env[..n]).is_err(), "truncated to {n}");
+        assert!(sealed::open(&r.keys, &env[..n], NOW).is_err(), "truncated to {n}");
     }
     let mut v1 = env.clone();
     v1[0] = 1;
-    assert!(sealed::open(&r.keys, &v1).is_err());
+    assert!(sealed::open(&r.keys, &v1, NOW).is_err());
 }
 
 #[test]
@@ -454,7 +455,9 @@ fn recipient_keys_save_and_restore() {
     let blob = r.keys.export_encrypted(&key, &mut rng()).expect("export");
     let restored = RecipientKeyPair::import_encrypted(&key, &blob).expect("import");
     assert_eq!(restored.id(), 11);
-    let env = sealed::seal(&sealing_key(&r), hybrid().public(), b"x", Padding::default(), &mut rng()).expect("seal");
+    assert_eq!(restored.not_after(), NOT_AFTER);
+    let env =
+        sealed::seal(&sealing_key(&r), hybrid().public(), b"x", Padding::default(), NOW, &mut rng()).expect("seal");
     assert_eq!(open_message(&restored, &env).message, b"x");
     assert_eq!(
         RecipientKeyPair::import_encrypted(&StorageKey::generate(&mut rng()), &blob).err(),
@@ -479,12 +482,13 @@ fn sizes() {
     let mut r = recipient(1);
     let to_bob = sealing_key(&r);
     let (mut a, first) = Session::initiate(&alice_id, &r.bob.upload.next_bundle(), b"hi", &mut rng()).expect("init");
-    let env_first = sealed::seal(&to_bob, alice_id.public(), &first, Padding::default(), &mut rng()).expect("seal");
+    let env_first =
+        sealed::seal(&to_bob, alice_id.public(), &first, Padding::default(), NOW, &mut rng()).expect("seal");
     let (mut b, _) = Session::accept(&r.bob.id, &mut r.bob.prekeys, &first, &mut rng()).expect("accept");
     let reply = b.encrypt(b"ok").expect("enc");
     a.decrypt(&reply, &mut rng()).expect("dec");
     let m = a.encrypt(b"ok").expect("enc");
-    let env = sealed::seal(&to_bob, alice_id.public(), &m, Padding::default(), &mut rng()).expect("seal");
+    let env = sealed::seal(&to_bob, alice_id.public(), &m, Padding::default(), NOW, &mut rng()).expect("seal");
     println!(
         "short message: {} bytes, sealed {}; v2 prekey message: {}, sealed {}",
         m.len(),
@@ -561,4 +565,101 @@ fn recipient_keys_expire() {
     bytes[6] ^= 0x01; // high byte of not_after
     let k = RecipientKey::from_bytes(&bytes).expect("parse");
     assert_eq!(k.verify(r.bob.id.public(), NOW).err(), Some(Error::InvalidSignature));
+}
+
+// =====================================================================
+// Pre-release fixes
+// =====================================================================
+
+/// Issue #30: expiry is enforced past the first `verify`. A sender that
+/// cached a `SealingKey` cannot keep sealing to it, and the recipient's
+/// `open` refuses envelopes once the grace period after `not_after` ends,
+/// also for a key restored from storage.
+#[test]
+fn sealed_sender_enforces_expiry_when_sealing_and_opening() {
+    let r = recipient(30);
+    let to_bob = sealing_key(&r);
+    let alice = hybrid();
+    // Sealing: allowed up to the last second, refused after.
+    let env = sealed::seal(&to_bob, alice.public(), b"x", Padding::default(), NOT_AFTER, &mut rng()).expect("seal");
+    assert_eq!(
+        sealed::seal(&to_bob, alice.public(), b"x", Padding::default(), NOT_AFTER + 1, &mut rng()).err(),
+        Some(Error::KeyExpired)
+    );
+    assert_eq!(
+        sealed::seal_cover(&to_bob, 10, Padding::default(), NOT_AFTER + 1, &mut rng()).err(),
+        Some(Error::KeyExpired)
+    );
+    // Opening: envelopes in flight still open during the grace period.
+    assert_eq!(r.keys.not_after(), NOT_AFTER);
+    let last = NOT_AFTER + sealed::OPEN_GRACE;
+    assert!(matches!(sealed::open(&r.keys, &env, last), Ok(Opened::Message(_))));
+    assert_eq!(sealed::open(&r.keys, &env, last + 1), Err(Error::KeyExpired));
+    // The expiry survives export and import.
+    let key = StorageKey::generate(&mut rng());
+    let blob = r.keys.export_encrypted(&key, &mut rng()).expect("export");
+    let restored = RecipientKeyPair::import_encrypted(&key, &blob).expect("import");
+    assert_eq!(restored.not_after(), NOT_AFTER);
+    assert!(matches!(sealed::open(&restored, &env, last), Ok(Opened::Message(_))));
+    assert_eq!(sealed::open(&restored, &env, last + 1), Err(Error::KeyExpired));
+    // `not_after + OPEN_GRACE` saturates instead of wrapping around: a
+    // same-id key with `not_after = u64::MAX` gets past the expiry check
+    // (and fails only because the envelope is not for it).
+    let (forever, _) = RecipientKeyPair::generate(&hybrid(), 30, u64::MAX, &mut rng()).expect("generate");
+    assert_eq!(sealed::open(&forever, &env, u64::MAX), Err(Error::Decrypt));
+}
+
+/// Issue #30: a "never expires" key, or one valid for longer than
+/// `MAX_KEY_LIFETIME`, is refused when a sender verifies it.
+#[test]
+fn recipient_keys_have_a_maximum_lifetime() {
+    let bob = hybrid();
+    for (not_after, ok) in
+        [(NOW + sealed::MAX_KEY_LIFETIME, true), (NOW + sealed::MAX_KEY_LIFETIME + 1, false), (u64::MAX, false)]
+    {
+        let (_, public) = RecipientKeyPair::generate(&bob, 1, not_after, &mut rng()).expect("generate");
+        let r = public.verify(bob.public(), NOW);
+        if ok {
+            r.expect("within the cap");
+        } else {
+            assert_eq!(r.err(), Some(Error::InvalidKey), "not_after {not_after}");
+        }
+    }
+}
+
+/// Issue #29: `require_padding` also refuses this side's own policy when it
+/// never adds a byte, so a responder cannot insist on padding and then send
+/// exact-length replies.
+#[test]
+fn require_padding_refuses_an_exact_own_policy() {
+    for exact in [Padding::Off, Padding::Block(0), Padding::Block(1)] {
+        assert!(exact.is_exact());
+        let own = SessionOptions { require_padding: true, padding: Some(exact), ..SessionOptions::default() };
+        // Responder: Alice's prekey message is padded, but Bob's own policy
+        // would not pad his replies. Refused before any prekey is used.
+        let (a_id, mut b) = ids(true);
+        let (_, first) = Session::initiate(&a_id, &b.upload.next_bundle(), b"x", &mut rng()).expect("init");
+        assert_eq!(
+            Session::accept_with_options(&b.id, &mut b.prekeys, &first, &own, &mut rng()).err(),
+            Some(Error::NotPadded),
+            "responder {exact:?}"
+        );
+        Session::accept(&b.id, &mut b.prekeys, &first, &mut rng()).expect("prekeys unchanged");
+        // Initiator: the same policy is refused too.
+        let (a_id, mut b) = ids(true);
+        assert_eq!(
+            Session::initiate_with_options(&a_id, &b.upload.next_bundle(), b"x", &own, &mut rng()).err(),
+            Some(Error::NotPadded),
+            "initiator {exact:?}"
+        );
+    }
+    // Policies that pad still pass on both sides.
+    assert!(!Padding::Block(2).is_exact() && !Padding::default().is_exact());
+    for p in [Padding::Block(160), Padding::default()] {
+        let opts = SessionOptions { require_padding: true, padding: Some(p), ..SessionOptions::default() };
+        let (a_id, mut b) = ids(true);
+        let (_, first) =
+            Session::initiate_with_options(&a_id, &b.upload.next_bundle(), b"x", &opts, &mut rng()).expect("init");
+        Session::accept_with_options(&b.id, &mut b.prekeys, &first, &opts, &mut rng()).expect("accept");
+    }
 }

@@ -88,10 +88,11 @@ Rules every app must follow (same as the core crate):
 * Storage keys and plaintexts are wiped on the Rust side, including the
   buffers UniFFI and wasm-bindgen pass through (a custom zeroizing
   converter for Swift and Kotlin; plaintexts copied straight into a JS
-  `Uint8Array` and wiped from Wasm memory). What the library cannot wipe:
-  the copies in Swift's, Kotlin's or JavaScript's own heap, and the one
-  buffer per returned plaintext that Swift or Kotlin frees after copying
-  it out. In C, free plaintexts promptly with `pq_bytes_free`, which wipes
+  `Uint8Array` and wiped from Wasm memory). The Swift and Kotlin library
+  also wipes every heap block it frees (its `wipe-on-free` allocator, on by
+  default), which covers the buffer each returned plaintext travels in:
+  Swift or Kotlin frees it after copying the bytes out. What the library
+  cannot wipe: the copies in Swift's, Kotlin's or JavaScript's own heap. In C, free plaintexts promptly with `pq_bytes_free`, which wipes
   first; an output `PqBytes` must be empty, or the call refuses to
   overwrite it.
 * JavaScript `SessionOptions` are checked strictly: an unknown key or a

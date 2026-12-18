@@ -36,14 +36,14 @@
 //! // Alice checks it is signed by the Bob she knows and not expired, then seals to it.
 //! let bob_key = sealed::RecipientKey::from_bytes(&published)?.verify(bob_id.public(), now)?;
 //! let (mut alice, first) = Session::initiate(&alice_id, &server.next_bundle(), b"hi Bob", &mut rng)?;
-//! let envelope = sealed::seal(&bob_key, alice_id.public(), &first, Padding::default(), &mut rng)?;
+//! let envelope = sealed::seal(&bob_key, alice_id.public(), &first, Padding::default(), now, &mut rng)?;
 //!
 //! // The server routes on the recipient key id only.
 //! assert_eq!(sealed::key_id(&envelope)?, bob_sealed.id());
 //!
 //! // Bob opens it and learns who it claims to be from. `accept_sealed`
 //! // checks that the prekey message inside really is from that sender.
-//! let sealed::Opened::Message(m) = sealed::open(&bob_sealed, &envelope)? else { unreachable!() };
+//! let sealed::Opened::Message(m) = sealed::open(&bob_sealed, &envelope, now)? else { unreachable!() };
 //! let (mut bob, text) =
 //!     Session::accept_sealed(&bob_id, &mut bob_prekeys, &m, &SessionOptions::default(), &mut rng)?;
 //! assert_eq!(text, pqratchet::Received::Message(b"hi Bob".to_vec()));
@@ -65,10 +65,16 @@
 //! **Rotation.** Anyone who later steals a [`RecipientKeyPair`] and recorded
 //! the envelopes sent to it learns who sent them (not what they said, which
 //! the session protects). Every recipient key carries a signed `not_after`
-//! time, and [`RecipientKey::verify`] refuses an expired one
-//! ([`Error::KeyExpired`]), so a server cannot keep handing out an old key.
-//! Rotate recipient keys (for example weekly), give each a new id, keep the
-//! old secret only until envelopes in flight have arrived, then drop it.
+//! time, checked at every step: [`RecipientKey::verify`] refuses an expired
+//! key, so a server cannot keep handing out an old one; [`seal`] refuses a
+//! [`SealingKey`] the sender cached past `not_after`; and [`open`] refuses
+//! envelopes more than [`OPEN_GRACE`] after it, so a key the app forgot to
+//! delete stops working (all [`Error::KeyExpired`]). A key valid for more
+//! than [`MAX_KEY_LIFETIME`] (for example `not_after = u64::MAX`, "never")
+//! is refused by `verify` ([`Error::InvalidKey`]): there is no lifetime
+//! that never ends. Rotate recipient keys (for example weekly), give each a
+//! new id, keep the old secret only until envelopes in flight have arrived,
+//! then drop it.
 
 use alloc::vec::Vec;
 use core::fmt;
@@ -112,8 +118,25 @@ pub const ENVELOPE_OVERHEAD: usize = HEADER_LEN + 4 + TAG_LEN + SenderId::LEN + 
 /// Length of an encoded [`RecipientKey`].
 pub const RECIPIENT_KEY_LEN: usize = 2 + 4 + 8 + 32 + mlkem768::ENCAPSULATION_KEY_LEN + composite::SIGNATURE_LEN;
 
-/// Version of the saved [`RecipientKeyPair`] state.
-const STATE_VERSION: u8 = 1;
+/// Version of the saved [`RecipientKeyPair`] state. Version 2 added
+/// `not_after`; version 1 blobs are refused.
+const STATE_VERSION: u8 = 2;
+
+/// The longest a recipient key may be valid, counted from when a sender
+/// verifies it: 90 days. [`RecipientKey::verify`] refuses a key whose
+/// `not_after` is further ahead ([`Error::InvalidKey`]), so a recipient
+/// cannot publish a key that never expires (`not_after = u64::MAX`) or one
+/// that would stay usable for years if its secret leaked. Rotate well
+/// within this (weekly, say); the margin covers senders whose clocks run
+/// slow.
+pub const MAX_KEY_LIFETIME: u64 = 90 * 24 * 3600;
+
+/// How long after a recipient key's `not_after` [`open`] still accepts
+/// envelopes sealed to it: 30 days, for envelopes sealed just before
+/// expiry that sit on the server while the recipient is offline. After
+/// that `open` refuses them ([`Error::KeyExpired`]); delete the secret by
+/// then.
+pub const OPEN_GRACE: u64 = 30 * 24 * 3600;
 
 /// A short, fixed-size name for an identity key, carried inside sealed
 /// envelopes so the recipient knows which session a message belongs to:
@@ -193,7 +216,8 @@ impl RecipientKey {
     ///
     /// [`Error::InvalidSignature`] if the signature is not `owner`'s, or
     /// `owner` is a classic identity; [`Error::KeyExpired`] if `now` is
-    /// after `not_after`.
+    /// after `not_after`; [`Error::InvalidKey`] if `not_after` is more than
+    /// [`MAX_KEY_LIFETIME`] after `now`.
     pub fn verify(&self, owner: &IdentityKey, now: u64) -> Result<SealingKey> {
         owner.verify(
             Purpose::SealedSenderKey,
@@ -202,6 +226,9 @@ impl RecipientKey {
         )?;
         if now > self.not_after {
             return Err(Error::KeyExpired);
+        }
+        if self.not_after - now > MAX_KEY_LIFETIME {
+            return Err(Error::InvalidKey);
         }
         Ok(SealingKey {
             id: self.id,
@@ -267,7 +294,7 @@ impl SealingKey {
     }
 
     /// When the key expires (Unix time, seconds). Fetch a new one from the
-    /// recipient's server before then; [`seal`] does not check the time.
+    /// recipient's server before then: [`seal`] refuses it afterwards.
     pub fn not_after(&self) -> u64 {
         self.not_after
     }
@@ -277,6 +304,7 @@ impl SealingKey {
 /// redacted `Debug`.
 pub struct RecipientKeyPair {
     id: u32,
+    not_after: u64,
     owner: SenderId,
     x25519: dh::PrivateKey,
     x25519_public: dh::PublicKey,
@@ -316,18 +344,30 @@ impl RecipientKeyPair {
         let ek = mlkem.encapsulation_key();
         let signature =
             identity.sign_for(Purpose::SealedSenderKey, &signed_body(id, not_after, &x25519_public, &ek), rng)?;
-        let pair = Self::from_parts(id, SenderId::of(identity.public()), x25519, mlkem);
+        let pair = Self::from_parts(id, not_after, SenderId::of(identity.public()), x25519, mlkem);
         Ok((pair, RecipientKey { id, not_after, x25519: x25519_public, mlkem: ek, signature }))
     }
 
-    fn from_parts(id: u32, owner: SenderId, x25519: dh::PrivateKey, mlkem: mlkem768::DecapsulationKey) -> Self {
+    fn from_parts(
+        id: u32,
+        not_after: u64,
+        owner: SenderId,
+        x25519: dh::PrivateKey,
+        mlkem: mlkem768::DecapsulationKey,
+    ) -> Self {
         let mlkem_hash = hash::sha256(&[&mlkem.encapsulation_key().to_bytes()]);
-        Self { id, owner, x25519_public: x25519.public_key(), x25519, mlkem, mlkem_hash }
+        Self { id, not_after, owner, x25519_public: x25519.public_key(), x25519, mlkem, mlkem_hash }
     }
 
     /// The key id, as [`key_id`] reads it from envelopes.
     pub fn id(&self) -> u32 {
         self.id
+    }
+
+    /// The signed expiry this key was published with (Unix time, seconds).
+    /// [`open`] refuses envelopes to it from [`OPEN_GRACE`] after this.
+    pub fn not_after(&self) -> u64 {
+        self.not_after
     }
 
     /// Encrypt for storage under `key`.
@@ -336,9 +376,10 @@ impl RecipientKeyPair {
     ///
     /// [`Error::Encrypt`] only if the AEAD itself fails.
     pub fn export_encrypted<R: CryptoRng + ?Sized>(&self, key: &StorageKey, rng: &mut R) -> Result<Vec<u8>> {
-        let mut state = Zeroizing::new(Vec::with_capacity(1 + 4 + 32 + 32 + mlkem768::SEED_LEN));
+        let mut state = Zeroizing::new(Vec::with_capacity(1 + 4 + 8 + 32 + 32 + mlkem768::SEED_LEN));
         state.push(STATE_VERSION);
         codec::put_u32(&mut state, self.id);
+        codec::put_u64(&mut state, self.not_after);
         state.extend_from_slice(self.owner.as_bytes());
         state.extend_from_slice(self.x25519.to_bytes().as_ref());
         state.extend_from_slice(self.mlkem.to_seed().as_ref());
@@ -351,7 +392,8 @@ impl RecipientKeyPair {
     ///
     /// [`Error::Decrypt`] for a wrong key or a modified blob,
     /// [`Error::Malformed`] for another kind of blob or bad contents,
-    /// [`Error::UnsupportedVersion`] for a newer format.
+    /// [`Error::UnsupportedVersion`] for another format version (including
+    /// version 1, saved before keys stored their expiry).
     pub fn import_encrypted(key: &StorageKey, bytes: &[u8]) -> Result<Self> {
         let state = storage::open(key, storage::Kind::SealedSender, bytes)?;
         let mut r = Reader::new(&state);
@@ -359,11 +401,12 @@ impl RecipientKeyPair {
             return Err(Error::UnsupportedVersion);
         }
         let id = r.u32()?;
+        let not_after = r.u64()?;
         let owner = SenderId(r.array()?);
         let x25519 = dh::PrivateKey::from_bytes(*Zeroizing::new(r.array::<32>()?));
         let mlkem = mlkem768::DecapsulationKey::from_seed_slice(r.take(mlkem768::SEED_LEN)?)?;
         r.finish()?;
-        Ok(Self::from_parts(id, owner, x25519, mlkem))
+        Ok(Self::from_parts(id, not_after, owner, x25519, mlkem))
     }
 }
 
@@ -413,19 +456,26 @@ fn seal_framed<R: CryptoRng + ?Sized>(to: &SealingKey, framed: &[u8], rng: &mut 
 }
 
 /// Seal `message` (normally the wire bytes from [`crate::Session::encrypt`])
-/// from `sender` to the recipient of `to`, padded with `padding`.
+/// from `sender` to the recipient of `to`, padded with `padding`. `now` is
+/// the sender's clock (Unix time, seconds).
 ///
 /// # Errors
 ///
-/// [`Error::MessageTooLarge`] for a message over [`MAX_MESSAGE_LEN`],
-/// [`Error::NonContributoryDh`] / [`Error::Encrypt`] if a primitive fails.
+/// [`Error::KeyExpired`] if `now` is after `to`'s `not_after` (fetch and
+/// verify a fresh key), [`Error::MessageTooLarge`] for a message over
+/// [`MAX_MESSAGE_LEN`], [`Error::NonContributoryDh`] / [`Error::Encrypt`]
+/// if a primitive fails.
 pub fn seal<R: CryptoRng + ?Sized>(
     to: &SealingKey,
     sender: &IdentityKey,
     message: &[u8],
     padding: Padding,
+    now: u64,
     rng: &mut R,
 ) -> Result<Vec<u8>> {
+    if now > to.not_after {
+        return Err(Error::KeyExpired);
+    }
     if message.len() > MAX_MESSAGE_LEN {
         return Err(Error::MessageTooLarge);
     }
@@ -448,8 +498,12 @@ pub fn seal_cover<R: CryptoRng + ?Sized>(
     to: &SealingKey,
     len: usize,
     padding: Padding,
+    now: u64,
     rng: &mut R,
 ) -> Result<Vec<u8>> {
+    if now > to.not_after {
+        return Err(Error::KeyExpired);
+    }
     if len > MAX_MESSAGE_LEN {
         return Err(Error::MessageTooLarge);
     }
@@ -492,23 +546,28 @@ pub struct SealedMessage {
     pub message: Vec<u8>,
 }
 
-/// Open an envelope sealed to `keys`.
+/// Open an envelope sealed to `keys`. `now` is the recipient's clock (Unix
+/// time, seconds).
 ///
 /// # Errors
 ///
 /// [`Error::Malformed`] / [`Error::UnsupportedVersion`] for bytes that are
 /// not an envelope (or a bad framing inside one), [`Error::UnknownPreKey`]
-/// for an envelope sealed to another key id, [`Error::InvalidKey`] /
+/// for an envelope sealed to another key id, [`Error::KeyExpired`] if `now`
+/// is more than [`OPEN_GRACE`] after the key's `not_after`, [`Error::InvalidKey`] /
 /// [`Error::NonContributoryDh`] for a bad ephemeral key, and
 /// [`Error::Decrypt`] for an envelope not sealed to this key or modified in
 /// transit.
-pub fn open(keys: &RecipientKeyPair, envelope: &[u8]) -> Result<Opened> {
+pub fn open(keys: &RecipientKeyPair, envelope: &[u8], now: u64) -> Result<Opened> {
     let mut r = Reader::new(envelope);
     if wire::expect(&mut r, Kind::SealedEnvelope)? != wire::VERSION_2 {
         return Err(Error::Malformed);
     }
     if r.u32()? != keys.id {
         return Err(Error::UnknownPreKey);
+    }
+    if now > keys.not_after.saturating_add(OPEN_GRACE) {
+        return Err(Error::KeyExpired);
     }
     let e = dh::PublicKey::from_canonical_bytes(r.array()?)?;
     let ct = r.take(mlkem768::CIPHERTEXT_LEN)?;

@@ -81,6 +81,14 @@ impl Padding {
         matches!(self, Padding::Off)
     }
 
+    /// Whether this policy never adds a byte: [`Padding::Off`], or
+    /// [`Padding::Block`] of 0 or 1. Messages sent with it show their exact
+    /// length, so `SessionOptions::require_padding` refuses it as this
+    /// side's own policy too.
+    pub fn is_exact(&self) -> bool {
+        matches!(self, Padding::Off | Padding::Block(0 | 1))
+    }
+
     /// The length a framed message with `content_len` bytes of content is
     /// padded to under this policy (before the AEAD tag), capped at
     /// `content_len + FRAME_OVERHEAD` or `cap`, whichever is larger.

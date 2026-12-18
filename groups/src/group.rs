@@ -148,15 +148,24 @@ fn join_config() -> MlsGroupJoinConfig {
         .build()
 }
 
-/// Whether this member is bringing a leaf into the group itself (adding a
-/// key package, committing its own leaf), so the credential must not have
-/// expired by this member's clock, or is checking a leaf someone else
-/// brought in. Expiry is only ever judged by the member making a commit:
-/// receivers judging it by their own clocks would disagree with each other
-/// (late or skewed members) and split the group (SPEC §28.3).
+/// How a leaf is being checked (SPEC §28.3).
+///
+/// Expiry is judged exactly only by the member making a commit: receivers
+/// judging it by their own clocks would disagree with each other (late or
+/// skewed members) and split the group. Receivers only refuse credentials
+/// expired by a wide margin ([`credential::RECEIVER_EXPIRY_GRACE`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Use {
+    /// This member is bringing the leaf into the group itself (adding a
+    /// key package, committing its own leaf): the credential must not have
+    /// expired by this member's clock.
     NewLeaf,
+    /// Someone else's commit or proposal brings the leaf in (an add, an
+    /// update, a commit's path): refused only if its credential expired
+    /// more than the grace period ago.
+    ReceivedLeaf,
+    /// A leaf already in the group: never refused for its age, so members
+    /// stay attributable after their credentials expire.
     Existing,
 }
 
@@ -526,7 +535,7 @@ impl Group {
         output: &CommitOutput,
     ) -> Result<CommitDecision> {
         let welcome = output.welcome.as_deref().map(|w| (output.added.as_slice(), w));
-        let decision = ds.submit_commit(self.group_id(), output.epoch, client.device_id(), &output.commit, welcome)?;
+        let decision = ds.submit_commit(self.group_id(), output.epoch, &output.commit, welcome)?;
         match decision {
             CommitDecision::Accepted => self.merge_pending_commit(client)?,
             CommitDecision::Rejected => self.discard_pending_commit(client)?,
@@ -623,7 +632,7 @@ impl Group {
             }
         }
         if let Some(leaf) = staged.update_path_leaf_node() {
-            let id = self.check_leaf(leaf.credential(), leaf.signature_key().as_slice(), Use::Existing)?;
+            let id = self.check_leaf(leaf.credential(), leaf.signature_key().as_slice(), Use::ReceivedLeaf)?;
             if &id != committer {
                 return Err(GroupError::IdentityChanged);
             }
@@ -652,12 +661,12 @@ impl Group {
                 Ok(ProposalKind::Add(self.check_leaf(
                     leaf.credential(),
                     leaf.signature_key().as_slice(),
-                    Use::Existing,
+                    Use::ReceivedLeaf,
                 )?))
             }
             Proposal::Update(up) => {
                 let leaf = up.leaf_node();
-                let new = self.check_leaf(leaf.credential(), leaf.signature_key().as_slice(), Use::Existing)?;
+                let new = self.check_leaf(leaf.credential(), leaf.signature_key().as_slice(), Use::ReceivedLeaf)?;
                 if new != self.identity_at(by)? {
                     return Err(GroupError::IdentityChanged);
                 }
@@ -712,7 +721,12 @@ impl Verified {
                 v
             }
         };
-        if use_ == Use::NewLeaf && !v.is_current(credential::now()) {
+        let expired = match use_ {
+            Use::NewLeaf => !v.is_current(credential::now()),
+            Use::ReceivedLeaf => v.is_long_expired(credential::now()),
+            Use::Existing => false,
+        };
+        if expired {
             return Err(GroupError::CredentialExpired);
         }
         Ok(v.identity)

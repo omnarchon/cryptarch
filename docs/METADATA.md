@@ -52,7 +52,10 @@ as Signal does with 160 bytes.
   still on 0.1.0-alpha has a classic identity and would refuse padded
   messages. `Some(policy)` pads every session; `Some(Padding::Off)` none.
 * `require_padding: true` makes either side refuse an unpadded session
-  (`Error::NotPadded`), so a responder can insist on it.
+  (`Error::NotPadded`), so a responder can insist on it. It also refuses
+  the side's own `padding` if that never adds a byte (`Some(Padding::Off)`,
+  `Some(Padding::Block(0 | 1))`), so that side's own messages are padded
+  too.
 
 **Still visible:** which bucket a message falls into. A 300 KB photo is
 still obviously not a "hi". Large attachments should be encrypted
@@ -119,7 +122,10 @@ ciphertext is 1,088 of them). A short padded message grows from 318 to
 * **Key rotation.** Whoever later steals a recipient key and recorded the
   envelopes learns who sent them (never what they said). Rotate recipient
   keys, for example weekly, and delete old ones once envelopes in flight
-  have arrived.
+  have arrived. The library enforces the signed expiry everywhere:
+  `verify` refuses expired keys and keys valid for more than 90 days,
+  `seal` refuses a cached key after `not_after`, and `open` refuses
+  envelopes 30 days after it (`sealed::OPEN_GRACE`).
 
 ## 3. Cover traffic hooks
 

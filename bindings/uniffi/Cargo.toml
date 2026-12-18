@@ -20,13 +20,20 @@ path = "src/bin/uniffi-bindgen.rs"
 required-features = ["cli"]
 
 [features]
-default = []
+default = ["wipe-on-free"]
+# Wipe every heap block this library frees (a zeroizing global allocator
+# around the system one). This is what wipes the buffer holding each
+# returned plaintext, which Swift and Kotlin free after copying it out
+# (issue #33). Turn off only if the app links this crate as a Rust library
+# and installs its own global allocator.
+wipe-on-free = []
 # Builds the `uniffi-bindgen` command that generates Swift and Kotlin code.
 cli = ["uniffi/cli"]
 
 [dependencies]
 pqratchet-embed = { workspace = true, features = ["uniffi"] }
 uniffi = { workspace = true }
+zeroize = { workspace = true }
 
 [lints]
 workspace = true

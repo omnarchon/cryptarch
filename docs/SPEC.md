@@ -1522,17 +1522,24 @@ not_after       = u64be, seconds since the Unix epoch
   (and drops from the store) a proposed add whose credential has lapsed,
   and any commit is refused while the committer's own credential has
   expired, so the app must `rotate_signer` and `update` first
-  (`CredentialExpired`). Members **processing** a commit or proposal, and
-  members joining from a Welcome, check the signature and binding but not
-  the time: their clocks and the moment they come online differ, and MLS
-  needs every member to accept the same commits, so a local-time check
-  there would split the group and blame an honest committer. Members already
-  in a group stay attributable after expiry. The price: expiry binds only
-  **honest** committers. A malicious member running plain OpenMLS can still
-  add a key package whose credential expired long ago (say, from a stolen
-  old device key), and honest members accept it. A middle ground, refusing
-  only credentials expired by a wide margin such as `not_after + 7 days`,
-  is listed in §28.8. `GroupClient::rotate_signer` makes a new leaf
+  (`CredentialExpired`). Members **processing** a commit or proposal check
+  the signature and binding, but judge the time only loosely: their clocks
+  and the moment they come online differ, and MLS needs every member to
+  accept the same commits, so an exact local-time check there would split
+  the group and blame an honest committer. Instead they refuse a leaf the
+  commit or proposal brings in (an add, an update, the committer's path
+  leaf) only if its credential expired more than
+  `credential::RECEIVER_EXPIRY_GRACE` (7 days) ago by their clock
+  (`CredentialExpired`, inside `CommitRefused` for a commit; issue #28).
+  So a malicious member running plain OpenMLS cannot add a key package
+  whose credential expired long ago (say, from a stolen old device key);
+  within the margin, expiry still binds only honest committers. The cost:
+  a member who processes an honest commit more than 7 days after the
+  added credential lapsed (offline that long, or a clock that far ahead)
+  refuses it and falls out of step, and has to rejoin. Members joining
+  from a Welcome do not check the time, and leaves already in a group are
+  never refused for their age, so members stay attributable after expiry.
+  `GroupClient::rotate_signer` makes a new leaf
   signing key and credential; each group moves this device's leaf to it on
   its next `Group::update` (OpenMLS `build_with_new_signer`, the commit
   signed by the old key). This bounds how long a stolen leaf signing key
@@ -1599,10 +1606,17 @@ old commit with its epoch rewritten; the server must therefore also accept
 commits only from authenticated members of the group, taking the sender
 from the authenticated connection (the app's login), never from the
 request, and must record who submitted each commit.
-`MemoryDeliveryService` models the member list per group (`add_member` /
-`remove_member`; the first committer founds the list), but it trusts the
-sender id it is passed, and device ids are not secret, so it is a test
-stand-in and must not be copied as the real check.
+The `DeliveryService` trait therefore takes no sender at all: an
+implementation is one device's authenticated connection. The in-memory
+`MemoryDeliveryService` models that (issue #27): a device registers a
+`DeviceLogin` (its id and a random secret; the service keeps only a hash,
+and refuses a second registration of the same id), opens a
+`MemoryConnection` with it (`connect`, refused for an unknown device or a
+wrong secret), and the connection's device is the sender of everything
+submitted through it. It keeps the member list per group (`add_member` /
+`remove_member`; the first committer founds the list) and the
+authenticated submitter of every log entry (`submitter`). A real server
+replaces the login with its own (account, device token, mutual TLS).
 
 If a commit for the current epoch cannot even be read (it fails to decrypt
 or does not verify), `process` returns `UnreadableCommit`: there is no
@@ -1747,11 +1761,10 @@ joins across the tree, a message, removal of 100, an update, convergence.
    itself has published analyses. A small model of §28.3 (binding,
    impostor leaves) belongs in Phase 2's work.
 8. **Audit B** (roadmap): this crate and the credential integration.
-9. **Expiry against malicious committers** (§28.3): receivers could refuse
-   credentials expired by a wide margin (for example `not_after + 7 days`),
-   far beyond realistic lateness and clock skew, so a stolen old device key
-   cannot be added for ever. Not done: it brings back a local-clock check,
-   if a loose one.
+9. **Expiry against malicious committers** (§28.3): done (issue #28).
+   Receivers refuse new leaves whose credentials expired more than 7 days
+   ago, a loose local-clock check; whether 7 days is the right margin
+   (against members offline longer than that) is still open.
 
 ## 29. Less metadata: padding, cover messages, sealed sender (v2, roadmap Phase 6)
 
@@ -1807,7 +1820,10 @@ hybrid identity on either side, which a 0.1 peer cannot read anyway) are
 padded; classic-to-classic sessions stay in the 0.1 format.
 `Some(policy)` pads every session, `Some(Padding::Off)` none.
 `require_padding` makes either side refuse an unpadded session
-(`NotPadded`; the responder checks before touching any prekey).
+(`NotPadded`; the responder checks before touching any prekey), and also
+refuse its own policy if that never adds a byte (`Off`, `Block(0)`,
+`Block(1)`: `Padding::is_exact`), so a responder that insists on padding
+cannot send exact-length replies itself (issue #29).
 
 ### 29.3 Cover messages
 
@@ -1853,9 +1869,17 @@ never verifies one. Wire kind `0x07`:
 
 Total 4,603 bytes. `RecipientKey::verify(owner, now)` checks the signature
 and refuses a key with `now > not_after` (`KeyExpired`), so a server cannot
-keep serving a rotated-out (possibly leaked) key; it returns a `SealingKey`
-bound to `owner`. `seal` does not look at the clock; senders re-verify a
-fresh key before `not_after`.
+keep serving a rotated-out (possibly leaked) key, and a key with
+`not_after − now > MAX_KEY_LIFETIME` (90 days; `InvalidKey`), so no key is
+valid for ever (`not_after = u64::MAX`); it returns a `SealingKey` bound to
+`owner` that remembers `not_after`. Expiry is then checked at every use
+(issue #30): `seal(…, now, …)` and `seal_cover` refuse a cached key once
+`now > not_after` (`KeyExpired`; senders re-verify a fresh key), and the
+recipient's `RecipientKeyPair` stores `not_after` (saved state version 2;
+version 1 blobs are refused) so `open(keys, envelope, now)` refuses
+envelopes once `now > not_after + OPEN_GRACE` (30 days, for envelopes
+queued while the recipient is offline; `KeyExpired`). The recipient should
+delete the secret by then.
 
 ### 29.6 Envelope
 

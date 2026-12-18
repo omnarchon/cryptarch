@@ -6,6 +6,44 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Security: pre-release fixes (issues #27, #28, #29, #30, #33)
+- **Sealed sender expiry is enforced at every step (#30).** `seal` and
+  `seal_cover` refuse a cached `SealingKey` once `now > not_after`, and
+  `open` refuses envelopes once `now > not_after + sealed::OPEN_GRACE`
+  (30 days, for envelopes queued while the recipient is offline), all with
+  `Error::KeyExpired`. `RecipientKey::verify` refuses a key valid for more
+  than `sealed::MAX_KEY_LIFETIME` (90 days), including `not_after =
+  u64::MAX` (`Error::InvalidKey`). **Breaking:** `seal`, `seal_cover` and
+  `open` take `now: u64`; `RecipientKeyPair` stores `not_after`
+  (`RecipientKeyPair::not_after()`), saved state version 2 (version 1
+  blobs are refused with `UnsupportedVersion`).
+- **`require_padding` also checks our own policy (#29).** Either side now
+  refuses (`Error::NotPadded`) its own `padding` if it never adds a byte
+  (`Some(Padding::Off)`, `Some(Padding::Block(0 | 1))`; new
+  `Padding::is_exact`), so a responder that insists on padding cannot send
+  exact-length replies.
+- **Swift and Kotlin: the returned plaintext buffer is wiped (#33).**
+  `pqratchet-uniffi` installs a global allocator that wipes every heap
+  block before freeing it (`WipeOnFree`, default feature `wipe-on-free`),
+  which covers the `RustBuffer` that Swift or Kotlin frees after copying a
+  plaintext out. UniFFI frees every buffer through one function, so no
+  converter could reach it.
+- **Groups: receivers refuse long-expired credentials (#28).** A leaf that
+  someone else's commit or proposal brings in (add, update, path leaf) is
+  refused if its credential expired more than
+  `credential::RECEIVER_EXPIRY_GRACE` (7 days) ago (`CredentialExpired`,
+  inside `CommitRefused` for a commit), so a malicious member can no
+  longer add a key package from a long-dead device key. Members offline
+  for longer than that may refuse an honest commit (SPEC §28.3).
+- **Groups: the test delivery service authenticates the sender (#27).**
+  **Breaking:** `DeliveryService::submit_commit` and `send` no longer take
+  a sender; an implementation is one device's authenticated connection.
+  `MemoryDeliveryService` now needs a `DeviceLogin`
+  (`register_device`, `connect`) and implements the trait on the returned
+  `MemoryConnection`; it records the authenticated submitter of each log
+  entry (`submitter`). Its `publish_key_package` / `fetch_key_package` are
+  inherent methods.
+
 ### Fixed: restoring a saved session no longer reuses message keys (issue #32; SPEC §30)
 - **Root cause of review finding H1 (PR #8).** Restoring a session blob
   older than what was already sent (a backup restore, or a crash between
