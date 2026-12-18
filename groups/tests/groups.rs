@@ -446,3 +446,68 @@ fn delivery_service_authenticates_the_sender() {
     ms[0].send(&mut ds, b"hi");
     assert_eq!(ds.submitter(&gid, ds.log_len(&gid) - 1), Some(alice_device.as_slice()));
 }
+
+/// Review of #27 (M-1): a member's device id is public, so the server must
+/// not let anyone register it after the fact. `add_member` refuses a device
+/// that has no login, so an added member always already owns its id.
+#[test]
+fn unregistered_device_cannot_be_added_or_squatted() {
+    let mut ds = MemoryDeliveryService::new();
+    let mut ms = group_of(2, GroupSuite::default(), &mut ds);
+    let gid = ms[0].g().group_id().to_vec();
+    // Every member was registered before it was added.
+    for m in &ms {
+        assert!(ds.is_registered(m.client.device_id()));
+    }
+    // Mallory cannot take over a member's id...
+    let forged = DeviceLogin::new(ms[1].client.device_id()).unwrap();
+    assert!(matches!(ds.register_device(&forged), Err(GroupError::Delivery(_))));
+    // ...and an id nobody has registered cannot be added.
+    let carol = Member::new(GroupSuite::default());
+    assert!(matches!(ds.add_member(&gid, carol.client.device_id()), Err(GroupError::Delivery(_))));
+    // Nor can anyone be added to a group that was never founded.
+    let _ = carol.conn(&mut ds);
+    assert!(matches!(ds.add_member(b"no such group", carol.client.device_id()), Err(GroupError::Delivery(_))));
+    // Nor log in with it.
+    assert!(ds.connect(&forged).is_err());
+}
+
+/// Review of #27 (L-1): only the first commit to an unknown group founds
+/// it. A group whose member list is emptied later is not handed to the
+/// next device that commits.
+#[test]
+fn emptied_group_cannot_be_claimed() {
+    let mut ds = MemoryDeliveryService::new();
+    let mut ms = group_of(2, GroupSuite::default(), &mut ds);
+    let gid = ms[0].g().group_id().to_vec();
+    for m in &ms {
+        ds.remove_member(&gid, m.client.device_id());
+    }
+    let out = ms[0].op(|g, c| g.update(c)).unwrap();
+    let stranger = Member::new(GroupSuite::default());
+    let r = stranger.conn(&mut ds).submit_commit(&gid, out.epoch, &out.commit, None);
+    assert!(matches!(r, Err(GroupError::Delivery(_))), "{r:?}");
+    // The removed members are refused too.
+    let r = ms[0].conn(&mut ds).submit_commit(&gid, out.epoch, &out.commit, None);
+    assert!(matches!(r, Err(GroupError::Delivery(_))), "{r:?}");
+}
+
+/// Review of #27 (L-2): only members append messages to a group's log,
+/// and a message never creates a group.
+#[test]
+fn send_requires_membership() {
+    let mut ds = MemoryDeliveryService::new();
+    let mut ms = group_of(2, GroupSuite::default(), &mut ds);
+    let gid = ms[0].g().group_id().to_vec();
+    let before = ds.log_len(&gid);
+    let stranger = Member::new(GroupSuite::default());
+    assert!(matches!(stranger.conn(&mut ds).send(&gid, b"junk"), Err(GroupError::Delivery(_))));
+    assert_eq!(ds.log_len(&gid), before);
+    // Sending to an unknown group id creates nothing that a later commit
+    // could find empty.
+    assert!(matches!(stranger.conn(&mut ds).send(b"unknown", b"junk"), Err(GroupError::Delivery(_))));
+    assert_eq!(ds.log_len(b"unknown"), 0);
+    // Members still send.
+    ms[1].send(&mut ds, b"hi");
+    assert_eq!(texts(ms[0].sync(&ds)), vec![b"hi".to_vec()]);
+}

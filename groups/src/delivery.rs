@@ -272,15 +272,32 @@ impl MemoryDeliveryService {
         self.welcomes.get_mut(&identity.to_bytes())?.pop_front().map(|w| w.to_vec())
     }
 
-    /// Allow `device` to submit commits to `group_id`. A real server does this
-    /// from its own authenticated accounts when a member joins; here the app
-    /// (or test) says so.
-    pub fn add_member(&mut self, group_id: &[u8], device: &[u8]) {
-        self.groups.entry(group_id.to_vec()).or_default().members.insert(device.to_vec());
+    /// Allow `device` to submit commits and messages to `group_id`. A real
+    /// server does this from its own authenticated accounts when a member
+    /// joins; here the app (or test) says so.
+    ///
+    /// The device must already have registered its login
+    /// ([`Self::register_device`]): otherwise anyone who knows its id (which
+    /// is not secret) could register it first and act as that member. A
+    /// real server binds the device id to the account when the device signs
+    /// up, before it can be added anywhere.
+    ///
+    /// # Errors
+    ///
+    /// [`GroupError::Delivery`] if `device` has not registered a login, or
+    /// `group_id` has not been founded by a first commit.
+    pub fn add_member(&mut self, group_id: &[u8], device: &[u8]) -> Result<()> {
+        if !self.logins.contains_key(device) {
+            return Err(GroupError::Delivery("device not registered".into()));
+        }
+        let log = self.groups.get_mut(group_id).ok_or_else(|| GroupError::Delivery("unknown group".into()))?;
+        log.members.insert(device.to_vec());
+        Ok(())
     }
 
-    /// Stop `device` from submitting commits to `group_id`, for example after
-    /// its removal.
+    /// Stop `device` from submitting commits and messages to `group_id`,
+    /// for example after its removal. A group whose member list becomes
+    /// empty stays closed: nobody can found it again.
     pub fn remove_member(&mut self, group_id: &[u8], device: &[u8]) {
         if let Some(log) = self.groups.get_mut(group_id) {
             log.members.remove(device);
@@ -314,15 +331,14 @@ impl DeliveryService for MemoryConnection<'_> {
         }
         // The sender is the device this connection logged in as.
         let sender = &self.device;
+        // The first commit to an unknown group founds it, with its
+        // committer as the only member. Only then: a group whose member
+        // list is empty later (everyone removed) is not up for grabs.
         let log = self.service.groups.entry(group_id.to_vec()).or_insert_with(|| GroupLog {
             next_epoch: epoch,
             entries: Vec::new(),
-            members: HashSet::new(),
+            members: HashSet::from([sender.clone()]),
         });
-        // The first committer of a group bootstraps its member list.
-        if log.members.is_empty() {
-            log.members.insert(sender.clone());
-        }
         if !log.members.contains(sender) {
             return Err(GroupError::Delivery("sender is not a member of this group".into()));
         }
@@ -341,8 +357,15 @@ impl DeliveryService for MemoryConnection<'_> {
     }
 
     fn send(&mut self, group_id: &[u8], message: &[u8]) -> Result<()> {
-        self.service.groups.entry(group_id.to_vec()).or_default().entries.push((self.device.clone(), message.to_vec()));
-        Ok(())
+        // Same check as for commits: only members append to the log, and a
+        // message never creates a group.
+        match self.service.groups.get_mut(group_id) {
+            Some(log) if log.members.contains(&self.device) => {
+                log.entries.push((self.device.clone(), message.to_vec()));
+                Ok(())
+            }
+            _ => Err(GroupError::Delivery("sender is not a member of this group".into())),
+        }
     }
 }
 

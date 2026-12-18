@@ -56,7 +56,11 @@ impl Member {
     pub fn join(&mut self, ds: &mut MemoryDeliveryService) {
         let w = ds.fetch_welcome(self.client.identity()).expect("welcome");
         let g = Group::join(&self.client, &w).unwrap();
-        ds.add_member(g.group_id(), self.client.device_id());
+        // The device signs up with the server before anyone can add it.
+        if !ds.is_registered(self.client.device_id()) {
+            ds.register_device(&self.login).unwrap();
+        }
+        ds.add_member(g.group_id(), self.client.device_id()).unwrap();
         // Everything in the log before the Welcome is already in the state.
         self.cursor = ds.log_len(g.group_id());
         self.group = Some(g);

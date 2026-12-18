@@ -1613,10 +1613,16 @@ implementation is one device's authenticated connection. The in-memory
 and refuses a second registration of the same id), opens a
 `MemoryConnection` with it (`connect`, refused for an unknown device or a
 wrong secret), and the connection's device is the sender of everything
-submitted through it. It keeps the member list per group (`add_member` /
-`remove_member`; the first committer founds the list) and the
-authenticated submitter of every log entry (`submitter`). A real server
-replaces the login with its own (account, device token, mutual TLS).
+submitted through it. It keeps the member list per group and the
+authenticated submitter of every log entry (`submitter`). Only the first
+commit to an unknown group founds it, with its committer as the only
+member; a group whose list later becomes empty stays closed rather than
+going to whoever commits next. `add_member` refuses a device that has not
+registered a login, since anyone could otherwise register a member's
+(public) device id first and act as that member; a real server binds the
+device id to the account at sign-up. Both commits and application
+messages (`send`) are accepted only from members. A real server replaces
+the login with its own (account, device token, mutual TLS).
 
 If a commit for the current epoch cannot even be read (it fails to decrypt
 or does not verify), `process` returns `UnreadableCommit`: there is no

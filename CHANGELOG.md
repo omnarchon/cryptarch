@@ -42,7 +42,10 @@ All notable changes are listed here. The format follows
   (`register_device`, `connect`) and implements the trait on the returned
   `MemoryConnection`; it records the authenticated submitter of each log
   entry (`submitter`). Its `publish_key_package` / `fetch_key_package` are
-  inherent methods.
+  inherent methods. `add_member` now returns `Result` and refuses a device
+  that has not registered a login (or a group not yet founded); only the
+  first commit to an unknown group founds it, so an emptied group cannot
+  be claimed; and `send` is refused for non-members.
 
 ### Fixed: restoring a saved session no longer reuses message keys (issue #32; SPEC §30)
 - **Root cause of review finding H1 (PR #8).** Restoring a session blob
