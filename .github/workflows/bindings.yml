@@ -1,10 +1,15 @@
 name: Bindings
 
 # Swift, Kotlin, C and WebAssembly bindings (bindings/, roadmap Phase 7).
+#
+# CI is paused until next month (GitHub Actions budget). Jobs run only when
+# started by hand from the Actions tab. To re-enable, delete the
+# workflow_dispatch line below and uncomment the original triggers.
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
+  # push:
+  #   branches: [main]
+  # pull_request:
 
 permissions:
   contents: read
