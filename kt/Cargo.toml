@@ -38,6 +38,10 @@ name = "key_rotation"
 required-features = ["test-util"]
 
 [[test]]
+name = "auditor"
+required-features = ["test-util"]
+
+[[test]]
 name = "codec"
 required-features = ["reference-log"]
 

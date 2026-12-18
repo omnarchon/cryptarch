@@ -37,6 +37,7 @@
 
 extern crate alloc;
 
+mod auditor;
 mod codec;
 mod error;
 mod hash;
@@ -50,6 +51,7 @@ mod verifier;
 #[cfg(feature = "reference-log")]
 pub mod reference;
 
+pub use auditor::{Auditor, AuditorKeyId, AuditorPublicKey, AuditorSigningKey, AuditorTreeHead};
 pub use error::{Error, ErrorKind, Result};
 pub use hash::Hash;
 pub use log_key::{
@@ -63,6 +65,6 @@ pub use types::{
     MonitoredEntry, SearchResponse, TreeHead, WIRE_VERSION,
 };
 pub use verifier::{
-    Auditor, DEFAULT_MAX_AGE_MS, DEFAULT_MAX_AHEAD_MS, Incident, LogConfig, Monitor, MonitorProgress, SearchResult,
-    Verifier, compare_heads,
+    DEFAULT_MAX_AGE_MS, DEFAULT_MAX_AHEAD_MS, DEFAULT_MAX_AUDITOR_LAG_MS, Incident, LogConfig, Monitor,
+    MonitorProgress, SearchResult, Verifier, compare_heads,
 };

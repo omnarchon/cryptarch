@@ -6,7 +6,8 @@ use chacha20::ChaCha20Rng;
 use pqratchet::{IdentityKeyPair, SafetyNumber};
 use pqratchet_kt::reference::ReferenceLog;
 use pqratchet_kt::{
-    Auditor, ContactVerification, LogCheck, LogConfig, LogSigningKey, Monitor, Verifier, compare_heads,
+    Auditor, AuditorSigningKey, ContactVerification, LogCheck, LogConfig, LogSigningKey, Monitor, Verifier,
+    compare_heads,
 };
 use rand_core::SeedableRng;
 
@@ -52,6 +53,14 @@ fn main() -> Result<(), pqratchet_kt::Error> {
     let mut auditor = Auditor::new(config);
     auditor.update(&log.audit(0, usize::MAX)?, now + 1000)?;
     println!("Auditor on Bob's head: {:?}", auditor.vouch(b));
+    // A signed answer about Alice's head, which Alice checks herself.
+    let auditor_key = AuditorSigningKey::generate(&mut rng);
+    if let Some(ath) = auditor.vouch_signed(a, &[], &auditor_key, &mut rng)? {
+        println!(
+            "Alice checks the auditor's signed answer: {:?}",
+            alice_view.check_auditor_head(&ath, auditor_key.public(), &[], now + 1000)
+        );
+    }
 
     // If instead the server logs Mallory's key for everyone, Alice's monitor fires.
     log.publish(b"alice", mallory.public(), &mut rng)?;

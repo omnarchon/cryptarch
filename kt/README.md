@@ -15,6 +15,9 @@ for Alice:
   monitoring falls behind (`Monitor::checked_through_ms`).
 - **Clients and auditors** check that everyone sees the same log:
   `Verifier::check_gossip`, `compare_heads`, `Auditor::vouch_gossip`.
+  Auditors sign their answers with their own key (`AuditorTreeHead`,
+  checked by `Verifier::check_auditor_head` within a maximum lag), vouch
+  in O(log n) and save their state (`Auditor::to_bytes`).
 
 Log signatures are hybrid Ed25519 + ML-DSA-65, by a dedicated
 `LogSigningKey` that can never double as a user identity. Every tree head
@@ -46,5 +49,10 @@ catches it, plus regression tests for the PR 5 review.
 auditors following a rotation, persistence, a retired key that keeps
 signing, two transitions from one key, malformed transitions and keys
 pinned by an app update.
+`tests/auditor.rs` covers auditors: signed answers and their encoding,
+forged or foreign signatures, a lagging auditor, a split view caught as
+evidence through an auditor's head, vouching on a 300-entry log, a
+failed batch rolling back, and saving and resuming (also across a log
+key rotation).
 
 Licensed under Apache-2.0 or MIT, at your option.

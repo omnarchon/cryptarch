@@ -5,20 +5,22 @@ use alloc::vec::Vec;
 
 use pqratchet::IdentityKey;
 
+use crate::auditor::{AuditorPublicKey, AuditorTreeHead};
 use crate::codec::{Reader, put_bytes16, put_u32, put_u64};
 use crate::error::{Error, Result};
 use crate::hash::Hash;
 use crate::log_key::{GossipHead, KeyTransition, LogKeys, LogPublicKey};
-use crate::log_tree::{root, verify_consistency, verify_inclusion};
+use crate::log_tree::{verify_consistency, verify_inclusion};
 use crate::prefix_tree::empty_hashes;
-use crate::types::{
-    AuditResponse, HeadUpdate, LogEntry, MonitorResponse, SearchResponse, TreeHead, check_label, read_identity,
-};
+use crate::types::{HeadUpdate, MonitorResponse, SearchResponse, TreeHead, check_label, read_identity};
 
 /// Default for [`LogConfig::max_age_ms`]: one day.
 pub const DEFAULT_MAX_AGE_MS: u64 = 24 * 60 * 60 * 1000;
 /// Default for [`LogConfig::max_ahead_ms`]: ten minutes.
 pub const DEFAULT_MAX_AHEAD_MS: u64 = 10 * 60 * 1000;
+/// Default for [`LogConfig::max_auditor_lag_ms`]: one day, as
+/// [`DEFAULT_MAX_AGE_MS`].
+pub const DEFAULT_MAX_AUDITOR_LAG_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// What a client knows about a log before it talks to it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,6 +35,10 @@ pub struct LogConfig {
     pub max_age_ms: u64,
     /// How far in the future an entry's timestamp may be (clock skew).
     pub max_ahead_ms: u64,
+    /// An auditor's signed answer is refused ([`Error::Stale`]) if the
+    /// newest entry the auditor had checked is older than this (KEYTRANS
+    /// `max_auditor_lag`, SPEC §27.13).
+    pub max_auditor_lag_ms: u64,
 }
 
 impl LogConfig {
@@ -44,10 +50,15 @@ impl LogConfig {
     /// A config with a key history (the shipped key, keys pinned by app
     /// updates, and stored transitions) and the default time limits.
     pub fn with_keys(keys: LogKeys) -> Self {
-        Self { keys, max_age_ms: DEFAULT_MAX_AGE_MS, max_ahead_ms: DEFAULT_MAX_AHEAD_MS }
+        Self {
+            keys,
+            max_age_ms: DEFAULT_MAX_AGE_MS,
+            max_ahead_ms: DEFAULT_MAX_AHEAD_MS,
+            max_auditor_lag_ms: DEFAULT_MAX_AUDITOR_LAG_MS,
+        }
     }
 
-    fn check_future(&self, ts: u64, now_ms: u64) -> Result<()> {
+    pub(crate) fn check_future(&self, ts: u64, now_ms: u64) -> Result<()> {
         if ts > now_ms.saturating_add(self.max_ahead_ms) { Err(Error::BadTimestamp) } else { Ok(()) }
     }
 }
@@ -75,7 +86,7 @@ pub struct Verifier {
 impl Verifier {
     /// A verifier that has seen no tree head yet. The first head it gets
     /// is taken on trust; gossip ([`Verifier::check_gossip`]) and
-    /// auditors ([`Auditor`]) are what catch a log that forks a new
+    /// auditors ([`crate::Auditor`]) are what catch a log that forks a new
     /// client off from the start.
     pub fn new(config: LogConfig) -> Self {
         Self { config, head: None, empty: empty_hashes() }
@@ -245,6 +256,45 @@ impl Verifier {
         }
     }
 
+    /// Check an auditor's signed answer ([`AuditorTreeHead`]) against this
+    /// client's head (SPEC §27.13). `auditor` is an auditor key the app
+    /// trusts. `consistency` is the RFC 9162 proof between this client's
+    /// head and the auditor's (empty when the auditor vouched for this
+    /// client's own head, as [`crate::Auditor::vouch_signed`] does).
+    /// `Ok(true)`: the auditor saw this client's log. `Ok(false)`: this
+    /// client has no head yet; the log's head inside was checked, but
+    /// nothing was compared.
+    ///
+    /// # Errors
+    ///
+    /// In this order:
+    /// * [`Error::BadSignature`] if `auditor` did not sign it.
+    /// * [`Error::BadTimestamp`] if `checked_through_ms` is further in
+    ///   the future than [`LogConfig::max_ahead_ms`]; [`Error::Stale`] if
+    ///   it is older than [`LogConfig::max_auditor_lag_ms`]: the auditor
+    ///   is too far behind to vouch for anything recent.
+    /// * As [`compare_heads`]: a [`Error::Fork`] is evidence that does
+    ///   not depend on the auditor (both heads are signed by the log).
+    ///   An [`Error::UnknownLogKey`] means the auditor's head is signed by
+    ///   a log key this client has not seen: fetch the transitions.
+    pub fn check_auditor_head(
+        &self,
+        ath: &AuditorTreeHead,
+        auditor: &AuditorPublicKey,
+        consistency: &[Hash],
+        now_ms: u64,
+    ) -> Result<bool> {
+        ath.verify(auditor)?;
+        self.config.check_future(ath.checked_through_ms, now_ms)?;
+        if now_ms.saturating_sub(ath.checked_through_ms) > self.config.max_auditor_lag_ms {
+            return Err(Error::Stale);
+        }
+        match &self.head {
+            None => ath.head.verify(&self.config.keys).map(|()| false),
+            Some(mine) => compare_heads(&self.config.keys, mine, &ath.head, consistency).map(|()| true),
+        }
+    }
+
     /// Advance to a newer head without a search (for example after
     /// gossip), checking that it extends the current one.
     ///
@@ -261,7 +311,7 @@ impl Verifier {
 /// Apply `t` to `keys` unless the head held (signed by the retiring key at
 /// or after the new start) no longer verifies with it. Nothing changes on
 /// error.
-fn add_transition(head: Option<&TreeHead>, keys: &mut LogKeys, t: &KeyTransition) -> Result<()> {
+pub(crate) fn add_transition(head: Option<&TreeHead>, keys: &mut LogKeys, t: &KeyTransition) -> Result<()> {
     let mut next = keys.clone();
     next.apply(t)?;
     if let Some(h) = head {
@@ -646,127 +696,5 @@ impl Monitor {
         };
         r.finish()?;
         Ok(Self { label, accepted, announced, next, last_ts, incident, disputed })
-    }
-}
-
-/// An auditor (strictly, a witness): fetches every log entry, recomputes
-/// the log root, and vouches for (or refutes) tree heads that clients
-/// gossip to it (SPEC §27.7.4).
-///
-/// It checks that everyone sees the same log tree. It does not see prefix
-/// trees, so it cannot check their contents; owners' monitors do that.
-/// Its answers are unsigned, and [`Auditor::vouch`] costs O(n) hashing,
-/// so it is a building block, not a public service as it stands.
-#[derive(Clone, Debug)]
-pub struct Auditor {
-    config: LogConfig,
-    leaves: Vec<Hash>,
-    last_ts: u64,
-    head: Option<TreeHead>,
-}
-
-impl Auditor {
-    /// An auditor that has seen nothing yet.
-    pub fn new(config: LogConfig) -> Self {
-        Self { config, leaves: Vec::new(), last_ts: 0, head: None }
-    }
-
-    /// The log's key history as this auditor knows it.
-    pub fn keys(&self) -> &LogKeys {
-        &self.config.keys
-    }
-
-    /// Apply a log key transition, as [`Verifier::add_transition`]. An
-    /// auditor replaying the log from the start needs every transition
-    /// before it reaches the entries the new key signed.
-    ///
-    /// # Errors
-    ///
-    /// As [`Verifier::add_transition`].
-    pub fn add_transition(&mut self, t: &KeyTransition) -> Result<()> {
-        add_transition(self.head.as_ref(), &mut self.config.keys, t)
-    }
-
-    /// Entries checked so far; ask the log for entries from here.
-    pub fn size(&self) -> u64 {
-        self.leaves.len() as u64
-    }
-
-    /// The newest head the auditor has checked.
-    pub fn head(&self) -> Option<&TreeHead> {
-        self.head.as_ref()
-    }
-
-    /// Take the next batch of entries and the head the log signed when the
-    /// last of them was added. Logs serve historical heads, so an auditor
-    /// far behind catches up in batches of at most
-    /// [`crate::MAX_ENTRIES`].
-    ///
-    /// # Errors
-    ///
-    /// [`Error::BadRange`] for a gap, an empty batch, or a batch that does
-    /// not end at the head; [`Error::BadTimestamp`]; [`Error::Inconsistent`]
-    /// if the entries do not hash to the signed root.
-    pub fn update(&mut self, resp: &AuditResponse, now_ms: u64) -> Result<()> {
-        resp.head.verify(&self.config.keys)?;
-        let end = resp.start.checked_add(resp.entries.len() as u64).ok_or(Error::BadRange)?;
-        if resp.start != self.size() || resp.entries.is_empty() || end != resp.head.tree_size {
-            return Err(Error::BadRange);
-        }
-        let mut last_ts = self.last_ts;
-        for e in &resp.entries {
-            if e.timestamp_ms < last_ts {
-                return Err(Error::BadTimestamp);
-            }
-            self.config.check_future(e.timestamp_ms, now_ms)?;
-            last_ts = e.timestamp_ms;
-        }
-        let old_len = self.leaves.len();
-        self.leaves.extend(resp.entries.iter().map(LogEntry::leaf_hash));
-        if root(&self.leaves) != resp.head.root {
-            self.leaves.truncate(old_len);
-            return Err(Error::Inconsistent);
-        }
-        self.last_ts = last_ts;
-        self.head = Some(resp.head.clone());
-        Ok(())
-    }
-
-    /// Whether a head a client saw belongs to the log the auditor saw.
-    /// `Ok(true)`: it does. `Ok(false)`: it is newer than anything the
-    /// auditor has; ask again after the next [`Auditor::update`].
-    ///
-    /// # Errors
-    ///
-    /// As [`LogKeys::verify_head`]; [`Error::Fork`] if the log signed a
-    /// different root for that size: keep both heads as evidence.
-    pub fn vouch(&self, head: &TreeHead) -> Result<bool> {
-        self.vouch_with(&self.config.keys, head)
-    }
-
-    /// [`Auditor::vouch`] for a head that comes with the client's key
-    /// transitions, as [`Verifier::check_peer_gossip`].
-    ///
-    /// # Errors
-    ///
-    /// As [`LogKeys::with_peer_transitions`]; then
-    /// [`Error::RetiredKeyStillSigning`] (evidence) if the client's
-    /// transitions retire the key of this auditor's own head below its
-    /// size; then as [`Auditor::vouch`].
-    pub fn vouch_gossip(&self, head: &TreeHead, transitions: &[KeyTransition]) -> Result<bool> {
-        let keys = self.config.keys.with_peer_transitions(transitions)?;
-        if let Some(mine) = &self.head {
-            mine.verify(&keys)?;
-        }
-        self.vouch_with(&keys, head)
-    }
-
-    fn vouch_with(&self, keys: &LogKeys, head: &TreeHead) -> Result<bool> {
-        head.verify(keys)?;
-        let Ok(size) = usize::try_from(head.tree_size) else { return Ok(false) };
-        if size > self.leaves.len() {
-            return Ok(false);
-        }
-        if root(&self.leaves[..size]) == head.root { Ok(true) } else { Err(Error::Fork) }
     }
 }

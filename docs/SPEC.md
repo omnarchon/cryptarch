@@ -1098,7 +1098,7 @@ candidate for review:
 | Prefix tree keyed by label-version pairs; binary-ladder searches; owners monitor from an unexpired distinguished entry (§8.3) | Owners check their label in **every** log entry, CONIKS-style; a new device starts at an entry the owner confirms (`Monitor::start_at`) | Much simpler to verify. Cost: monitoring grows linearly with the log and nothing can be pruned (§27.10, question 1). |
 | Searchers keep monitoring the label-version pair they looked up (§8, "contact monitoring") | Not done. Owner monitoring of every entry stands in for it | Owners carry the whole burden; a searcher learns nothing more after its lookup. |
 | Re-check the rightmost entry's timestamp whenever a tree head is verified (§11.4) | Done for searches, and for monitors once caught up (`Stale`) | Same intent. |
-| Signed `AuditorTreeHead`, bounded by `max_auditor_lag` (§11.3) | `Auditor::vouch` answers are unsigned; the auditor is a witness of the log tree only | Smaller first version; an auditor service needs signed answers. |
+| Signed `AuditorTreeHead`, bounded by `max_auditor_lag` (§11.3) | Done (§27.13): an `AuditorTreeHead` carries the log's signed head and how far the auditor has checked; clients refuse it past `max_auditor_lag_ms` | The auditor is still a witness of the log tree only: it does not see prefix trees. |
 | Compressed prefix tree | Full-depth (256) sparse Merkle tree, empty siblings marked in a bitmap | One fixed path per key; no special cases in the verifier. Same proof size in practice. |
 | Log tree hashing of its own | RFC 9162 §2.1 hashing and proofs (same left-balanced shape) | Well-known, widely implemented algorithms. |
 | Ed25519 or ECDSA tree-head signatures | Hybrid Ed25519 + ML-DSA-65 (RFC 10073, as §26.1), by a dedicated log key; heads name their key, and the log rotates keys with transitions signed by both keys (§27.12) | Roadmap: the log's own signatures are hybrid. KEYTRANS changes keys through its configuration; ours is an in-band, client-checked handover. |
@@ -1262,9 +1262,9 @@ older `check_peer_head`, which takes no transitions, is deprecated: see
 against historical heads, recomputes the log root, and checks heads that
 clients send it (`vouch` / `vouch_gossip`: true, not yet known, or
 `Fork`). It does not
-see prefix-tree contents, its answers are unsigned, and `vouch` costs
-O(n); a public auditor service needs signed answers and cached subtree
-roots.
+see prefix-tree contents. It caches every complete subtree root, so a
+batch costs its own leaves plus O(log n) hashes and `vouch` costs
+O(log n); it signs its answers and saves its state (§27.13).
 
 **Why this catches a lying server.** To make Bob accept a fake key for
 Alice, the server must give Bob a signed head whose newest entry's
@@ -1317,8 +1317,8 @@ user per year of monitoring, which is why the format is a prototype.
 3. Monitoring answers repeat the 1,985-byte key in every entry; sending
    only the commitment when it has not changed would cut them to about
    1 KB per entry.
-4. Signed auditor answers with a maximum lag, auditor persistence, and
-   O(log n) `vouch` from cached subtree roots.
+4. **Done (§27.13):** signed auditor answers with a maximum lag, auditor
+   persistence, and O(log n) `vouch` from cached subtree roots.
 5. **Done (§27.12):** a `LogSigningKey` type, so a log key cannot also
    be used as a user identity, and a key id in heads for log-key
    rotation. Open (issue #38): whether transitions should also be logged (a leaf
@@ -1332,7 +1332,9 @@ user per year of monitoring, which is why the format is a prototype.
 
 `kt/src/types.rs` (`vectors::known_answers`) freezes a search key, a
 commitment, `empty[256]`, a 3-leaf log root, a 2-leaf prefix root and a
-`TreeHeadTBS` (with key id `04…04`). `kt/vectors/check_vectors.py` recomputes them from this
+`TreeHeadTBS` (with key id `04…04`) and an `AuditorTreeHeadTBS` (auditor
+id `05…05` over that head, `checked_through_ms` = 7).
+`kt/vectors/check_vectors.py` recomputes them from this
 section with Python's `hashlib`, and CI runs it.
 
 ### 27.12 Log keys and rotation
@@ -1447,6 +1449,66 @@ checking its signatures). Any other gap is `StoredHistoryGap`, kind
 `Caller`: storage lost a transition or the app's pin lists are wrong.
 Fetching cannot help; the app drops the stored transitions and saved
 head, restores from its pins alone and starts again.
+
+### 27.13 Auditors
+
+An auditor (strictly, a witness) replays every log entry, checks the
+log root at each head, and vouches for heads clients send it (§27.7.4).
+It signs with its own hybrid key, an `AuditorSigningKey`: its stored
+secret is `"PQKTAUD1" || seed_ml || seed_ed`, which neither
+`IdentityKeyPair::from_secret_bytes` nor `LogSigningKey::from_secret_bytes`
+accepts, and its id is `SHA-256("pqratchet_kt_v2_AuditorKeyId" ||
+Enc(key))`. Apps ship the public half (`AuditorPublicKey`) with the log's
+key.
+
+**Signed answers.** An `AuditorTreeHead` says "the log tree I replayed,
+through an entry stamped `checked_through_ms`, contains this signed log
+head". Signed body (purpose `TransparencyTreeHead`, as §26.1):
+
+```
+AuditorTreeHeadTBS = "pqratchet_kt_v2_AuditorTreeHead" || u16 ciphersuite
+                     || auditor_id[32] || TreeHeadTBS(head) || u64 checked_through_ms
+Encoding           = 0x02 || TreeHead || u64 checked_through_ms || auditor_id[32]
+                     || bytes16 signature
+```
+
+The labels of the two bodies differ, so a log signature is never an
+auditor signature or the reverse, even under one key. `checked_through_ms`
+is the timestamp of the newest entry the auditor had checked when it
+signed, not the head's. `Auditor::vouch_signed(head, transitions, key)`
+signs a client's own head (if the auditor has reached its size);
+`Auditor::sign_head` signs the auditor's newest head, to publish or to
+serve beside log answers, as KEYTRANS §11.3 does.
+
+`Verifier::check_auditor_head(ath, auditor, consistency, now)` checks, in
+order: the auditor's signature (`BadSignature`); that
+`checked_through_ms` is not further ahead than `max_ahead_ms`
+(`BadTimestamp`) or older than `LogConfig::max_auditor_lag_ms`, default
+one day (`Stale`); then the log's head inside against the client's own,
+as `compare_heads` (an RFC 9162 proof when the sizes differ, from the
+log). Because the answer carries the log's own signature, a client that
+holds another root for the same size gets `Fork`, evidence that does not
+depend on trusting the auditor; a lying auditor can only refuse to
+vouch, or vouch for a head the log really signed.
+
+**Cost.** The auditor keeps every complete, aligned subtree root (about
+twice the leaves, 64 bytes per entry). The root of any prefix is the
+right fold of the subtrees its size's binary digits name, so checking a
+batch costs its leaves plus O(log n) hashes, and `vouch` costs O(log n).
+
+**Persistence.** `Auditor::to_bytes` stores
+`0x01 || u64 checked_through_ms || u8 has_head || [TreeHead] || u64 n ||
+n × leaf hash` (32 bytes per entry; about 2.8 MB for ten years of hourly
+entries). The log's key history is not in it: store
+`LogKeys::transitions` beside it, as for a `Verifier`, and rebuild with
+`LogKeys::restore`. `Auditor::from_bytes(bytes, config)` rebuilds the
+cache, refuses leaves that do not hash to the stored head (`Decode`) and
+a head that does not verify under `config` (`UnknownLogKey` until the
+transitions are restored).
+
+Not done: auditors do not yet see key transitions inside the log
+(issue #38), and owner monitoring still costs one check per entry
+(issue #22, §27.10 question 1).
 
 ## 28. Group chats on MLS (v2, roadmap Phase 5)
 

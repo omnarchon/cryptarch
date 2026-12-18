@@ -6,6 +6,26 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added: signed, fast, persistent key-transparency auditors (issue #23; SPEC §27.13)
+- **Signed answers.** `AuditorSigningKey` / `AuditorPublicKey`, a dedicated
+  hybrid auditor key (stored secret prefixed `PQKTAUD1`, refused as a log
+  key or a user identity). `Auditor::vouch_signed` and
+  `Auditor::sign_head` return an `AuditorTreeHead`: the log's own signed
+  head, how far the auditor has checked (`checked_through_ms`), and the
+  auditor's signature. `Verifier::check_auditor_head` checks it; a head
+  of the same size with another root is `Fork` evidence that does not
+  depend on the auditor.
+- **Maximum lag.** `LogConfig::max_auditor_lag_ms` (default
+  `DEFAULT_MAX_AUDITOR_LAG_MS`, one day; KEYTRANS `max_auditor_lag`).
+  Older auditor answers are `Stale`. **Breaking** for code that builds
+  `LogConfig` with a struct literal.
+- **O(log n) vouching.** The auditor caches every complete subtree root,
+  so `vouch` and each batch's root check cost O(log n) hashes instead of
+  rehashing the whole log.
+- **Persistence.** `Auditor::to_bytes` / `Auditor::from_bytes(bytes,
+  config)` (32 bytes per entry), and `Auditor::checked_through_ms`.
+- New known-answer vector for `AuditorTreeHeadTBS`.
+
 ### Fixed: restoring a saved session no longer reuses message keys (issue #32; SPEC §30)
 - **Root cause of review finding H1 (PR #8).** Restoring a session blob
   older than what was already sent (a backup restore, or a crash between
