@@ -53,10 +53,14 @@ pub enum Error {
     /// a new session with [`crate::Session::accept`] if that is expected.
     WrongSession,
     /// A contact pinned with a hybrid (post-quantum) identity presented a
-    /// classic-only one: a possible downgrade attack (SPEC §26.8).
+    /// classic-only one, or the old classic key after a known upgrade: a
+    /// possible downgrade attack (SPEC §26.8). Always a hard refusal: never
+    /// let the user accept it or re-pin from it, unlike
+    /// [`Error::IdentityChanged`].
     Downgrade,
     /// A contact's identity key is not the one pinned, and is not a valid
-    /// upgrade of it (SPEC §26.8). Ask the user before trusting it.
+    /// upgrade of it (SPEC §26.8). Ask the user before trusting it. Never
+    /// handle [`Error::Downgrade`] this way.
     IdentityChanged,
     /// The session is not padded (SPEC §29): it cannot send cover
     /// messages, or `SessionOptions::require_padding` refused it.

@@ -82,7 +82,7 @@ Three independent tools now cover the v2 protocol. Every one runs in CI and fail
 
 | Tool | What | Files | Run | Time (4 cores) |
 |---|---|---|---|---|
-| ProVerif 2.05 | v2 handshake, 8 compromise scenarios; identity upgrade | `models/pqxdh_v2.pvm`, `models/identity_upgrade.pvm` | `sh formal/models/run_v2.sh` | about 1 min |
+| ProVerif 2.05 | v2 handshake, 8 compromise scenarios; identity upgrade; classic identities, v1/v2 mix and `check_identity` (23 scenarios) | `models/pqxdh_v2.pvm`, `models/identity_upgrade.pvm`, `models/identity_pin.pvm` | `sh formal/models/run_v2.sh` | about 1.5 min |
 | Tamarin 1.12 | independent cross-check of the v2 handshake, per-key compromise | `tamarin/pqxdh_v2.spthy` | `sh formal/tamarin/run.sh` | about 5 min |
 | Kani 0.68 | bounded proofs of the Rust parsing core | `src/verification.rs` (13 harnesses) | `cargo kani` | about 5 min |
 
@@ -108,11 +108,53 @@ Each scenario breaks the named primitives from the start, for every party. "Ed25
 
 **Identity upgrade (`identity_upgrade.pvm`, SPEC §26.6).** Alice re-pins Bob's classic key to a hybrid key only if Bob made that upgrade: proven with nothing broken and with ML-DSA broken; fails with Ed25519 broken (the documented limit: upgrade before quantum computers arrive). Nobody can graft another user's ML-DSA key onto Bob's Ed25519 key, even with Ed25519 broken: proven in all three.
 
+### ProVerif, classic identities and the downgrade check (`identity_pin.pvm`, issue #16)
+
+`pqxdh_v2.pvm` assumes every identity is hybrid and pinned, so it cannot see a downgrade. This model drops that assumption. Identities are classic or hybrid, and each side runs the handshake the code runs for the pair it sees: v1 (KDF info `INFO`, AD of the two Ed25519 keys, plain Ed25519 prekey signatures) when both are classic, v2 otherwise, including a classic Alice with a hybrid Bob. Bob has upgraded from a classic key to a hybrid one with the same Ed25519 key (§26.6). He publishes his new bundle and the upgrade, and keeps answering on the old classic key with the same prekeys (the grace period, `to_classic()`); the attacker can always fetch the old classic bundle. Both sides also talk to any number of attacker contacts, whose keys share no Ed25519 half with the honest party's key (otherwise "Alice pinned a second contact as Bob's classic key" would trivially violate D_A; a grafted contact with Bob's Ed25519 half is refused by row 1 anyway). The pin check is `check_identity` (§26.8), transcribed row by row and run by both sides before key agreement, as `SessionOptions::pinned_peer` does, including on Bob's classic retry.
+
+Pins: **hybrid**, Alice pinned Bob's hybrid key and Bob pinned Alice's key. **upgrade**, Alice still pins Bob's classic key but holds his genuine upgrade (row 2 of §26.8). **upgrade both ways** (`ALICE_UPGRADED`): Alice has upgraded too, and Bob likewise still pins her classic key and holds her upgrade, so row 2 is checked on the responder side. **classic**, Alice pinned Bob's classic key and never saw the upgrade. **none**, `pinned_peer = None`. **user accepts**: by default the model refuses `IdentityChanged` outright; with `USER_ACCEPTS` the app treats it as §26.8 says, a warning, and the user accepts a changed key for the honest contact's hybrid pin (`Downgrade` stays a hard refusal).
+
+| Pin, scenario | sA secret | Bob's reply secret, signed / unsigned | No downgrade, Alice (D_A) | No downgrade, Bob (D_B) | Bob auth. Alice, signed (Q5) / unsigned (Q6) | Alice auth. Bob, hybrid (Q7) / classic (Q7c) |
+|---|---|---|---|---|---|---|
+| hybrid, none broken | ✅ | ✅ / ✅ | ✅ | ✅ | ✅ / ✅ | ✅ / ✅ |
+| **hybrid, Ed25519 broken** | ✅ | ✅ / ❌ (b) | **✅** | **✅** | ✅ / ❌ (b) | ✅ / ✅ |
+| hybrid, Ed25519 broken, REQSIG | ✅ | ✅ / ✅ | ✅ | ✅ | ✅ / ✅ | ✅ / ✅ |
+| hybrid, ML-DSA broken | ✅ | ✅ / ✅ | ✅ | ✅ | ✅ / ✅ | ✅ / ✅ |
+| hybrid, ML-KEM broken | ✅ | ✅ / ✅ | ✅ | ✅ | ✅ / ✅ | ✅ / ✅ |
+| upgrade, none broken | ✅ | ✅ / ✅ | ✅ | ✅ | ✅ / ✅ | ✅ / ✅ |
+| **upgrade, Ed25519 broken** | ✅ | ✅ / ❌ (b) | **✅** | **✅** | ✅ / ❌ (b) | ✅ / ✅ |
+| classic, none broken (v2 Alice with grace-period classic Bob) | ✅ | ✅ / ✅ | reached (e) | ✅ | ✅ / ✅ | ✅ / ✅ |
+| classic Alice, hybrid pin, none broken (v1 and mixed v2) | ✅ | ✅ / ✅ | ✅ | reached (f) | ✅ / ✅, classic ✅ | ✅ / ✅ |
+| classic Alice, hybrid pin, Ed25519 broken | ✅ | ✅ / ❌ | ✅ | reached (f) | ✅ / ✅, classic ❌ (f) | ✅ / ✅ |
+| none, none broken | ✅ | ✅ / ✅ | reached (e) | ✅ | ✅ / ✅ | ✅ / ✅ |
+| classic Alice, none, none broken (v1) | ✅ | ✅ / ✅ | reached (e) | reached (f) | ✅ / ✅, classic ✅ | ✅ / ✅ |
+| hybrid, Ed25519 broken, user accepts `IdentityChanged` | ✅ | ✅ / ❌ (b) | **✅** | **✅** | ✅ / ❌ (b) | ✅ / ✅ |
+| upgrade both ways, none broken | ✅ | ✅ / ✅ | ✅ | ✅ | ✅ / ✅ | ✅ / ✅ |
+| **upgrade both ways, Ed25519 broken** | ✅ | ✅ / ❌ (b) | **✅** | **✅** | ✅ / ❌ (b) | ✅ / ✅ |
+| *Negative controls and mutants* | | | | | | |
+| none, Ed25519 broken | ❌ | ✅ / ❌ | ❌ | ❌ | ✅ / ❌ | ✅ / ❌ |
+| classic (never saw the upgrade), Ed25519 broken | ❌ | ✅ / ❌ | ❌ | ✅ | ✅ / ❌ | ✅ / ❌ |
+| upgrade, Ed25519 broken, **row 2 returns Same** | ❌ | ✅ / ❌ | ❌ | ✅ | ✅ / ❌ | ✅ / ❌ |
+| hybrid, Ed25519 broken, **row 1 removed** | ✅ | ✅ / ❌ | ✅ (g) | ✅ (g) | ✅ / ❌ | ✅ / ✅ |
+| hybrid, Ed25519 + ML-DSA broken | ❌ | ❌ / ❌ | ✅ (h) | ✅ (h) | ❌ / ❌ | ❌ / ✅ |
+| hybrid, Ed25519 + ML-KEM broken | ❌ | ❌ / ❌ | ✅ (h) | ✅ (h) | ✅ / ❌ | ❌ / ✅ |
+| hybrid, Ed25519 broken, user accepts `IdentityChanged`, **row 1 removed** | ❌ | ✅ / ❌ | ❌ (g) | ❌ (g) | ✅ / ❌, classic ❌ | ✅ / ❌ |
+| upgrade both ways, Ed25519 broken, **row 2 returns Same** | ❌ | ✅ / ❌ | ❌ | ❌ | ✅ / ❌, classic ❌ | ✅ / ❌ |
+
+- **"A peer that advertised a hybrid identity can't be downgraded" is proven.** Once Alice has pinned Bob's hybrid key, or holds his valid upgrade, she never starts a handshake with a bundle naming Bob's Ed25519 key as a classic identity, even against an active quantum attacker who forges every Ed25519 signature and has Bob's classic bundle and grace-period responder to work with (D_A). The same holds for Bob with Alice's key, on both his hybrid and his classic responder (D_B). Every secrecy and authentication result of `pqxdh_v2.pvm` carries over unchanged to this setting with classic keys around.
+- **The negative controls find the attacks.** Without a pin, or with a classic pin and no knowledge of the upgrade (the documented limit of §26.6), the quantum attacker presents Bob's Ed25519 key as a classic identity with forged signatures, reads Alice's first message and impersonates Bob; without a pin it does the same to Bob with Alice's key. Changing row 2 of `check_identity` to return `Same` brings the attack back for an app that holds the upgrade but has not re-pinned, so row 2 is what the proof rests on. With both sides upgraded, the same mutant breaks D_B too: row 2 protects Bob's side in the same way.
+- (e) "Reached" is not an attack: with no pin or a classic pin and nothing broken, Alice legitimately talks to Bob's genuine grace-period classic key, and Q7c shows she really talks to Bob.
+- **Sanity (liveness) queries.** R: the honest hybrid handshake completes; reached in every scenario except the two with a classic pin, where Alice correctly refuses Bob's hybrid key without the upgrade (`IdentityChanged`). R2: Bob's grace-period classic responder accepts honest Alice. R3: Alice completes a handshake with Bob's classic key. R4: Bob's hybrid responder accepts honest Alice. These are liveness checks only in the nothing-broken scenarios: with Ed25519 broken they can also be reached through the attacker's unsigned initiation (the known Q6 ❌), which shows nothing about the honest path. With nothing broken: R2 and R3 are reached with no pin or a classic pin, also for a classic Alice (the v1 handshake end to end), and R4 is reached in every scenario except the classic pin, including "upgrade both ways", where Bob accepts Alice's hybrid key through her upgrade. So the classic and v1 paths of the model really run, and the ✅ in the D_A and Q7c columns of the hybrid-pin rows comes from the pin check, not from a dead path.
+- (f) Here Alice's own key is classic, so Bob accepting it is legitimate, and authenticating a classic Alice fails once Ed25519 breaks, as expected. Alice's protection against a downgrade of Bob does not depend on her own key type.
+- (g) **Row 1 (pinned hybrid, presented classic → `Downgrade`) is load-bearing for real apps.** If an app refuses `IdentityChanged` outright, as the model does by default, row 1 makes no difference: without it the classic key differs from the pinned one, no upgrade can start from a hybrid pin, and the result is `IdentityChanged`, which is refused too (the "row 1 removed" row). But §26.8 tells apps to treat `IdentityChanged` as a warning the user can accept. With that behaviour (`USER_ACCEPTS`) and row 1 removed, a user who accepts the warning re-pins the contact to the classic key and the quantum attacker reads Alice's first message and impersonates both sides; with row 1 the case stays a `Downgrade` the user cannot click through, and every downgrade result holds. Keep row 1.
+- (h) The check is structural, so it still refuses a classic key when both signature halves are broken; the attacker then impersonates the hybrid identity itself, which the authentication columns show.
+- (b) As in `pqxdh_v2.pvm`: an unsigned initiator is authenticated only through DH1.
+
 **How the quantum scenarios were made to terminate.** The earlier attempts published every honest secret, so the attacker could feed one session's fresh name into the next and ProVerif's name arguments grew without bound (40+ min, 23,000 rules queued; ML-KEM-broken ran out of 15 GB). Now, in the broken scenarios, the attacker *chooses* the values it would learn anyway: ephemeral and ratchet scalars when X25519 is broken, encapsulation coins when ML-KEM is broken. That only strengthens the attacker, so every proof stays sound, and each scenario finishes in 1–40 seconds.
 
 ### Assumptions of the v2 models
 
-- **Pinned hybrid keys.** In every v2 model "honest Bob" means Alice already holds Bob's exact hybrid key (and the reverse). All identities are hybrid. Classic identities, a v1/v2 mix and the grace-period classic key (§26.6) are not modelled, and nor is `check_identity` (§26.8). In the code `SessionOptions::pinned_peer` defaults to `None`, and a v2 handshake runs when *either* side is hybrid. What stops an attacker who breaks Ed25519 from presenting Bob's Ed25519 key as a classic identity is `check_identity`'s `Downgrade` branch, which is tested (`tests/hybrid_identity.rs`) but **not proven**. The "one of two holds" results therefore apply to applications that pin contacts' hybrid keys. Modelling classic identities and `check_identity` is the next ProVerif item.
+- **Pinned hybrid keys** (`pqxdh_v2.pvm` and the Tamarin model). There "honest Bob" means Alice already holds Bob's exact hybrid key (and the reverse), and all identities are hybrid. `identity_pin.pvm` (above) lifts this: it models classic identities, the v1/v2 mix, the grace-period classic key and `check_identity`, and proves that a pinned hybrid identity (or one with a known upgrade) cannot be downgraded. In the code `SessionOptions::pinned_peer` defaults to `None`, and the model confirms what that costs: without a pin, an attacker who breaks Ed25519 can present a contact's Ed25519 key as a classic identity. The "one of two holds" results therefore apply to applications that pin contacts' keys (hybrid, or classic plus the contact's upgrade).
 - The initiator signature is in the clear (sealing only hides it), and there are no one-time prekeys (the v1 model covers them).
 
 ### Tamarin cross-check (`tamarin/pqxdh_v2.spthy`)
