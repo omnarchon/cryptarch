@@ -21,9 +21,10 @@ All notable changes are listed here. The format follows
   hybrid paths really run. `formal/models/run_v2.sh` runs the 23 new
   scenarios.
 - SPEC §26.8, the `Error::Downgrade` / `IdentityChanged` docs (Rust, C,
-  Swift, Kotlin, Wasm) and `bindings/README.md` now say outright that
-  `Downgrade` is a hard refusal an app must never let the user accept or
-  re-pin from, unlike `IdentityChanged`. The proof above relies on it.
+  Swift, Kotlin) and `bindings/README.md` (which the Wasm package points
+  to) now say outright that `Downgrade` is a hard refusal an app must
+  never let the user accept or re-pin from, unlike `IdentityChanged`.
+  The proof above relies on it.
 
 ### Fixed: restoring a saved session no longer reuses message keys (issue #32; SPEC §30)
 - **Root cause of review finding H1 (PR #8).** Restoring a session blob

@@ -134,8 +134,9 @@ pub enum PqError {
     MessageTooLarge = 15,
     /// A prekey message belongs to a different session.
     WrongSession = 16,
-    /// A contact pinned with a post-quantum identity presented a classic one.
-    /// Always refuse it: never let the user accept it or re-pin from it.
+    /// A contact pinned with a post-quantum identity presented a classic one,
+    /// or the old classic key after a known upgrade (SPEC §26.8). Always
+    /// refuse it: never let the user accept it or re-pin from it.
     Downgrade = 17,
     /// A contact's identity is not the pinned one. Ask the user before
     /// trusting it.
