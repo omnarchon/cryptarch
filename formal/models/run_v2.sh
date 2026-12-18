@@ -26,9 +26,11 @@ if [ $# -eq 0 ]; then
   done
   # Classic identities, the v1/v2 mix and check_identity (SPEC §26.8,
   # issue #16). The six before the last two are negative controls and
-  # mutants. The last two (USER_ACCEPTS, with and without row 1) show that
+  # mutants. The next two (USER_ACCEPTS, with and without row 1) show that
   # row 1 of check_identity is load-bearing for an app that lets the user
-  # accept IdentityChanged.
+  # accept IdentityChanged. The last three (ALICE_UPGRADED) check row 2 on
+  # Bob's side: he pins Alice's classic key and holds her upgrade; the last
+  # one is its mutant.
   for sc in PIN_HYBRID+SC_NONE PIN_HYBRID+SC_EDBROKEN PIN_HYBRID+SC_MLDSABROKEN \
             PIN_HYBRID+SC_KEMBROKEN PIN_HYBRID+SC_EDBROKEN+REQSIG \
             PIN_UPGRADE+SC_NONE PIN_UPGRADE+SC_EDBROKEN PIN_CLASSIC+SC_NONE \
@@ -37,7 +39,9 @@ if [ $# -eq 0 ]; then
             NOPIN+SC_EDBROKEN PIN_CLASSIC+SC_EDBROKEN MUT_ROW2+PIN_UPGRADE+SC_EDBROKEN \
             MUT_ROW1+PIN_HYBRID+SC_EDBROKEN PIN_HYBRID+SC_EDBROKEN+SC_MLDSABROKEN \
             PIN_HYBRID+SC_EDBROKEN+SC_KEMBROKEN \
-            USER_ACCEPTS+PIN_HYBRID+SC_EDBROKEN USER_ACCEPTS+MUT_ROW1+PIN_HYBRID+SC_EDBROKEN; do
+            USER_ACCEPTS+PIN_HYBRID+SC_EDBROKEN USER_ACCEPTS+MUT_ROW1+PIN_HYBRID+SC_EDBROKEN \
+            ALICE_UPGRADED+PIN_UPGRADE+SC_NONE ALICE_UPGRADED+PIN_UPGRADE+SC_EDBROKEN \
+            MUT_ROW2+ALICE_UPGRADED+PIN_UPGRADE+SC_EDBROKEN; do
     n="pin-$sc"
     defs=$(echo "$sc" | tr '+' '\n' | sed 's/^/-D/' | tr '\n' ' ')
     # shellcheck disable=SC2086

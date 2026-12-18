@@ -993,6 +993,13 @@ upgrade but not yet re-pinned must not accept the old classic key from a
 server that keeps serving the old bundle. Apps should re-pin as soon as
 they see an upgrade.
 
+The two errors must be handled differently. `IdentityChanged` is a
+warning: the app may show it to the user, like a changed safety number,
+and re-pin if the user accepts. `Downgrade` is a hard refusal: an app
+must never offer to accept it or re-pin from it. The downgrade proof of
+§26.9 holds for apps that let users accept `IdentityChanged` only because
+of this rule.
+
 `Session::initiate_with_options` / `accept_with_options` run this check
 when `SessionOptions::pinned_peer` is set (with `peer_upgrade` if one is
 known), before any key agreement, and refuse `Downgrade` and
@@ -1038,7 +1045,9 @@ app that lets the user accept `IdentityChanged`, as this section allows:
 without row 1 a classic key from a hybrid-pinned contact is only an
 `IdentityChanged` warning, and a user who accepts it is downgraded (the
 model finds the attack with Ed25519 broken). Row 1 makes it a `Downgrade`
-the user cannot accept, and with it the proof holds for such apps too.
+the user cannot accept (§26.8), and with it the proof holds for such apps
+too. Row 2 is checked on both sides: with both parties upgraded and still
+pinning each other's classic key, mutating row 2 breaks both D_A and D_B.
 Sanity queries check that the classic, v1 and hybrid paths of the model
 really run.
 

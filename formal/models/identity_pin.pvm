@@ -26,6 +26,8 @@
      signatures over the same prekeys).
    * Alice is hybrid, enc(mlpk(mlA), pub(edA)), or classic cl(pub(edA))
      with ALICE_CLASSIC (the v1/v2 mix from her side). She initiates.
+     With ALICE_UPGRADED she is hybrid and upgraded from cl(pub(edA)) with
+     the same Ed25519 key; she publishes her upgrade.
    * Both also talk to any number of attacker contacts, whose keys share
      no Ed25519 half with the honest party's key.
 
@@ -35,6 +37,9 @@
      PIN_HYBRID   Alice pinned Bob's hybrid key, Bob pinned Alice's key.
      PIN_UPGRADE  Alice pinned Bob's CLASSIC key and holds his genuine
                   upgrade (peer_upgrade), not yet re-pinned: SPEC §26.8 row 2.
+                  With ALICE_UPGRADED, Bob likewise pins Alice's classic key
+                  and holds her upgrade (row 2 on the responder side);
+                  otherwise Bob pins Alice's key.
      PIN_CLASSIC  Alice pinned Bob's classic key and has never seen the
                   upgrade (the §26.6 limit). Bob pinned Alice's key.
      NOPIN        Neither pins (pinned_peer = None, the default).
@@ -192,6 +197,9 @@ free sB_signed, sB_unsigned: bitstring [private]. (* Bob -> an identity of Alice
 #define CL_B cl(pub(edB))
 #define HYB_A enc(mlpk(mlA), pub(edA))
 #define CL_A cl(pub(edA))
+#if defined(ALICE_CLASSIC) && defined(ALICE_UPGRADED)
+#error "ALICE_CLASSIC and ALICE_UPGRADED exclude each other"
+#endif
 #ifdef ALICE_CLASSIC
 #define IK_A CL_A
 #else
@@ -304,12 +312,12 @@ let Alice(eda: exponent, ika: bitstring, pinned: bitstring, upg: bitstring) =
   event AliceConfirm(flag, kind, ika, ikb, sk).
 
 (* ---------- Bob (responder) on one of his identities ---------- *)
-let Bob(edb: exponent, ikb: bitstring, spk: exponent, pqsk: kemsk, pinned: bitstring) =
+let Bob(edb: exponent, ikb: bitstring, spk: exponent, pqsk: kemsk, pinned: bitstring, upg: bitstring) =
   in(c, (v: bitstring, flag: bitstring, kind: bitstring, ika: bitstring, ek: bitstring,
          =pub(spk), =kempk(pqsk), ct: bitstring, siga: bitstring, ra: bitstring, body: bitstring));
   (* the wire version must match the identities (accept_received) *)
   if v = version(ika, ikb) then
-  if pinned = none || check_identity(pinned, ika, none) = ok then
+  if pinned = none || check_identity(pinned, ika, upg) = ok then
 #ifdef REQSIG
   if flag = signed then
 #else
@@ -352,18 +360,27 @@ let Bob(edb: exponent, ikb: bitstring, spk: exponent, pqsk: kemsk, pinned: bitst
 #define ALICE_PIN none
 #define ALICE_UPG none
 #define BOB_PIN none
+#define BOB_UPG none
 #elif defined(PIN_HYBRID)
 #define ALICE_PIN HYB_B
 #define ALICE_UPG none
 #define BOB_PIN IK_A
+#define BOB_UPG none
 #elif defined(PIN_UPGRADE)
 #define ALICE_PIN CL_B
 #define ALICE_UPG upgB
+#ifdef ALICE_UPGRADED
+#define BOB_PIN CL_A
+#define BOB_UPG upgA
+#else
 #define BOB_PIN IK_A
+#define BOB_UPG none
+#endif
 #elif defined(PIN_CLASSIC)
 #define ALICE_PIN CL_B
 #define ALICE_UPG none
 #define BOB_PIN IK_A
+#define BOB_UPG none
 #else
 #error "choose NOPIN, PIN_HYBRID, PIN_UPGRADE or PIN_CLASSIC"
 #endif
@@ -371,6 +388,11 @@ let Bob(edb: exponent, ikb: bitstring, spk: exponent, pqsk: kemsk, pinned: bitst
 process
   new spk: exponent; new pqsk: kemsk;
   let upgB = (HYB_B, mlsign((ctxUpg, HYB_B, empty), mlB), edsign((ctxUpg, HYB_B, empty), edB)) in
+  (* Alice's upgrade from CL_A (only meaningful with ALICE_UPGRADED) *)
+  let upgA = (HYB_A, mlsign((ctxUpg, HYB_A, empty), mlA), edsign((ctxUpg, HYB_A, empty), edA)) in
+#ifdef ALICE_UPGRADED
+  out(c, upgA);
+#endif
   (* the old classic bundle, the new hybrid bundle (same prekeys, re-signed:
      PreKeySecrets::resign) and the upgrade *)
   out(c, (IK_A, CL_B, edsign((tEC, pub(spk)), edB), edsign((tKEM, kempk(pqsk)), edB)));
@@ -395,7 +417,8 @@ process
        Alice(edA, IK_A, pinned, upg))
   | (! in(c, (sel: bitstring, which: bitstring));
        let pinned = (if sel = none then BOB_PIN else sel) in
+       let upg = (if sel = none then BOB_UPG else none) in
        let contact = (if sel = none then true else (if edhalf(sel) <> pub(edA) then true else false)) in
        if contact = true then
        let local = (if which = classic then CL_B else HYB_B) in
-       Bob(edB, local, spk, pqsk, pinned)) )
+       Bob(edB, local, spk, pqsk, pinned, upg)) )

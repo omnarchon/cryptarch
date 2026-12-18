@@ -16,8 +16,14 @@ All notable changes are listed here. The format follows
   `IdentityChanged` warning. Negative controls (no pin, a classic pin
   without the upgrade, row 2 of §26.8 mutated, and row 1 removed in an app
   that lets the user accept `IdentityChanged`) find the downgrade.
-  Sanity queries show the classic, v1 and hybrid paths really run.
-  `formal/models/run_v2.sh` runs the 20 new scenarios.
+  Row 2 is checked on both sides (Bob pinning Alice's classic key while
+  holding her upgrade, too). Sanity queries show the classic, v1 and
+  hybrid paths really run. `formal/models/run_v2.sh` runs the 23 new
+  scenarios.
+- SPEC §26.8, the `Error::Downgrade` / `IdentityChanged` docs (Rust, C,
+  Swift, Kotlin, Wasm) and `bindings/README.md` now say outright that
+  `Downgrade` is a hard refusal an app must never let the user accept or
+  re-pin from, unlike `IdentityChanged`. The proof above relies on it.
 
 ### Fixed: restoring a saved session no longer reuses message keys (issue #32; SPEC §30)
 - **Root cause of review finding H1 (PR #8).** Restoring a session blob

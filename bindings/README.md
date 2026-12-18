@@ -79,7 +79,9 @@ Rules every app must follow (same as the core crate):
   even though a new session's counter starts low. Both are authenticated
   with the storage key, so they cannot be edited.
 * Pin `remoteIdentity()` for each contact and pass it as `pinnedPeer`
-  next time; compare safety numbers in person. Without a save marker,
+  next time; compare safety numbers in person. `IdentityChanged` is a
+  warning the user may accept (then re-pin); `Downgrade` is a hard
+  refusal: never offer to accept it or re-pin from it (SPEC §26.8). Without a save marker,
   check `remoteIdentity()` after loading a blob, so a blob saved for one
   contact cannot be used for another.
 * `decrypt` returns no plaintext for a **cover message** (Phase 6 cover
