@@ -23,7 +23,7 @@ fn fixture() -> &'static Fixture {
         let mut r = common::rng();
         let bob = IdentityKeyPair::generate(&mut r);
         let alice = IdentityKeyPair::generate(&mut r);
-        let (keys, public) = RecipientKeyPair::generate(&bob, 1, NOW + 3600, &mut r).expect("generate");
+        let (keys, public) = RecipientKeyPair::generate(&bob, 1, NOW + 3600, NOW, &mut r).expect("generate");
         let to = public.verify(bob.public(), NOW).expect("verify");
         let envelope = sealed::seal(&to, alice.public(), b"m", Padding::default(), NOW, &mut r).expect("seal");
         Fixture { keys, envelope }
