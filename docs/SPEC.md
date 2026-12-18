@@ -993,6 +993,13 @@ upgrade but not yet re-pinned must not accept the old classic key from a
 server that keeps serving the old bundle. Apps should re-pin as soon as
 they see an upgrade.
 
+The two errors must be handled differently. `IdentityChanged` is a
+warning: the app may show it to the user, like a changed safety number,
+and re-pin if the user accepts. `Downgrade` is a hard refusal: an app
+must never offer to accept it or re-pin from it. The downgrade proof of
+§26.9 holds for apps that let users accept `IdentityChanged` only because
+of this rule.
+
 `Session::initiate_with_options` / `accept_with_options` run this check
 when `SessionOptions::pinned_peer` is set (with `peer_upgrade` if one is
 known), before any key agreement, and refuse `Downgrade` and
@@ -1025,8 +1032,24 @@ Alice authenticates him through key confirmation: with X25519 and ML-KEM
 both broken Q7 is false even though ML-DSA holds. Bob's view of a signing
 Alice (Q5) is the property that survives either signature scheme breaking.
 
-All v2 models assume each side has pinned the other's exact hybrid key;
-classic identities and `check_identity` (§26.8) are not modelled yet.
+`pqxdh_v2.pvm` assumes each side has pinned the other's exact hybrid key.
+`formal/models/identity_pin.pvm` lifts that assumption: it models classic
+and hybrid identities side by side (v1, and v2 with a classic Alice or a
+grace-period classic Bob) and `check_identity`, and proves that once a
+contact's hybrid key or valid upgrade is known, neither side ever runs a
+handshake with that contact's Ed25519 key as a classic identity, even
+with Ed25519 and X25519 broken. Its negative controls (no pin, a classic
+pin without the upgrade, and row 2 of §26.8 mutated to `Same`) find the
+downgrade, so the proof rests on the pin and on row 2. Row 1 matters for an
+app that lets the user accept `IdentityChanged`, as this section allows:
+without row 1 a classic key from a hybrid-pinned contact is only an
+`IdentityChanged` warning, and a user who accepts it is downgraded (the
+model finds the attack with Ed25519 broken). Row 1 makes it a `Downgrade`
+the user cannot accept (§26.8), and with it the proof holds for such apps
+too. Row 2 is checked on both sides: with both parties upgraded and still
+pinning each other's classic key, mutating row 2 breaks both D_A and D_B.
+Sanity queries check that the classic, v1 and hybrid paths of the model
+really run.
 
 Negative controls (Ed25519 together with ML-DSA or ML-KEM broken) find the
 expected attacks. `formal/models/identity_upgrade.pvm` proves the upgrade

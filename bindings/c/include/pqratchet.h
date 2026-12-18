@@ -133,11 +133,14 @@ enum PqError
    */
   PQ_ERROR_WRONG_SESSION = 16,
   /**
-   * A contact pinned with a post-quantum identity presented a classic one.
+   * A contact pinned with a post-quantum identity presented a classic one,
+   * or the old classic key after a known upgrade (SPEC §26.8). Always
+   * refuse it: never let the user accept it or re-pin from it.
    */
   PQ_ERROR_DOWNGRADE = 17,
   /**
-   * A contact's identity is not the pinned one.
+   * A contact's identity is not the pinned one. Ask the user before
+   * trusting it.
    */
   PQ_ERROR_IDENTITY_CHANGED = 18,
   /**
