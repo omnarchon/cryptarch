@@ -6,6 +6,16 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added: formal model of classic identities and the downgrade check (issue #16; SPEC §26.9)
+- `formal/models/identity_pin.pvm` (ProVerif) models classic and hybrid
+  identities side by side, the v1/v2 mix, the grace-period classic key and
+  `check_identity`. It proves that once a contact's hybrid key, or a valid
+  upgrade from their classic key, is known, neither side runs a handshake
+  with that contact's Ed25519 key as a classic identity, even against an
+  active quantum attacker. Negative controls (no pin, a classic pin
+  without the upgrade, row 2 of §26.8 mutated) find the downgrade.
+  `formal/models/run_v2.sh` runs the 17 new scenarios.
+
 ### Fixed: restoring a saved session no longer reuses message keys (issue #32; SPEC §30)
 - **Root cause of review finding H1 (PR #8).** Restoring a session blob
   older than what was already sent (a backup restore, or a crash between

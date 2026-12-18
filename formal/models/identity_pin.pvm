@@ -1,0 +1,372 @@
+(* pqratchet: classic and hybrid identities side by side, the v1/v2 mix, the
+   grace-period classic key and the pin check check_identity (SPEC §26.5,
+   §26.6, §26.8). Issue #16, finding M2 of the review of #9.
+
+   pqxdh_v2.pvm assumes both sides pinned each other's exact hybrid key, so
+   it cannot see a downgrade: there every identity is hybrid. This model
+   drops that assumption. Identities are classic, cl(pub(ed)), or hybrid,
+   enc(mlpk(ml), pub(ed)), and each side runs the handshake the code runs
+   for the pair it sees:
+
+     both classic                 -> v1: KDF info INFO, AD = the Ed25519 keys
+     either hybrid                -> v2: KDF info INFO_V2 || TH, AD = Enc(IK_A) || Enc(IK_B)
+
+   (handshake::protocol_version, kdf_info, associated_data). A classic key
+   signs prekeys with plain Ed25519 over the bare body; a hybrid key with
+   the composite signature over (ctx, Enc(IK), body) (keys.rs sign_for and
+   verify). The initiator signature exists only for a hybrid Alice.
+
+   Honest parties:
+   * Bob upgraded from classic cl(pub(edB)) to hybrid enc(mlpk(mlB), pub(edB))
+     (SPEC §26.6). He publishes his new bundle (composite signatures) and
+     his upgrade, and still answers on the old classic key with the same
+     prekeys during the grace period (IdentityKeyPair::to_classic, "Bob
+     retries with ... his existing prekeys"); both responders run forever.
+     The attacker can always fetch the old classic bundle (classic
+     signatures over the same prekeys).
+   * Alice is hybrid, enc(mlpk(mlA), pub(edA)), or classic cl(pub(edA))
+     with ALICE_CLASSIC (the v1/v2 mix from her side). She initiates.
+   * Both also talk to any number of attacker contacts, whose keys share
+     no Ed25519 half with the honest party's key.
+
+   The pin check (SessionOptions::pinned_peer, run before key agreement by
+   initiate_with_options and accept_received, also on Bob's classic retry)
+   is check_identity, transcribed row by row below. Pin scenarios (one):
+     PIN_HYBRID   Alice pinned Bob's hybrid key, Bob pinned Alice's key.
+     PIN_UPGRADE  Alice pinned Bob's CLASSIC key and holds his genuine
+                  upgrade (peer_upgrade), not yet re-pinned: SPEC §26.8 row 2.
+     PIN_CLASSIC  Alice pinned Bob's classic key and has never seen the
+                  upgrade (the §26.6 limit). Bob pinned Alice's key.
+     NOPIN        Neither pins (pinned_peer = None, the default).
+   Mutants of check_identity (negative controls for the check itself):
+     MUT_ROW1     drop row 1 (pinned hybrid, presented classic -> Downgrade)
+     MUT_ROW2     row 2 returns Same instead of Downgrade
+   Primitive scenarios as in pqxdh_v2.pvm: SC_NONE, SC_EDBROKEN (X25519 and
+   Ed25519 broken from the start, an active quantum attacker), SC_MLDSABROKEN,
+   SC_KEMBROKEN, and combinations. REQSIG: Bob requires the initiator
+   signature.
+
+   Events carry (flags, kind, Enc(IK_A), Enc(IK_B), SK). SK is derived from
+   EK_A, SPK_B, PQPK_B, CT and, in v2, TH, so agreeing on it is agreeing on
+   the transcript; in v1 the kind is bound by the AD label.
+*)
+
+free c: channel.
+
+(* ---------- X25519 / Ed25519 (one scalar per identity, SPEC D1) ---------- *)
+type exponent.
+fun pub(exponent): bitstring.
+fun dhs(exponent, exponent): bitstring.
+reduc forall a: exponent, b: exponent; dhA(a, pub(b)) = dhs(a, b).
+reduc forall a: exponent, b: exponent; dhB(b, pub(a)) = dhs(a, b).
+
+fun edsign(bitstring, exponent): bitstring.
+reduc forall m: bitstring, k: exponent; edcheck(edsign(m, k), m, pub(k)) = true.
+
+(* ---------- ML-DSA-65 ---------- *)
+type mlsk.
+fun mlpk(mlsk): bitstring.
+fun mlsign(bitstring, mlsk): bitstring.
+reduc forall m: bitstring, k: mlsk; mlcheck(mlsign(m, k), m, mlpk(k)) = true.
+#ifdef SC_MLDSABROKEN
+reduc forall m: bitstring, k: mlsk; mlforge(m, mlpk(k)) = mlsign(m, k).
+#endif
+
+(* ---------- ML-KEM-1024 ---------- *)
+type kemsk.
+fun kempk(kemsk): bitstring.
+fun kemct(bitstring, bitstring): bitstring.
+fun kemss(bitstring, bitstring): bitstring.
+reduc forall sk: kemsk, r: bitstring; kemdec(kemct(kempk(sk), r), sk) = kemss(kempk(sk), r).
+#ifdef SC_KEMBROKEN
+reduc forall pk: bitstring, r: bitstring; kembreak(kemct(pk, r)) = kemss(pk, r).
+#endif
+
+(* ---------- KDF, hash, AEAD ---------- *)
+fun kdf(bitstring): bitstring.
+fun H(bitstring): bitstring.
+fun aenc(bitstring, bitstring, bitstring): bitstring.
+reduc forall k: bitstring, ad: bitstring, m: bitstring; adec(k, ad, aenc(k, ad, m)) = m.
+
+(* ---------- identities ---------- *)
+fun cl(bitstring): bitstring [data].             (* classic: the Ed25519 key *)
+fun enc(bitstring, bitstring): bitstring [data]. (* hybrid: (pk_ml, pk_ed) *)
+reduc forall e: bitstring; edhalf(cl(e)) = e;
+      forall m: bitstring, e: bitstring; edhalf(enc(m, e)) = e.
+
+const ctxSPK, ctxKEM, ctxInit, ctxUpg, empty: bitstring [data].
+const tEC, tKEM: bitstring [data].
+const signed, unsigned: bitstring [data].
+const classic, triple: bitstring [data].
+const v1, v2: bitstring [data].
+const rep, none: bitstring [data].
+const ok, err: bitstring [data].
+
+(* handshake::protocol_version *)
+letfun version(a: bitstring, b: bitstring) =
+  let cl(x: bitstring) = a in (let cl(y: bitstring) = b in v1 else v2) else v2.
+
+(* IdentityKey::verify for the prekey purposes: plain Ed25519 over the bare
+   body for a classic key, both halves over (ctx, Enc(IK), body) for a
+   hybrid one. A classic key cannot sign any other purpose. *)
+letfun prekey_ok(ik: bitstring, ctx: bitstring, body: bitstring, sig: bitstring) =
+  let cl(e: bitstring) = ik in
+    (let (=true) = edcheck(sig, body, e) in true else false)
+  else let enc(m: bitstring, e: bitstring) = ik in
+    (let (sml: bitstring, sed: bitstring) = sig in
+      (let (=true) = mlcheck(sml, (ctx, ik, body), m) in
+        (let (=true) = edcheck(sed, (ctx, ik, body), e) in true else false)
+      else false)
+    else false)
+  else false.
+
+(* IdentityUpgrade::verify_from: old is classic, the new key is hybrid with
+   old's Ed25519 key as its half, and the composite signature verifies. *)
+letfun upgrade_ok(u: bitstring, old: bitstring) =
+  let (uik: bitstring, sml: bitstring, sed: bitstring) = u in
+  (let cl(oe: bitstring) = old in
+    (let enc(um: bitstring, ue: bitstring) = uik in
+      (if ue = oe then
+        (let (=true) = mlcheck(sml, (ctxUpg, uik, empty), um) in
+          (let (=true) = edcheck(sed, (ctxUpg, uik, empty), ue) in true else false)
+        else false)
+      else false)
+    else false)
+  else false)
+  else false.
+
+letfun is_downgrade(pinned: bitstring, presented: bitstring) =
+  let enc(m: bitstring, e: bitstring) = pinned in
+    (let cl(x: bitstring) = presented in true else false)
+  else false.
+
+(* check_identity(pinned, presented, upgrade), keys.rs:
+     pinned hybrid, presented classic                  -> Downgrade  (row 1)
+     presented == pinned, valid upgrade from pinned    -> Downgrade  (row 2)
+     presented == pinned                               -> Same
+     valid upgrade from pinned with identity presented -> Upgraded
+     otherwise                                         -> IdentityChanged *)
+letfun check_identity(pinned: bitstring, presented: bitstring, upg: bitstring) =
+#ifdef MUT_ROW1
+  let row1 = false in
+#else
+  let row1 = is_downgrade(pinned, presented) in
+#endif
+  if row1 = true then err else
+  let valid = (if upg = none then false else upgrade_ok(upg, pinned)) in
+  if presented = pinned then
+#ifdef MUT_ROW2
+    ok
+#else
+    (if valid = true then err else ok)
+#endif
+  else if valid = true then
+    (let (uik: bitstring, s1: bitstring, s2: bitstring) = upg in
+      (if uik = presented then ok else err) else err)
+  else err.
+
+(* ---------- honest keys and secrets ---------- *)
+free edA, edB: exponent [private].
+free mlA, mlB: mlsk [private].
+free sA: bitstring [private].                     (* Alice -> an identity of Bob *)
+free sB_signed, sB_unsigned: bitstring [private]. (* Bob -> an identity of Alice *)
+
+#define HYB_B enc(mlpk(mlB), pub(edB))
+#define CL_B cl(pub(edB))
+#define HYB_A enc(mlpk(mlA), pub(edA))
+#define CL_A cl(pub(edA))
+#ifdef ALICE_CLASSIC
+#define IK_A CL_A
+#else
+#define IK_A HYB_A
+#endif
+
+event AliceInit(bitstring, bitstring, bitstring, bitstring, bitstring).
+event BobAccept(bitstring, bitstring, bitstring, bitstring, bitstring).
+event AliceConfirm(bitstring, bitstring, bitstring, bitstring, bitstring).
+
+(* ---------- queries ---------- *)
+query attacker(sA).
+query attacker(sB_signed).
+query attacker(sB_unsigned).
+
+(* D_A, no downgrade (initiator): Alice never starts a handshake with a
+   bundle that names Bob's Ed25519 key as a classic identity. *)
+query f: bitstring, k: bitstring, a: bitstring, s: bitstring;
+  event(AliceInit(f, k, a, CL_B, s)).
+(* D_B, no downgrade (responder): Bob never accepts a prekey message that
+   names Alice's Ed25519 key as a classic identity. *)
+query f: bitstring, k: bitstring, b: bitstring, s: bitstring;
+  event(BobAccept(f, k, CL_A, b, s)).
+
+(* Q5 / Q6: Bob authenticates (hybrid) Alice, signed / unsigned, as in pqxdh_v2.pvm. *)
+query k: bitstring, b: bitstring, s: bitstring;
+  event(BobAccept(signed, k, HYB_A, b, s)) ==> event(AliceInit(signed, k, HYB_A, b, s)).
+query k: bitstring, b: bitstring, s: bitstring;
+  event(BobAccept(unsigned, k, HYB_A, b, s)) ==> event(AliceInit(unsigned, k, HYB_A, b, s)).
+(* Q6c: Bob authenticates classic Alice (only possible unsigned). *)
+query k: bitstring, b: bitstring, s: bitstring;
+  event(BobAccept(unsigned, k, CL_A, b, s)) ==> event(AliceInit(unsigned, k, CL_A, b, s)).
+(* Q7 / Q7c: Alice authenticates Bob's hybrid / classic key once his reply decrypts. *)
+query f: bitstring, k: bitstring, a: bitstring, s: bitstring;
+  event(AliceConfirm(f, k, a, HYB_B, s)) ==> event(BobAccept(f, k, a, HYB_B, s)).
+query f: bitstring, k: bitstring, a: bitstring, s: bitstring;
+  event(AliceConfirm(f, k, a, CL_B, s)) ==> event(BobAccept(f, k, a, CL_B, s)).
+
+(* R: sanity, the honest handshake with Bob's hybrid key completes. Expected
+   FALSE ("not event ... is false" = reachable) in every scenario, so the
+   true results above are not true because nothing runs. *)
+query f: bitstring, k: bitstring, s: bitstring;
+  event(AliceConfirm(f, k, IK_A, HYB_B, s)).
+
+#if !defined(SC_EDBROKEN)
+not attacker(edA). not attacker(edB).
+not attacker(new spk). not attacker(new eka). not attacker(new ra).
+#endif
+#if !defined(SC_MLDSABROKEN)
+not attacker(mlA). not attacker(mlB).
+#endif
+#if !defined(SC_KEMBROKEN)
+not attacker(new pqsk).
+#endif
+
+(* ---------- Alice (initiator), pinned contact or attacker contact ---------- *)
+let Alice(eda: exponent, ika: bitstring, pinned: bitstring, upg: bitstring) =
+  in(c, (ikb: bitstring, spkb: bitstring, sig1: bitstring,
+         kpk: bitstring, sig2: bitstring, flag: bitstring, kind: bitstring));
+  if pinned = none || check_identity(pinned, ikb, upg) = ok then
+  if flag = signed || flag = unsigned then
+  if kind = classic || kind = triple then
+  (* sign_initiator with a classic Alice is InvalidKey *)
+  if flag = unsigned || version(ika, ika) = v2 then
+  if prekey_ok(ikb, ctxSPK, (tEC, spkb), sig1) = true then
+  if prekey_ok(ikb, ctxKEM, (tKEM, kpk), sig2) = true then
+  let pkbed = edhalf(ikb) in
+  let v = version(ika, ikb) in
+#ifdef SC_EDBROKEN
+  in(c, (eka: exponent, ra: exponent));
+#else
+  new eka: exponent; new ra: exponent;
+#endif
+#ifdef SC_KEMBROKEN
+  in(c, r: bitstring);
+#else
+  new r: bitstring;
+#endif
+  let ek = pub(eka) in
+  let ct = kemct(kpk, r) in
+  let ss = kemss(kpk, r) in
+  let th = H(((flag, kind), ika, ikb, ek, spkb, (tKEM, kpk), ct)) in
+  let dh = (dhA(eda, spkb), dhA(eka, pkbed), dhA(eka, spkb), ss) in
+  let sk = (if v = v1 then kdf((v1, dh)) else kdf((v2, dh, th))) in
+  let ad = (if v = v1 then (v1, kind, pub(eda), pkbed) else (v2, kind, ika, ikb)) in
+  let siga = (if flag = signed then
+                (let enc(m: bitstring, e: bitstring) = ika in
+                  (mlsign((ctxInit, ika, th), mlA), edsign((ctxInit, ika, th), eda)) else rep)
+              else rep) in
+  let rpub = pub(ra) in
+  let mk = H((sk, dhA(ra, spkb))) in
+  event AliceInit(flag, kind, ika, ikb, sk);
+  let payload = (if ikb = HYB_B || ikb = CL_B then sA else rep) in
+  out(c, (v, flag, kind, ika, ek, spkb, kpk, ct, siga, rpub, aenc(mk, (ad, rpub), payload)));
+  in(c, (rb: bitstring, reply: bitstring));
+  let mk2 = H((sk, dhA(ra, spkb), dhA(ra, rb))) in
+  let x = adec(mk2, (ad, rb), reply) in
+  event AliceConfirm(flag, kind, ika, ikb, sk).
+
+(* ---------- Bob (responder) on one of his identities ---------- *)
+let Bob(edb: exponent, ikb: bitstring, spk: exponent, pqsk: kemsk, pinned: bitstring) =
+  in(c, (v: bitstring, flag: bitstring, kind: bitstring, ika: bitstring, ek: bitstring,
+         =pub(spk), =kempk(pqsk), ct: bitstring, siga: bitstring, ra: bitstring, body: bitstring));
+  (* the wire version must match the identities (accept_received) *)
+  if v = version(ika, ikb) then
+  if pinned = none || check_identity(pinned, ika, none) = ok then
+#ifdef REQSIG
+  if flag = signed then
+#else
+  if flag = signed || flag = unsigned then
+#endif
+  if kind = classic || kind = triple then
+  let pkaed = edhalf(ika) in
+  let th = H(((flag, kind), ika, ikb, ek, pub(spk), (tKEM, kempk(pqsk)), ct)) in
+  (* A signature needs a hybrid initiator; both halves must verify. *)
+  let sigok = (if flag = unsigned then true else
+                (let enc(pkaml: bitstring, e: bitstring) = ika in
+                  (let (sml: bitstring, sed: bitstring) = siga in
+                    (let (=true) = mlcheck(sml, (ctxInit, ika, th), pkaml) in
+                      (let (=true) = edcheck(sed, (ctxInit, ika, th), pkaed) in true else false)
+                    else false)
+                  else false)
+                else false)) in
+  if sigok = true then
+  let ss = kemdec(ct, pqsk) in
+  let dh = (dhB(spk, pkaed), dhB(edb, ek), dhB(spk, ek), ss) in
+  let sk = (if v = v1 then kdf((v1, dh)) else kdf((v2, dh, th))) in
+  let ad = (if v = v1 then (v1, kind, pkaed, pub(edb)) else (v2, kind, ika, ikb)) in
+  let mk = H((sk, dhB(spk, ra))) in
+  let m = adec(mk, (ad, ra), body) in
+  event BobAccept(flag, kind, ika, ikb, sk);
+#ifdef SC_EDBROKEN
+  in(c, rb: exponent);
+#else
+  new rb: exponent;
+#endif
+  let rbp = pub(rb) in
+  let mk2 = H((sk, dhB(spk, ra), dhB(rb, ra))) in
+  let payload = (if ika = HYB_A || ika = CL_A then
+                   (if flag = signed then sB_signed else sB_unsigned)
+                 else rep) in
+  out(c, (rbp, aenc(mk2, (ad, rbp), payload))).
+
+(* Each side's pin for the honest contact. *)
+#if defined(NOPIN)
+#define ALICE_PIN none
+#define ALICE_UPG none
+#define BOB_PIN none
+#elif defined(PIN_HYBRID)
+#define ALICE_PIN HYB_B
+#define ALICE_UPG none
+#define BOB_PIN IK_A
+#elif defined(PIN_UPGRADE)
+#define ALICE_PIN CL_B
+#define ALICE_UPG upgB
+#define BOB_PIN IK_A
+#elif defined(PIN_CLASSIC)
+#define ALICE_PIN CL_B
+#define ALICE_UPG none
+#define BOB_PIN IK_A
+#else
+#error "choose NOPIN, PIN_HYBRID, PIN_UPGRADE or PIN_CLASSIC"
+#endif
+
+process
+  new spk: exponent; new pqsk: kemsk;
+  let upgB = (HYB_B, mlsign((ctxUpg, HYB_B, empty), mlB), edsign((ctxUpg, HYB_B, empty), edB)) in
+  (* the old classic bundle, the new hybrid bundle (same prekeys, re-signed:
+     PreKeySecrets::resign) and the upgrade *)
+  out(c, (IK_A, CL_B, edsign((tEC, pub(spk)), edB), edsign((tKEM, kempk(pqsk)), edB)));
+  out(c, (HYB_B, pub(spk),
+          (mlsign((ctxSPK, HYB_B, (tEC, pub(spk))), mlB), edsign((ctxSPK, HYB_B, (tEC, pub(spk))), edB)),
+          kempk(pqsk),
+          (mlsign((ctxKEM, HYB_B, (tKEM, kempk(pqsk))), mlB), edsign((ctxKEM, HYB_B, (tKEM, kempk(pqsk))), edB)),
+          upgB));
+#ifdef SC_EDBROKEN
+  out(c, (edA, edB, spk));
+#endif
+  (* One replicated process per role (ProVerif needs each "new" in one
+     place). sel = none: the honest contact with the scenario's pin;
+     otherwise sel is an attacker contact's key, which the app pins. Bob
+     answers on his hybrid key or, during the grace period, on the classic
+     one (which = classic). *)
+  ( (! in(c, sel: bitstring);
+       let pinned = (if sel = none then ALICE_PIN else sel) in
+       let upg = (if sel = none then ALICE_UPG else none) in
+       let contact = (if sel = none then true else (if edhalf(sel) <> pub(edB) then true else false)) in
+       if contact = true then
+       Alice(edA, IK_A, pinned, upg))
+  | (! in(c, (sel: bitstring, which: bitstring));
+       let pinned = (if sel = none then BOB_PIN else sel) in
+       let contact = (if sel = none then true else (if edhalf(sel) <> pub(edA) then true else false)) in
+       if contact = true then
+       let local = (if which = classic then CL_B else HYB_B) in
+       Bob(edB, local, spk, pqsk, pinned)) )

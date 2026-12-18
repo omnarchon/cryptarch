@@ -1025,8 +1025,16 @@ Alice authenticates him through key confirmation: with X25519 and ML-KEM
 both broken Q7 is false even though ML-DSA holds. Bob's view of a signing
 Alice (Q5) is the property that survives either signature scheme breaking.
 
-All v2 models assume each side has pinned the other's exact hybrid key;
-classic identities and `check_identity` (§26.8) are not modelled yet.
+`pqxdh_v2.pvm` assumes each side has pinned the other's exact hybrid key.
+`formal/models/identity_pin.pvm` lifts that assumption: it models classic
+and hybrid identities side by side (v1, and v2 with a classic Alice or a
+grace-period classic Bob) and `check_identity`, and proves that once a
+contact's hybrid key or valid upgrade is known, neither side ever runs a
+handshake with that contact's Ed25519 key as a classic identity, even
+with Ed25519 and X25519 broken. Its negative controls (no pin, a classic
+pin without the upgrade, and row 2 of §26.8 mutated to `Same`) find the
+downgrade, so the proof rests on the pin and on row 2. Row 1 only chooses
+the error: without it the same case is `IdentityChanged`.
 
 Negative controls (Ed25519 together with ML-DSA or ML-KEM broken) find the
 expected attacks. `formal/models/identity_upgrade.pvm` proves the upgrade
