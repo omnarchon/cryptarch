@@ -1556,7 +1556,9 @@ unlogged transition is therefore the client's job, by this rule:
    `Verifier::check_transition_logged(t, entry)`. `Unproven` means the
    head does not reach `start_size` yet: check again after the next
    head update.
-3. `Ok` clears the pending mark. `UnloggedTransition` or `BadInclusion`
+3. `Ok` clears the pending mark. `BadInclusion` can also mean the
+   client's head moved between asking and checking: ask once more at the
+   current `known_size`. `UnloggedTransition`, or `BadInclusion` again,
    is misbehaviour: keep the transition, the entry and the head, warn the
    user, and send them to an auditor with `vouch_gossip`. A log that
    keeps failing to answer for a head past `start_size` is treated the
@@ -1568,6 +1570,10 @@ unlogged transition is therefore the client's job, by this rule:
    (`RetiredKeyStillSigning` if the log kept signing its heads with the
    old key, `ConflictingTransition` if it logged a different
    transition); one that is behind answers `Ok(false)`: ask again later.
+   An auditor that stays behind `start_size` for long is itself a warning
+   sign: a log that signs the auditor's heads with an unrecorded key
+   leaves it stuck there (`UnknownLogKey` or `UnloggedTransition` on
+   `Auditor::update`).
 
 A proof for another tree size than the client's is `BadInclusion`; that
 is why the client asks at its own size.

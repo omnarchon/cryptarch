@@ -386,7 +386,7 @@ impl ReferenceLog {
     /// A log may bound its answer, but must check at least one
     /// distinguished entry while one is left: the client refuses an answer
     /// that checks none (`BadRange`, SPEC §27.7.3). So `max` must be at
-    /// least 1 for an answer that verifies; tests use 0 to build a stalled
+    /// least 1 while the owner is behind; tests use 0 to build a stalled
     /// answer.
     ///
     /// # Errors
