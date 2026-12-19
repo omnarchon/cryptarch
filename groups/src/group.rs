@@ -4,10 +4,10 @@
 use core::fmt;
 use std::collections::HashMap;
 
+use cryptarch::IdentityKey;
 use openmls::prelude::hash_ref::ProposalRef;
 use openmls::prelude::tls_codec::{Deserialize as _, Serialize as _};
 use openmls::prelude::*;
-use cryptarch::IdentityKey;
 use sha2::{Digest, Sha256};
 
 use crate::client::GroupClient;

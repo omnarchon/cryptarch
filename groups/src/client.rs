@@ -2,11 +2,11 @@
 
 use core::fmt;
 
+use cryptarch::{IdentityKey, IdentityKeyPair};
 use openmls::prelude::tls_codec::Serialize as _;
 use openmls::prelude::*;
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_rust_crypto::OpenMlsRustCrypto;
-use cryptarch::{IdentityKey, IdentityKeyPair};
 
 use crate::credential;
 use crate::error::{GroupError, Result, mls};

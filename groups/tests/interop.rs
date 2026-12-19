@@ -7,12 +7,12 @@ mod common;
 
 use common::Member;
 use common::*;
+use cryptarch::IdentityKeyPair;
+use cryptarch_groups::*;
 use openmls::prelude::tls_codec::{Deserialize as _, Serialize as _};
 use openmls::prelude::*;
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_rust_crypto::OpenMlsRustCrypto;
-use cryptarch::IdentityKeyPair;
-use cryptarch_groups::*;
 
 const SUITE: GroupSuite = GroupSuite::XWingMlDsa44;
 

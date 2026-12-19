@@ -18,11 +18,11 @@ use std::cell::RefCell;
 use std::hint::black_box;
 
 use chacha20::ChaCha20Rng;
-use dudect_bencher::{BenchRng, Class, CtRunner, ctbench_main};
 use cryptarch::handshake::{PreKeyOptions, PreKeySecrets};
 use cryptarch::primitives::kem::{mlkem768, mlkem1024};
 use cryptarch::primitives::{SharedSecret, dh};
 use cryptarch::{IdentityKeyPair, Session, StorageKey, ct_hooks};
+use dudect_bencher::{BenchRng, Class, CtRunner, ctbench_main};
 use rand::RngExt;
 use rand_core::SeedableRng;
 

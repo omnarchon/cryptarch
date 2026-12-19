@@ -3,9 +3,9 @@
 //! Also exercises the state parsers directly by sealing the fuzz input as a
 //! valid blob first, so the strict parsers behind the AEAD get coverage.
 
-use libfuzzer_sys::fuzz_target;
 use cryptarch::handshake::PreKeySecrets;
 use cryptarch::{IdentityKeyPair, Session, StorageKey};
+use libfuzzer_sys::fuzz_target;
 
 mod common;
 

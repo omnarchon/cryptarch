@@ -24,10 +24,10 @@
 //! The expiry limits how long a stolen leaf signing key can be used to put
 //! new key packages or leaves under its owner's name (SPEC §28.3).
 
-use openmls::prelude::{Credential, CredentialType, SignatureScheme};
 use cryptarch::IdentityKey;
 use cryptarch::IdentityKeyPair;
 use cryptarch::keys::{HYBRID_ENCODED_LEN, Purpose};
+use openmls::prelude::{Credential, CredentialType, SignatureScheme};
 use rand_core::CryptoRng;
 
 use crate::error::{GroupError, Result};

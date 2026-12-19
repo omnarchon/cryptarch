@@ -6,12 +6,12 @@
 use std::sync::OnceLock;
 
 use chacha20::ChaCha20Rng;
-use libfuzzer_sys::fuzz_target;
 use cryptarch_kt::{
     AuditResponse, Auditor, AuditorPublicKey, AuditorSigningKey, AuditorTreeHead, ContactMonitor, ContactRequest,
     ContactResponse, GossipHead, KeyTransition, LogConfig, LogKeys, LogSigningKey, Monitor, MonitorRequest,
     MonitorResponse, SearchResponse, TreeHead,
 };
+use libfuzzer_sys::fuzz_target;
 use rand_core::SeedableRng;
 
 fn log_keys() -> &'static LogKeys {

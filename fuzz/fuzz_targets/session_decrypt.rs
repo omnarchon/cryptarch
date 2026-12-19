@@ -2,8 +2,8 @@
 //! `Session::decrypt` on arbitrary bytes. Must never panic; a failed
 //! decrypt must leave the session unchanged (the genuine message still works).
 
-use libfuzzer_sys::fuzz_target;
 use cryptarch::{Session, StorageKey};
+use libfuzzer_sys::fuzz_target;
 
 mod common;
 

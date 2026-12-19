@@ -7,12 +7,12 @@
 
 use std::time::Instant;
 
+use cryptarch::IdentityKeyPair;
+use cryptarch_groups::*;
 use openmls::prelude::tls_codec::{Deserialize as _, Serialize as _};
 use openmls::prelude::*;
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_rust_crypto::OpenMlsRustCrypto;
-use cryptarch::IdentityKeyPair;
-use cryptarch_groups::*;
 
 #[derive(Default, Debug)]
 struct Sizes {

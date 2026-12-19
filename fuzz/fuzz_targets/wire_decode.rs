@@ -2,8 +2,8 @@
 //! Every wire parser on arbitrary bytes: must never panic, and anything
 //! that parses must re-encode to exactly the same bytes.
 
-use libfuzzer_sys::fuzz_target;
 use cryptarch::wire;
+use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
     let _ = wire::kind(data);
