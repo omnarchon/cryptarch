@@ -14,7 +14,7 @@ independent human review before anyone relies on pqratchet.
 | Lints and format | `cargo clippy --all-targets --all-features -- -D warnings`, `cargo fmt --check` | pass |
 | Known vulnerabilities in dependencies | `cargo audit` | no vulnerabilities; 1 "unmaintained" warning (`proc-macro-error2`, build-time only) |
 | Licenses, bans, sources | `cargo deny check` | pass |
-| Fuzzing | `cargo +nightly fuzz run <target>` (8 targets in `fuzz/`) | not run here; docs say only 20-minute runs so far, plan asks for 24 h |
+| Fuzzing | `cargo +nightly fuzz run <target>` (8 targets in `fuzz/`) | 7 of 8 targets run for 60 s each on nightly, no crashes (`wire_decode`, `session_decrypt`, `pq_session_decrypt`, `session_accept`, `sealed_open`, `storage_import`, `kt_decode`). Docs say only 20-minute runs so far, plan asks for 24 h |
 | Constant-time / leak checks | `ct-checks/`, `leak-checks/` | CI only, not run here |
 | Memory safety | `cargo miri test --lib` | CI only |
 
