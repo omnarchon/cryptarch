@@ -1,8 +1,8 @@
-//! The pqratchet group credential (SPEC §28.3).
+//! The cryptarch group credential (SPEC §28.3).
 //!
 //! MLS authenticates each member with a *leaf signature key*: every commit,
 //! proposal and application message is signed with it. The credential says
-//! whose key that is. Ours carries the member's hybrid pqratchet identity
+//! whose key that is. Ours carries the member's hybrid cryptarch identity
 //! and a hybrid (Ed25519 + ML-DSA-65) signature by that identity over the
 //! leaf signature key, so:
 //!
@@ -25,14 +25,14 @@
 //! new key packages or leaves under its owner's name (SPEC §28.3).
 
 use openmls::prelude::{Credential, CredentialType, SignatureScheme};
-use pqratchet::IdentityKey;
-use pqratchet::IdentityKeyPair;
-use pqratchet::keys::{HYBRID_ENCODED_LEN, Purpose};
+use cryptarch::IdentityKey;
+use cryptarch::IdentityKeyPair;
+use cryptarch::keys::{HYBRID_ENCODED_LEN, Purpose};
 use rand_core::CryptoRng;
 
 use crate::error::{GroupError, Result};
 
-/// The MLS credential type of a pqratchet group credential. RFC 9420 §17.1
+/// The MLS credential type of a cryptarch group credential. RFC 9420 §17.1
 /// reserves 0xF000..=0xFFFF for private use.
 pub const CREDENTIAL_TYPE: u16 = 0xF0A5;
 
@@ -103,7 +103,7 @@ pub fn issue<R: CryptoRng + ?Sized>(
     Ok(Credential::new(credential_type(), out))
 }
 
-/// Check that `credential` is a pqratchet group credential binding
+/// Check that `credential` is a cryptarch group credential binding
 /// `leaf_signature_key` (for `scheme`) to a hybrid identity, and return that
 /// identity and the expiry. Whether an expired binding is acceptable
 /// depends on the use; see [`Verified::is_current`].

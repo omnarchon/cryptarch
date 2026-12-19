@@ -4,7 +4,7 @@
 //! session unchanged (the genuine message still works).
 
 use libfuzzer_sys::fuzz_target;
-use pqratchet::{Session, StorageKey};
+use cryptarch::{Session, StorageKey};
 
 mod common;
 

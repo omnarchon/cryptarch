@@ -1,4 +1,4 @@
-//! Differential tests: pqratchet's ML-KEM and X25519 wrappers against
+//! Differential tests: cryptarch's ML-KEM and X25519 wrappers against
 //! independent implementations.
 //!
 //! * ML-KEM-768 / ML-KEM-1024: Cryspen `libcrux-ml-kem` (formally verified,
@@ -12,8 +12,8 @@
 //! `cd cross-checks && cargo test --release`
 
 use chacha20::ChaCha20Rng;
-use pqratchet::primitives::dh;
-use pqratchet::primitives::kem::{mlkem768, mlkem1024};
+use cryptarch::primitives::dh;
+use cryptarch::primitives::kem::{mlkem768, mlkem1024};
 use rand_core::{Rng, SeedableRng};
 
 const ROUNDS: usize = 2000;

@@ -6,6 +6,27 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Renamed: pqratchet is now Cryptarch (breaking, alpha)
+- The project, every crate (`cryptarch`, `cryptarch-kt`, `cryptarch-groups`,
+  `cryptarch-embed`, `cryptarch-uniffi`, `cryptarch-c`, `cryptarch-wasm`), the C
+  header (`cryptarch.h`, `cryptarch_*` symbols), the Swift/Kotlin module
+  (`CryptarchFFI`) and the repository (`kya-chahiye/cryptarch`) were renamed.
+- **Wire and storage break.** The name is part of every domain-separation label
+  fed to HKDF and hashes (for example `cryptarch_v2_Transcript`,
+  `cryptarch_DoubleRatchet_RootKey`, `cryptarch_Storage_v1`). Renaming them
+  changes all derived keys, handshake ids, safety numbers and saved state:
+  builds from before the rename cannot talk to builds after it, and old
+  exported sessions will not import. Nothing was published, so no migration
+  is provided.
+- The independent known-answer vectors were recomputed with the Python
+  generators (`tests/vectors/gen_*.py`, `kt/vectors/check_vectors.py`; the
+  new `gen_ratchet_kdf.py` replaces hand-kept Double Ratchet KDF files and
+  reproduces the old values byte for byte when given the old label). The
+  self-generated regression snapshots (`pqxdh_regression.txt`,
+  `ratchet_regression.txt`, `session_regression.txt`,
+  `pq_ratchet_regression.txt`) were refreshed from the new code.
+- History below this entry keeps the old name.
+
 ### Security: pre-release fixes (issues #27, #28, #29, #30, #33)
 - **Sealed sender expiry is enforced at every step (#30).** `seal` and
   `seal_cover` refuse a cached `SealingKey` once `now > not_after`, and

@@ -1,7 +1,7 @@
 #![allow(dead_code, unreachable_pub, missing_docs, clippy::unwrap_used)]
 
-use pqratchet::IdentityKeyPair;
-use pqratchet_groups::*;
+use cryptarch::IdentityKeyPair;
+use cryptarch_groups::*;
 
 pub fn rng() -> rand_core::UnwrapErr<getrandom::SysRng> {
     rand_core::UnwrapErr(getrandom::SysRng)

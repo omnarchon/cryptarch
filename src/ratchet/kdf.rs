@@ -16,11 +16,11 @@ use crate::primitives::{SharedSecret, kdf, mac};
 /// Hash used everywhere in the Double Ratchet.
 pub(crate) const HASH: kdf::Hash = kdf::Hash::Sha256;
 /// HKDF info for `KDF_RK`.
-pub(crate) const INFO_ROOT: &[u8] = b"pqratchet_DoubleRatchet_RootKey";
+pub(crate) const INFO_ROOT: &[u8] = b"cryptarch_DoubleRatchet_RootKey";
 /// HKDF info for the message-key expansion.
-pub(crate) const INFO_MESSAGE: &[u8] = b"pqratchet_DoubleRatchet_MessageKey";
+pub(crate) const INFO_MESSAGE: &[u8] = b"cryptarch_DoubleRatchet_MessageKey";
 /// HKDF info for salting a message key after a restore (SPEC §30).
-pub(crate) const INFO_RESTORE_SALT: &[u8] = b"pqratchet_DoubleRatchet_RestoreSalt";
+pub(crate) const INFO_RESTORE_SALT: &[u8] = b"cryptarch_DoubleRatchet_RestoreSalt";
 
 const MESSAGE_KEY_INPUT: [u8; 1] = [0x01];
 const CHAIN_KEY_INPUT: [u8; 1] = [0x02];

@@ -3,9 +3,9 @@
 //! and searchers' contact monitoring.
 
 use chacha20::ChaCha20Rng;
-use pqratchet::{IdentityKey, IdentityKeyPair};
-use pqratchet_kt::reference::ReferenceLog;
-use pqratchet_kt::{
+use cryptarch::{IdentityKey, IdentityKeyPair};
+use cryptarch_kt::reference::ReferenceLog;
+use cryptarch_kt::{
     ContactMonitor, ContactResponse, Error, ErrorKind, LogConfig, LogSigningKey, Monitor, MonitorRequest,
     MonitorResponse, SearchResponse, Verifier,
 };

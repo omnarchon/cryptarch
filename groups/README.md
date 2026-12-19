@@ -1,15 +1,15 @@
-# pqratchet-groups
+# cryptarch-groups
 
 **Experimental and unaudited. Do not use to protect real people yet.**
 
-Post-quantum group chats for [pqratchet](../README.md): MLS (RFC 9420) via
+Post-quantum group chats for [cryptarch](../README.md): MLS (RFC 9420) via
 [OpenMLS](https://github.com/openmls/openmls), with
 
 * the hybrid **X-Wing (X25519 + ML-KEM-768)** cipher suite from
   draft-ietf-mls-pq-ciphersuites, so recorded group traffic stays secret
   unless both X25519 and ML-KEM are broken;
 * **ML-DSA** signatures on every commit, proposal and message;
-* pqratchet's **hybrid Ed25519 + ML-DSA-65 identities** as MLS credentials,
+* cryptarch's **hybrid Ed25519 + ML-DSA-65 identities** as MLS credentials,
   checked on every key package, commit, proposal and Welcome, so one
   identity and one safety number cover one-to-one and group chats.
 

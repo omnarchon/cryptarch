@@ -1,4 +1,4 @@
-(* pqratchet ratchet messages under an ACTIVE network attacker (no compromise):
+(* cryptarch ratchet messages under an ACTIVE network attacker (no compromise):
    every accepted message was sent by the peer with that number and content (no forgery, no
    reflection, no reordering into another slot), for the first three steps of a session (S1 Alice->Bob two messages, S2 Bob->Alice,
    S3 Alice->Bob). The SCKA (ML-KEM) exchange is left out here, so S3 keeps using the

@@ -2,7 +2,7 @@
 
 No test suite can prove that a cryptographic library is unhackable. This
 plan lists what has been checked automatically and what still needs
-independent human review before anyone relies on pqratchet.
+independent human review before anyone relies on cryptarch.
 
 ## 1. Automated checks (run in CI or by hand)
 

@@ -1,17 +1,17 @@
 {
-  "name": "pqratchet",
+  "name": "cryptarch",
   "version": "0.1.0-alpha",
   "description": "EXPERIMENTAL, UNAUDITED post-quantum end-to-end encryption (PQXDH + ratchets) for browsers, compiled from Rust. Do not use to protect real people yet.",
   "license": "Apache-2.0 OR MIT",
-  "repository": { "type": "git", "url": "https://github.com/kya-chahiye/pqratchet" },
+  "repository": { "type": "git", "url": "https://github.com/kya-chahiye/cryptarch" },
   "type": "module",
-  "main": "pqratchet.js",
-  "types": "pqratchet.d.ts",
+  "main": "cryptarch.js",
+  "types": "cryptarch.d.ts",
   "exports": {
-    ".": { "types": "./pqratchet.d.ts", "default": "./pqratchet.js" },
+    ".": { "types": "./cryptarch.d.ts", "default": "./cryptarch.js" },
     "./indexeddb-store": { "types": "./indexeddb-store.d.ts", "default": "./indexeddb-store.js" }
   },
-  "files": ["pqratchet.js", "pqratchet.d.ts", "pqratchet_bg.wasm", "pqratchet_bg.wasm.d.ts", "indexeddb-store.js", "indexeddb-store.d.ts", "README.md"],
+  "files": ["cryptarch.js", "cryptarch.d.ts", "cryptarch_bg.wasm", "cryptarch_bg.wasm.d.ts", "indexeddb-store.js", "indexeddb-store.d.ts", "README.md"],
   "sideEffects": false,
   "keywords": ["e2ee", "post-quantum", "pqxdh", "double-ratchet", "ml-kem", "wasm"]
 }

@@ -10,12 +10,12 @@
 //!   initiator signature, migration of a v1 identity by cross-signing,
 //!   downgrade protection, wire format v2 and safety numbers.
 
-use pqratchet::handshake::{self, PreKeyBundle, PreKeyOptions, PreKeySecrets, PreKeyUpload};
-use pqratchet::keys::{IdentityCheck, IdentitySignature, IdentityUpgrade, Purpose, check_identity};
-use pqratchet::primitives::{composite, mldsa, sign};
-use pqratchet::session::SessionOptions;
-use pqratchet::wire::{self, Kind};
-use pqratchet::{Error, IdentityKey, IdentityKeyPair, Padding, SafetyNumber, Session, StorageKey};
+use cryptarch::handshake::{self, PreKeyBundle, PreKeyOptions, PreKeySecrets, PreKeyUpload};
+use cryptarch::keys::{IdentityCheck, IdentitySignature, IdentityUpgrade, Purpose, check_identity};
+use cryptarch::primitives::{composite, mldsa, sign};
+use cryptarch::session::SessionOptions;
+use cryptarch::wire::{self, Kind};
+use cryptarch::{Error, IdentityKey, IdentityKeyPair, Padding, SafetyNumber, Session, StorageKey};
 use serde_json::Value;
 
 fn rng() -> rand_core::UnwrapErr<getrandom::SysRng> {
@@ -77,7 +77,7 @@ fn rfc10073_composite_vector() {
 
     // The private key is seed_ml || seed_ed, exactly our hybrid secret format.
     let id = IdentityKeyPair::from_secret_bytes(&sk).expect("secret");
-    let mut enc = vec![pqratchet::keys::HYBRID_TYPE];
+    let mut enc = vec![cryptarch::keys::HYBRID_TYPE];
     enc.extend_from_slice(&pk);
     assert_eq!(id.public().to_bytes(), enc, "derived public key matches the RFC");
     let ik = IdentityKey::from_bytes(&enc).expect("parse");
@@ -287,7 +287,7 @@ fn component_signatures_cannot_be_recombined_across_identities() {
     let genuine = bob.upload.clone().next_bundle();
 
     // Identity (pk_ml_mallory, pk_ed_bob).
-    let mut enc = vec![pqratchet::keys::HYBRID_TYPE];
+    let mut enc = vec![cryptarch::keys::HYBRID_TYPE];
     enc.extend_from_slice(mallory.public().mldsa().expect("hybrid").as_bytes());
     enc.extend_from_slice(&bob.id.public().ed25519_bytes());
     let frankenstein = IdentityKey::from_bytes(&enc).expect("parse");
@@ -313,7 +313,7 @@ fn bundle_with_either_half_tampered_is_refused_by_initiate() {
     let mut bob = bob_with(hybrid());
     let alice = hybrid();
     let bytes = wire::encode_bundle(&bob.upload.next_bundle());
-    let spk_sig = 3 + pqratchet::keys::HYBRID_ENCODED_LEN + 4 + 32;
+    let spk_sig = 3 + cryptarch::keys::HYBRID_ENCODED_LEN + 4 + 32;
     let kem_sig = spk_sig + composite::SIGNATURE_LEN + 4 + 1568;
     for base in [spk_sig, kem_sig] {
         for off in ML_POSITIONS.into_iter().chain(ED_POSITIONS) {
@@ -478,7 +478,7 @@ fn tampered_or_stripped_initiator_signature_is_refused() {
     let (_, first) = Session::initiate_with_options(&alice, &bundle, b"x", &signed, &mut rng()).expect("init");
     let p = wire::decode_prekey_message(&first).expect("decode");
     assert_eq!(first[2] & 0x04, 0x04, "flag bit 2 set");
-    let sig_at = 3 + pqratchet::keys::HYBRID_ENCODED_LEN + 32 + 4 + 4 + 4 + 1568;
+    let sig_at = 3 + cryptarch::keys::HYBRID_ENCODED_LEN + 32 + 4 + 4 + 4 + 1568;
     let before = (bob.prekeys.one_time_prekey_count(), bob.prekeys.kem_one_time_prekey_count());
     for off in ML_POSITIONS.into_iter().chain(ED_POSITIONS) {
         let bad = flip(&first, sig_at + off);
@@ -493,7 +493,7 @@ fn tampered_or_stripped_initiator_signature_is_refused() {
     let mut stripped = p.clone();
     stripped.initial.initiator_signature = None;
     let stripped = wire::encode_prekey_message_version(&stripped, 2).expect("encode");
-    assert_eq!(stripped.len(), first.len() - pqratchet::handshake::SEALED_INITIATOR_SIGNATURE_LEN);
+    assert_eq!(stripped.len(), first.len() - cryptarch::handshake::SEALED_INITIATOR_SIGNATURE_LEN);
     assert_eq!(Session::accept(&bob.id, &mut bob.prekeys, &stripped, &mut rng()).err(), Some(Error::Decrypt));
     // A signature by someone else (Mallory signs her own transcript and
     // pastes it in) does not verify for Alice.
@@ -595,7 +595,7 @@ fn forged_upgrades_are_rejected() {
     // Someone else's ML-DSA key glued onto the old Ed25519 key, with the
     // genuine upgrade signature: the signed message is Enc(IK_new), so no.
     let mallory = hybrid();
-    let mut enc = vec![pqratchet::keys::HYBRID_TYPE];
+    let mut enc = vec![cryptarch::keys::HYBRID_TYPE];
     enc.extend_from_slice(mallory.public().mldsa().expect("hybrid").as_bytes());
     enc.extend_from_slice(&old.public().ed25519_bytes());
     let glued = IdentityUpgrade {
@@ -705,11 +705,11 @@ fn stripped_v2_bundle_does_not_verify_as_v1() {
     };
     let stripped = PreKeyBundle {
         identity: classic_view,
-        signed_prekey: pqratchet::handshake::SignedPreKey {
+        signed_prekey: cryptarch::handshake::SignedPreKey {
             signature: half(&b.signed_prekey.signature),
             ..b.signed_prekey.clone()
         },
-        kem_prekey: pqratchet::handshake::SignedKemPreKey {
+        kem_prekey: cryptarch::handshake::SignedKemPreKey {
             signature: half(&b.kem_prekey.signature),
             ..b.kem_prekey.clone()
         },
@@ -744,7 +744,7 @@ fn wire_version_must_match_the_identities() {
 
     // A v2 bundle with a classic identity is malformed.
     let classic_bundle = wire::encode_bundle(&bob_with(classic()).upload.next_bundle());
-    let mut v2 = vec![2, 3, classic_bundle[2], pqratchet::keys::CLASSIC_TYPE];
+    let mut v2 = vec![2, 3, classic_bundle[2], cryptarch::keys::CLASSIC_TYPE];
     v2.extend_from_slice(&classic_bundle[3..]);
     assert_eq!(wire::decode_bundle(&v2), Err(Error::Malformed));
     // Kind 0x05 does not exist in version 1.
@@ -770,7 +770,7 @@ fn v2_wire_layouts_and_strict_parsing() {
         let bytes = wire::encode_bundle(&bundle);
         assert_eq!(bytes.len(), wire::bundle_len_for(true, has_opk));
         assert_eq!(&bytes[..2], &[2, 3]);
-        assert_eq!(&bytes[3..3 + pqratchet::keys::HYBRID_ENCODED_LEN], &bundle.identity.to_bytes()[..]);
+        assert_eq!(&bytes[3..3 + cryptarch::keys::HYBRID_ENCODED_LEN], &bundle.identity.to_bytes()[..]);
         assert_eq!(wire::decode_bundle(&bytes).expect("decode"), bundle);
         let mut t = bytes.clone();
         t.push(0);
@@ -785,12 +785,12 @@ fn v2_wire_layouts_and_strict_parsing() {
             let (_, first) = Session::initiate_with_options(&alice, &bundle, b"abc", &opts, &mut rng()).expect("init");
             let fixed = 2
                 + 1
-                + pqratchet::keys::HYBRID_ENCODED_LEN
+                + cryptarch::keys::HYBRID_ENCODED_LEN
                 + 32
                 + 8
                 + if has_opk { 4 } else { 0 }
                 + 1568
-                + if sign_initiator { pqratchet::handshake::SEALED_INITIATOR_SIGNATURE_LEN } else { 0 };
+                + if sign_initiator { cryptarch::handshake::SEALED_INITIATOR_SIGNATURE_LEN } else { 0 };
             assert_eq!(first.len(), fixed + 40 + 4 + 3 + 16);
             assert_eq!(first[2], u8::from(has_opk) | if sign_initiator { 4 } else { 0 });
             let p = wire::decode_prekey_message(&first).expect("decode");
@@ -807,7 +807,7 @@ fn v2_wire_layouts_and_strict_parsing() {
             assert_eq!(wire::decode_prekey_message(&f), Err(Error::Malformed));
             // F1 for v2: the aliased ephemeral key is refused.
             let mut f = first.clone();
-            f[3 + pqratchet::keys::HYBRID_ENCODED_LEN + 31] ^= 0x80;
+            f[3 + cryptarch::keys::HYBRID_ENCODED_LEN + 31] ^= 0x80;
             assert_eq!(wire::decode_prekey_message(&f).err(), Some(Error::InvalidKey));
             // The handshake id does not depend on the signature bytes.
             let mut q = p.clone();
@@ -841,7 +841,7 @@ fn sizes() {
     println!("prekey message with OPK, empty body: v1 {v1}, v2 {v2}, v2 signed {v2s}");
     assert_eq!((v1, v2, v2s), (1707, 3660, 7049));
     assert_eq!(composite::SIGNATURE_LEN, 3373);
-    assert_eq!(pqratchet::keys::HYBRID_ENCODED_LEN, 1985);
+    assert_eq!(cryptarch::keys::HYBRID_ENCODED_LEN, 1985);
 }
 
 // =====================================================================

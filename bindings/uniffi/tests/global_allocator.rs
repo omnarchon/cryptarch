@@ -6,11 +6,11 @@
 
 #[test]
 fn library_installs_the_wiping_allocator() {
-    let before = pqratchet_uniffi::wiped_blocks();
+    let before = cryptarch_uniffi::wiped_blocks();
     let v = std::hint::black_box(vec![0xA5u8; 4096]);
     drop(v);
     assert!(
-        pqratchet_uniffi::wiped_blocks() > before,
+        cryptarch_uniffi::wiped_blocks() > before,
         "freed block was not wiped: WipeOnFree is not the global allocator"
     );
 }

@@ -1,9 +1,9 @@
 //! Encodings round-trip, and malformed bytes are refused without panics.
 
 use chacha20::ChaCha20Rng;
-use pqratchet::IdentityKeyPair;
-use pqratchet_kt::reference::ReferenceLog;
-use pqratchet_kt::{AuditResponse, Error, LogSigningKey, MonitorResponse, SearchResponse, TreeHead};
+use cryptarch::IdentityKeyPair;
+use cryptarch_kt::reference::ReferenceLog;
+use cryptarch_kt::{AuditResponse, Error, LogSigningKey, MonitorResponse, SearchResponse, TreeHead};
 use rand_core::{Rng, SeedableRng};
 
 #[test]
@@ -17,7 +17,7 @@ fn round_trips_and_mutations() {
     let key = log.keys().clone();
 
     let s = log.search(b"alice", 1).expect("search");
-    let monitor = pqratchet_kt::Monitor::new(b"alice").expect("monitor");
+    let monitor = cryptarch_kt::Monitor::new(b"alice").expect("monitor");
     let m = log.monitor(&monitor.request(), 0, 10).expect("monitor");
     let a = log.audit(0, 100).expect("audit");
     let h = log.head().expect("head").clone();
@@ -40,7 +40,7 @@ fn round_trips_and_mutations() {
         (&hb, Box::new(|b| TreeHead::from_bytes(b, &key).err())),
     ];
     for (bytes, decode) in &decoders {
-        assert_eq!(bytes[0], pqratchet_kt::WIRE_VERSION);
+        assert_eq!(bytes[0], cryptarch_kt::WIRE_VERSION);
         assert_eq!(decode(bytes), None);
         for cut in 0..bytes.len() {
             assert_eq!(decode(&bytes[..cut]), Some(Error::Decode), "cut at {cut}");
@@ -81,5 +81,5 @@ fn untyped_identity_keys_are_refused() {
         0x01, 0x00, 0x03, 0xff, 0xff, 0x00, 0x03, 0x02, 0x01, 0x00, 0xff, 0xff, 0xff, 0xff, 0x03, 0x00, 0x00, 0x54,
         0x41, 0x16, 0x00,
     ];
-    assert_eq!(pqratchet_kt::Monitor::from_bytes(&crash), Err(Error::Decode));
+    assert_eq!(cryptarch_kt::Monitor::from_bytes(&crash), Err(Error::Decode));
 }

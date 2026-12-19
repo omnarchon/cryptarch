@@ -9,9 +9,9 @@
 //! could read the other (review of PR #8, finding H1). These tests check
 //! the core closes that on its own, with no help from the application.
 
-use pqratchet::handshake::{PreKeyOptions, PreKeySecrets};
-use pqratchet::wire::{self, Kind};
-use pqratchet::{Error, IdentityKeyPair, Session, StorageKey};
+use cryptarch::handshake::{PreKeyOptions, PreKeySecrets};
+use cryptarch::wire::{self, Kind};
+use cryptarch::{Error, IdentityKeyPair, Session, StorageKey};
 
 fn rng() -> rand_core::UnwrapErr<getrandom::SysRng> {
     rand_core::UnwrapErr(getrandom::SysRng)
@@ -51,14 +51,14 @@ fn xor(a: &[u8], b: &[u8]) -> Vec<u8> {
     a.iter().zip(b).map(|(x, y)| x ^ y).collect()
 }
 
-type Start = fn(&IdentityKeyPair, &pqratchet::handshake::PreKeyBundle, &[u8]) -> (Session, Vec<u8>);
+type Start = fn(&IdentityKeyPair, &cryptarch::handshake::PreKeyBundle, &[u8]) -> (Session, Vec<u8>);
 
-fn start_classic(id: &IdentityKeyPair, bundle: &pqratchet::handshake::PreKeyBundle, m: &[u8]) -> (Session, Vec<u8>) {
+fn start_classic(id: &IdentityKeyPair, bundle: &cryptarch::handshake::PreKeyBundle, m: &[u8]) -> (Session, Vec<u8>) {
     Session::initiate(id, bundle, m, &mut rng()).expect("initiate")
 }
 
 #[cfg(feature = "experimental-spqr")]
-fn start_pq(id: &IdentityKeyPair, bundle: &pqratchet::handshake::PreKeyBundle, m: &[u8]) -> (Session, Vec<u8>) {
+fn start_pq(id: &IdentityKeyPair, bundle: &cryptarch::handshake::PreKeyBundle, m: &[u8]) -> (Session, Vec<u8>) {
     Session::initiate_pq(id, bundle, m, &mut rng()).expect("initiate")
 }
 

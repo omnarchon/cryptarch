@@ -1,4 +1,4 @@
-(* pqratchet: classic and hybrid identities side by side, the v1/v2 mix, the
+(* cryptarch: classic and hybrid identities side by side, the v1/v2 mix, the
    grace-period classic key and the pin check check_identity (SPEC §26.5,
    §26.6, §26.8). Issue #16, finding M2 of the review of #9.
 

@@ -26,11 +26,11 @@ jobs:
         with: { components: "rustfmt,clippy", targets: wasm32-unknown-unknown }
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo clippy -p pqratchet-embed --features uniffi --all-targets -- -D warnings
-      - run: cargo clippy -p pqratchet-wasm --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo clippy -p cryptarch-embed --features uniffi --all-targets -- -D warnings
+      - run: cargo clippy -p cryptarch-wasm --target wasm32-unknown-unknown -- -D warnings
       - run: cargo test
       # RAM budget: the full post-quantum flow in a 192 KiB stack and 384 KiB heap.
-      - run: cargo test --release -p pqratchet-embed --test budget -- --nocapture
+      - run: cargo test --release -p cryptarch-embed --test budget -- --nocapture
 
   msrv:
     runs-on: ubuntu-latest
@@ -38,7 +38,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with: { toolchain: "1.88" }
-      - run: cargo build -p pqratchet-embed -p pqratchet-c
+      - run: cargo build -p cryptarch-embed -p cryptarch-c
 
   c:
     runs-on: ubuntu-latest
@@ -47,7 +47,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo install --locked cbindgen@0.29.4
       - name: Header is up to date
-        run: ./c/generate-header.sh && git diff --exit-code c/include/pqratchet.h
+        run: ./c/generate-header.sh && git diff --exit-code c/include/cryptarch.h
       - run: CC=gcc ./c/run-test.sh
 
   kotlin:
@@ -88,7 +88,7 @@ jobs:
       # Size budget for the browser package (431 KB in December 2026).
       - name: Wasm size budget
         run: |
-          size=$(wc -c < wasm/pkg/pqratchet_bg.wasm)
-          echo "pqratchet_bg.wasm: $size bytes"
+          size=$(wc -c < wasm/pkg/cryptarch_bg.wasm)
+          echo "cryptarch_bg.wasm: $size bytes"
           test "$size" -le 480000
       - run: cd wasm/tests && npm ci && node --test

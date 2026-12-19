@@ -6,8 +6,8 @@
 //! session. They complement, and do not replace, the fuzz targets, the
 //! known-answer vectors and an independent review.
 
-use pqratchet::handshake::{PreKeyOptions, PreKeySecrets};
-use pqratchet::{IdentityKeyPair, Session, StorageKey};
+use cryptarch::handshake::{PreKeyOptions, PreKeySecrets};
+use cryptarch::{IdentityKeyPair, Session, StorageKey};
 
 fn rng() -> rand_core::UnwrapErr<getrandom::SysRng> {
     rand_core::UnwrapErr(getrandom::SysRng)
@@ -146,12 +146,12 @@ fn bundle_identity_swap_is_refused() {
     let mallory = IdentityKeyPair::generate(&mut r);
     let (mut sb, _) = PreKeySecrets::generate(&b, PreKeyOptions::default(), &mut r);
     let (mut sm, _) = PreKeySecrets::generate(&mallory, PreKeyOptions::default(), &mut r);
-    let good = pqratchet::wire::encode_bundle(&sb.next_bundle());
-    let evil = pqratchet::wire::encode_bundle(&sm.next_bundle());
+    let good = cryptarch::wire::encode_bundle(&sb.next_bundle());
+    let evil = cryptarch::wire::encode_bundle(&sm.next_bundle());
     // Splice: Bob's bytes up to the midpoint, Mallory's afterwards (and the reverse).
     let mid = good.len().min(evil.len()) / 2;
     for spliced in [[&good[..mid], &evil[mid..]].concat(), [&evil[..mid], &good[mid..]].concat()] {
-        if let Ok(bundle) = pqratchet::wire::decode_bundle(&spliced) {
+        if let Ok(bundle) = cryptarch::wire::decode_bundle(&spliced) {
             assert!(Session::initiate(&a, &bundle, b"x", &mut r).is_err(), "spliced bundle accepted");
         }
     }

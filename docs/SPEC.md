@@ -1,4 +1,4 @@
-# pqratchet specification (draft)
+# cryptarch specification (draft)
 
 Status: **draft, covers M0 to M5, plus v2 Phase 1 (hybrid identities, §26)** (M4, §19–§23, is experimental and behind the `experimental-spqr` feature; M5 adds §24–§25 on timing and the supply chain). Reviewers should be able to check the code
 against this document line by line. Section numbers in brackets refer to
@@ -46,7 +46,7 @@ revisited after review.
 |-----------|-------|
 | curve | curve25519 |
 | hash | SHA-512 |
-| info | `pqratchet_CURVE25519_SHA-512_ML-KEM-1024` |
+| info | `cryptarch_CURVE25519_SHA-512_ML-KEM-1024` |
 | pqkem | ML-KEM-1024 |
 | AEAD | ChaCha20-Poly1305 (used from M2 on) |
 | `EncodeEC(PK)` | `0x05 ‖ PK` (32-byte little-endian u-coordinate) |
@@ -54,7 +54,7 @@ revisited after review.
 
 The type bytes keep the two encodings disjoint, as the spec requires.
 `0x21` (ML-KEM-1024) and `0x20` (ML-KEM-768) are **our own** values.
-pqratchet is not wire-compatible with Signal and does not try to be.
+cryptarch is not wire-compatible with Signal and does not try to be.
 
 `KDF(KM)` [§2.5] = HKDF-SHA-512 with salt = 64 zero bytes, input key
 material `F ‖ KM` where `F` = 32 bytes of `0xFF`, info as above, 32-byte
@@ -154,9 +154,9 @@ handshake-only tests and should not be used by applications.
 | Function | Definition |
 |----------|------------|
 | `GENERATE_DH`, `DH` | X25519 (`dh` wrapper; all-zero results rejected) |
-| `KDF_RK(rk, dh_out)` | HKDF-SHA-256, salt = `rk`, IKM = `dh_out`, info = `pqratchet_DoubleRatchet_RootKey`, 64 bytes → `rk' = out[0..32]`, `ck = out[32..64]` |
+| `KDF_RK(rk, dh_out)` | HKDF-SHA-256, salt = `rk`, IKM = `dh_out`, info = `cryptarch_DoubleRatchet_RootKey`, 64 bytes → `rk' = out[0..32]`, `ck = out[32..64]` |
 | `KDF_CK(ck)` | `mk = HMAC-SHA-256(ck, 0x01)`, `ck' = HMAC-SHA-256(ck, 0x02)` |
-| Message-key expansion | HKDF-SHA-256, salt = 32 zero bytes, IKM = `mk`, info = `pqratchet_DoubleRatchet_MessageKey`, 44 bytes → AEAD key `out[0..32]`, nonce `out[32..44]` |
+| Message-key expansion | HKDF-SHA-256, salt = 32 zero bytes, IKM = `mk`, info = `cryptarch_DoubleRatchet_MessageKey`, 44 bytes → AEAD key `out[0..32]`, nonce `out[32..44]` |
 | `ENCRYPT(mk, pt, ad)` | ChaCha20-Poly1305 with the derived key and nonce (see D4) |
 | `HEADER(dh, pn, n)` | `dh` (32 bytes) ‖ `pn` (u32 big-endian) ‖ `n` (u32 big-endian), 40 bytes |
 | `CONCAT(ad, header)` | `len(ad)` (u32 big-endian) ‖ `ad` ‖ `header` |
@@ -311,7 +311,7 @@ and the M2 regression vectors only.
 `Session` composes §5, §6 and §10 and adds:
 
 * **Associated data.** The ratchet's `AD` is `IK_A || IK_B ||
-  "pqratchet_Session_v1"` (PQXDH §3.3 allows appending information to AD).
+  "cryptarch_Session_v1"` (PQXDH §3.3 allows appending information to AD).
   The label binds every message to this session format and wire version.
   The low-level `DoubleRatchet::initiate` / `accept` keep plain
   `IK_A || IK_B`, so `Session` and raw-ratchet peers do not interoperate.
@@ -329,7 +329,7 @@ and the M2 regression vectors only.
 
 ## 15. Handshake id (M3)
 
-`handshake_id = SHA-256("pqratchet_HandshakeId" || flags || IK_A || EK_A ||
+`handshake_id = SHA-256("cryptarch_HandshakeId" || flags || IK_A || EK_A ||
 ids || KEM ciphertext)`, that is, over the prekey-message fields before the
 ratchet body. Public; the same on both sides. Used to match re-sent prekey
 messages to their session and offered to applications as a replay-cache key.
@@ -337,7 +337,7 @@ messages to their session and offered to applications as a replay-cache key.
 ## 16. Safety numbers (M3)
 
 Per identity key `IK` (32-byte Ed25519 public key):
-`h_1 = SHA-512(0x0001 || "pqratchet_SafetyNumber" || IK)`,
+`h_1 = SHA-512(0x0001 || "cryptarch_SafetyNumber" || IK)`,
 `h_{i+1} = SHA-512(h_i || IK)` up to `h_5200`. The first 30 bytes of
 `h_5200` are split into six 5-byte big-endian integers, each reduced mod
 100000 and written as 5 digits: 30 digits per person. The two halves are
@@ -367,7 +367,7 @@ a key.
 | ChaCha20-Poly1305 ciphertext + tag | rest |
 
 AEAD key and nonce = HKDF-SHA-256(salt = salt, IKM = storage key,
-info = `pqratchet_Storage_v1`), 32 + 12 bytes. AD = the first 38 bytes.
+info = `cryptarch_Storage_v1`), 32 + 12 bytes. AD = the first 38 bytes.
 A fresh salt per blob means no (key, nonce) pair repeats. State buffers are
 sized exactly and wiped after use. Decrypted state is parsed strictly
 (counts checked against remaining bytes, duplicate ids rejected,
@@ -428,16 +428,16 @@ HKDF-SHA-256; checked against Python `hmac`/`hashlib`
 
 | Function | Salt | IKM | Info | Out |
 |----------|------|-----|------|-----|
-| split `SK → SK_ec ‖ SK_scka` [DR §7.1] | zero | PQXDH `SK` | `pqratchet_TripleRatchet_v1_SplitSecret` | 64 |
+| split `SK → SK_ec ‖ SK_scka` [DR §7.1] | zero | PQXDH `SK` | `cryptarch_TripleRatchet_v1_SplitSecret` | 64 |
 | `KDF_SCKA_INIT` → `RK ‖ CK_A→B ‖ CK_B→A` | zero | `SK_scka` | `SPQR_INFO ‖ ":Chain Start"` | 96 |
 | `KDF_SCKA_RK(RK, key, e)` → `RK' ‖ CK_A→B ‖ CK_B→A` | `RK` | epoch key | `SPQR_INFO ‖ ":Chain Add Epoch" ‖ e (u64 BE)` | 96 |
 | `KDF_SCKA_CK(CK, n)` → `CK' ‖ mk` | zero | `CK` | `SPQR_INFO ‖ ":Chain Next" ‖ n (u32 BE)` | 64 |
 | `KDF_OK(ss, e)` [Braid] | zero | ML-KEM secret | `BRAID_INFO ‖ ":SCKA Key" ‖ e (u64 BE)` | 32 |
 | `KDF_HYBRID(ec_mk, pq_mk)` [DR §7.2] | `pq_mk` | `ec_mk` | `TR_INFO` | 44 = key 32 ‖ nonce 12 |
 
-`SPQR_INFO = "pqratchet_SPQR_v1_ML-KEM-768_SHA-256"`,
-`BRAID_INFO = "pqratchet_MLKEM768_SHA-256"`,
-`TR_INFO = "pqratchet_TripleRatchet_v1"`. `KDF_HYBRID` follows DR §7.2
+`SPQR_INFO = "cryptarch_SPQR_v1_ML-KEM-768_SHA-256"`,
+`BRAID_INFO = "cryptarch_MLKEM768_SHA-256"`,
+`TR_INFO = "cryptarch_TripleRatchet_v1"`. `KDF_HYBRID` follows DR §7.2
 (salt = `scka_mk`, IKM = `ec_mk`) and expands straight to our AEAD key and
 nonce, replacing the Double Ratchet's message-key expansion (§9, D4). The
 epoch number in `KDF_SCKA_RK` and the counter in `KDF_SCKA_CK` are extra
@@ -547,8 +547,8 @@ Ratchet header (40) | post-quantum header (13 or 51) | ct_len u32 | ct`.
 message body instead of a classic one. Flag bit 1 is unknown (so
 `Malformed`) in builds without the feature. The handshake id of such a
 session covers the flags byte with bit 1 set (`wire::pq_handshake_id`),
-and the ratchet AD label is `pqratchet_Session_v1_TripleRatchet` instead of
-`pqratchet_Session_v1`, so a flipped flag makes the first message fail to
+and the ratchet AD label is `cryptarch_Session_v1_TripleRatchet` instead of
+`cryptarch_Session_v1`, so a flipped flag makes the first message fail to
 decrypt (and no one-time prekey is used up). Classic and post-quantum
 messages are never accepted by a session of the other kind.
 
@@ -626,8 +626,8 @@ authentication always takes the same path whatever byte was wrong.
 on our glue. Each check times two classes of input that would differ if
 the code leaked, then applies Welch's t-test; `|t| < 5` means no leak
 found, `|t| > 10` means a leak is near-certain. Crate-private KDFs are
-reached through `pqratchet::ct_hooks`, which exists only when built with
-`--cfg pqratchet_ct` (set in `ct-checks/.cargo/config.toml`).
+reached through `cryptarch::ct_hooks`, which exists only when built with
+`--cfg cryptarch_ct` (set in `ct-checks/.cargo/config.toml`).
 
 | Check | Left class | Right class | max \|t\| (9 Dec 2026) |
 |-------|-----------|-------------|-------------------------|
@@ -713,18 +713,18 @@ and expanded with `ML-DSA.KeyGen_internal(ξ)` (FIPS 204 Alg. 6), which is
 what the RFC's private-key format requires.
 
 **Domain separation.** The RFC's `Label` names the algorithm and must stay
-as is; pqratchet's own label goes in the RFC's application context `ctx`,
-which is its intended use. Every pqratchet signature uses one of:
+as is; cryptarch's own label goes in the RFC's application context `ctx`,
+which is its intended use. Every cryptarch signature uses one of:
 
 Every hybrid signature is over `M = Enc(IK) || body`, where `IK` is the
 signer's own identity:
 
 | Purpose (`keys::Purpose`) | `ctx` | `body` |
 |---------|-------|--------------------|
-| signed X25519 prekey | `pqratchet_v2_SignedPreKey` | `EncodeEC(SPK)` |
-| signed ML-KEM prekey | `pqratchet_v2_KemPreKey` | `EncodeKEM(PQPK)` |
-| identity upgrade (§26.6) | `pqratchet_v2_IdentityUpgrade` | empty |
-| initiator signature (§26.4) | `pqratchet_v2_Initiator` | `TH` (§26.3) |
+| signed X25519 prekey | `cryptarch_v2_SignedPreKey` | `EncodeEC(SPK)` |
+| signed ML-KEM prekey | `cryptarch_v2_KemPreKey` | `EncodeKEM(PQPK)` |
+| identity upgrade (§26.6) | `cryptarch_v2_IdentityUpgrade` | empty |
+| initiator signature (§26.4) | `cryptarch_v2_Initiator` | `TH` (§26.3) |
 
 Two choices go beyond the RFC, on purpose:
 
@@ -794,18 +794,18 @@ pass). A v2 handshake differs from §5–§6 in three places:
 
 1. **Transcript hash.** Both sides compute
    ```text
-   TH = SHA-512("pqratchet_v2_Transcript" || flags || Enc(IK_A) || Enc(IK_B)
+   TH = SHA-512("cryptarch_v2_Transcript" || flags || Enc(IK_A) || Enc(IK_B)
                 || EK_A || SPK_B || [OPK_B] || EncodeKEM(PQPK_B) || CT)
    ```
    `flags` is the prekey message's flags byte (§26.5), which says whether a
    one-time prekey and an initiator signature are present.
 2. **KDF.** `SK = HKDF-SHA-512(salt = 0^64, IKM = F || DH1..DH4 || SS,
-   info = "pqratchet_v2_CURVE25519_SHA-512_ML-KEM-1024_MLDSA65-Ed25519" || TH)`.
+   info = "cryptarch_v2_CURVE25519_SHA-512_ML-KEM-1024_MLDSA65-Ed25519" || TH)`.
    `SK` therefore depends on both full identity keys (both halves) and on
    every public value in the handshake. Agreeing on `SK` (which the first
    reply confirms) means agreeing on the whole transcript.
 3. **Associated data.** `AD = Enc(IK_A) || Enc(IK_B)`, and the session
-   label is `pqratchet_Session_v2` (or `..._v2_TripleRatchet`). The v1
+   label is `cryptarch_Session_v2` (or `..._v2_TripleRatchet`). The v1
    64-byte AD is unchanged for v1 sessions.
 
 What this gives, stated for the ProVerif model (§26.9):
@@ -822,12 +822,12 @@ What this gives, stated for the ProVerif model (§26.9):
 
 When the application asks for it (`SessionOptions::sign_initiator`, per
 session), Alice computes `sig_A = CompositeSign(IK_A,
-ctx = "pqratchet_v2_Initiator", M = Enc(IK_A) || TH)` and puts it in her
+ctx = "cryptarch_v2_Initiator", M = Enc(IK_A) || TH)` and puts it in her
 prekey message **sealed**, so that only Bob can read it:
 
 ```text
 K_sig  = HKDF(salt = 0^64, F || DH1 || DH2 || DH3 [|| DH4] || SS,
-              info = "pqratchet_v2_InitiatorSignatureKey" || TH, 32)
+              info = "cryptarch_v2_InitiatorSignatureKey" || TH, 32)
 sealed = ChaCha20-Poly1305(K_sig, nonce = 0^12, aad = TH, sig_A)   (3,389 bytes)
 ```
 
@@ -894,7 +894,7 @@ two formats. Decoders accept both versions; v1 decoding is unchanged.
 | [OPK id, `OPK_B`] | [36] |
 
 **Handshake id, v2.** For a hybrid Alice, `handshake_id` hashes the
-label `pqratchet_v2_HandshakeId` and the v2 initial-message fields *without*
+label `cryptarch_v2_HandshakeId` and the v2 initial-message fields *without*
 the initiator signature (its flag bit is included). For a classic Alice it
 is the v1 value (§15), whatever Bob's identity. Because the id leaves
 out the sealed signature, a later copy of the same prekey message in an
@@ -927,7 +927,7 @@ returns the new identity and an `IdentityUpgrade`:
 
 ```text
 IdentityUpgrade = Enc(IK_new) || CompositeSign(IK_new,
-                     ctx = "pqratchet_v2_IdentityUpgrade", M = Enc(IK_new))
+                     ctx = "cryptarch_v2_IdentityUpgrade", M = Enc(IK_new))
 wire: 02 | 05 | Enc(IK_new) (1985) | signature (3373)
 ```
 
@@ -966,7 +966,7 @@ Ed25519 key equals the new key's Ed25519 half, and the signature.
 A classic key's 30 digits are computed as in §16 (unchanged). A hybrid
 key's 30 digits use version bytes `0x0002` and `Enc(IK)` (1985 bytes) in
 place of the 32-byte key, with the same 5,200 iterations:
-`h_1 = SHA-512(0x0002 || "pqratchet_SafetyNumber" || Enc(IK))`,
+`h_1 = SHA-512(0x0002 || "cryptarch_SafetyNumber" || Enc(IK))`,
 `h_{i+1} = SHA-512(h_i || Enc(IK))`. The digits cover both halves, so
 swapping either half changes them. Cost: about 10 MB of SHA-512 per
 hybrid key, about 15–25 ms on a phone; apps should cache the result.
@@ -1092,12 +1092,12 @@ and the ratchet-message encoding. All three run in CI; see
 
 ## 27. Key transparency (v2, roadmap Phase 4)
 
-**Status: experimental, unaudited, in the separate `pqratchet-kt` crate
+**Status: experimental, unaudited, in the separate `cryptarch-kt` crate
 (`kt/`). The wire format (version 3) is a prototype**: it may still
 change before anyone builds a log server against it (see §27.10). Nothing in
-`pqratchet` itself depends on the crate. The only change to the core
+`cryptarch` itself depends on the crate. The only change to the core
 crate is a new signing purpose, `Purpose::TransparencyTreeHead` (context
-`"pqratchet_v2_TransparencyTreeHead"`, hybrid keys only),
+`"cryptarch_v2_TransparencyTreeHead"`, hybrid keys only),
 `IdentityKeyPair::sign_tree_head`, which the crate's dedicated
 `LogSigningKey` (§27.12) wraps, and `Purpose` becoming
 `#[non_exhaustive]`.
@@ -1117,7 +1117,7 @@ heads**, and KEYTRANS's search and monitoring algorithms over the
 implicit binary search tree (§27.7). It is a deliberately smaller
 subset. Differences, each one a candidate for review:
 
-| KEYTRANS (-06) | pqratchet-kt (prototype) | Why, and the cost |
+| KEYTRANS (-06) | cryptarch-kt (prototype) | Why, and the cost |
 |---|---|---|
 | Search key = VRF(label, version) | `SHA-256(label, version)`: one prefix-tree leaf per label-version pair, as in KEYTRANS, without the VRF | There is no audited VRF crate to use. Cost: **no label privacy**; anyone who can query the log can test whether a label (and how many versions) exists. (ECVRF's binding does not rest on DDH, so a quantum attacker would mainly cost privacy; "classical" was not the real reason.) |
 | Binary ladders, greatest-version search; owners check the distinguished entries of the reasonable monitoring window (RMW) and each version update | The same algorithms (§27.7.2, §27.7.3), with `LogConfig::rmw_ms` (default one day). No fixed-version search, no maximum lifetime or expiry: entries are never pruned | Owner cost follows the distinguished entries, about one per `rmw_ms` of log history plus a logarithmic path for each new one, instead of every entry (issue #22). |
@@ -1150,9 +1150,9 @@ All hashes are SHA-256.
 log leaf     = H(0x00 || u64 timestamp_ms || prefix_root || u8 0)   (RFC 9162 shape)
              | H(0x00 || u64 timestamp_ms || prefix_root || u8 1 || transition_hash)
 log node     = H(0x01 || left || right)                             (RFC 9162)
-search key   = H("pqratchet_kt_v3_SearchKey" || u8 len(label) || label || u32 version)
-transition_hash = H("pqratchet_kt_v3_TransitionLeaf" || Enc(KeyTransition))   (§27.12)
-commitment   = H("pqratchet_kt_v1_Commitment" || opening[32] || u8 len(label) || label
+search key   = H("cryptarch_kt_v3_SearchKey" || u8 len(label) || label || u32 version)
+transition_hash = H("cryptarch_kt_v3_TransitionLeaf" || Enc(KeyTransition))   (§27.12)
+commitment   = H("cryptarch_kt_v1_Commitment" || opening[32] || u8 len(label) || label
                  || u32 version || u32 len(Enc(IK)) || Enc(IK))
 prefix leaf  = H(0x10 || search_key || commitment)
 prefix node  = H(0x11 || left || right)
@@ -1185,8 +1185,8 @@ it, and a version's value never changes once logged.
 ### 27.5 Tree heads
 
 ```text
-key_id      = H("pqratchet_kt_v2_LogKeyId" || Enc(log key))
-TreeHeadTBS = "pqratchet_kt_v3_TreeHead" || u16 ciphersuite || key_id
+key_id      = H("cryptarch_kt_v2_LogKeyId" || Enc(log key))
+TreeHeadTBS = "cryptarch_kt_v3_TreeHead" || u16 ciphersuite || key_id
               || u64 tree_size || root
 signature   = hybrid signature by that log key, purpose TransparencyTreeHead,
               which by §26.1 covers Enc(log key) || TreeHeadTBS
@@ -1505,7 +1505,7 @@ rotations.
 **Planned rotation.** The log signs a transition with both keys:
 
 ```text
-TransitionTBS = "pqratchet_kt_v3_KeyTransition" || u16 ciphersuite
+TransitionTBS = "cryptarch_kt_v3_KeyTransition" || u16 ciphersuite
                 || from_key_id[32] || u64 start_size || bytes16 Enc(new key)
 old_signature = signature by the retiring key, purpose TransparencyTreeHead
 new_signature = signature by the new key over the same body
@@ -1644,7 +1644,7 @@ log root at each head, and vouches for heads clients send it (§27.7.4).
 It signs with its own hybrid key, an `AuditorSigningKey`: its stored
 secret is `"PQKTAUD1" || seed_ml || seed_ed`, which neither
 `IdentityKeyPair::from_secret_bytes` nor `LogSigningKey::from_secret_bytes`
-accepts, and its id is `SHA-256("pqratchet_kt_v3_AuditorKeyId" ||
+accepts, and its id is `SHA-256("cryptarch_kt_v3_AuditorKeyId" ||
 Enc(key))`. Apps ship the public half (`AuditorPublicKey`) with the log's
 key.
 
@@ -1653,7 +1653,7 @@ through an entry stamped `checked_through_ms`, contains this signed log
 head". Signed body (purpose `TransparencyTreeHead`, as §26.1):
 
 ```
-AuditorTreeHeadTBS = "pqratchet_kt_v3_AuditorTreeHead" || u16 ciphersuite
+AuditorTreeHeadTBS = "cryptarch_kt_v3_AuditorTreeHead" || u16 ciphersuite
                      || auditor_id[32] || TreeHeadTBS(head) || u64 checked_through_ms
 Encoding           = 0x03 || TreeHead || u64 checked_through_ms || auditor_id[32]
                      || bytes16 signature
@@ -1700,13 +1700,13 @@ versions never change; owners and searchers do (§27.7.3).
 ## 28. Group chats on MLS (v2, roadmap Phase 5)
 
 Status: **design note, implemented in `groups/` (crate
-`pqratchet-groups`), experimental, not reviewed or audited.** Goal: group
+`cryptarch-groups`), experimental, not reviewed or audited.** Goal: group
 chats whose content is safe against a future quantum computer from day
 one, and whose members are the same hybrid identities as in one-to-one
 chats. We do not write a group protocol: groups are MLS (RFC 9420) through
 OpenMLS 0.9.2 (MIT), with a post-quantum cipher suite from
 draft-ietf-mls-pq-ciphersuites. Our code is the credential that binds MLS
-leaves to pqratchet identities, the checks that enforce it, and a small API.
+leaves to cryptarch identities, the checks that enforce it, and a small API.
 
 ### 28.1 Why MLS and OpenMLS
 
@@ -1750,7 +1750,7 @@ Credential      { credential_type = 0xF0A5, serialized_content = GroupCredential
 GroupCredential = 0x01 || not_after || Enc(IK) || sig   (1 + 8 + 1985 + 3373 = 5367 bytes)
 sig             = IK.sign(Purpose::GroupCredential,
                           u16be(signature_scheme) || not_after || leaf_signature_key)
-                  ctx = "pqratchet_v2_GroupCredential"   (composite, §26.1)
+                  ctx = "cryptarch_v2_GroupCredential"   (composite, §26.1)
 not_after       = u64be, seconds since the Unix epoch
 ```
 
@@ -1758,7 +1758,7 @@ not_after       = u64be, seconds since the Unix epoch
   when issuing (`GroupClient::new`) and when verifying.
 * The signature is a §26.1 composite signature over `Enc(IK) || body`, so a
   forger must break both Ed25519 and ML-DSA-65 to bind a key to someone
-  else's identity. Its own context string means no other pqratchet
+  else's identity. Its own context string means no other cryptarch
   signature (prekey, upgrade, initiator) can pass as a group credential or
   the reverse; `IdentityKeyPair::sign_group_credential` can only sign this
   purpose.
@@ -1807,7 +1807,7 @@ not_after       = u64be, seconds since the Unix epoch
 
 OpenMLS verifies MLS signatures, tree hashes, confirmation tags and leaf
 node rules, but leaves credential validation to the application.
-`pqratchet-groups` does it on every path by which a leaf enters a member's
+`cryptarch-groups` does it on every path by which a leaf enters a member's
 view of the group, and refuses the whole operation otherwise:
 
 | Event | Check |
@@ -1981,7 +1981,7 @@ removed member whose leaf was reused (attributed to the real sender),
 replay and tamper rejection, wrong group, wrong suite, a 50-member group with removals, random group ids, a removed member
 who keeps sending (flagged), and signer rotation (the leaf moves to the new
 key, the identity stays).
-`groups/tests/interop.rs`: a plain OpenMLS client (no pqratchet-groups
+`groups/tests/interop.rs`: a plain OpenMLS client (no cryptarch-groups
 code except `credential::issue`) joins our group and we join its group,
 both ways of messaging; basic-credential and impostor key packages are
 refused; a malicious member using plain OpenMLS cannot add an impostor
@@ -2117,7 +2117,7 @@ the ratchet header) from the server. Version 2 wire format only.
 
 A recipient key is an X25519 key `X_R` and an ML-KEM-768 key `K_R` with a
 32-bit id, signed by a **hybrid** identity with purpose `SealedSenderKey`
-(context `pqratchet_v2_SealedSenderKey`, body `id || not_after ||
+(context `cryptarch_v2_SealedSenderKey`, body `id || not_after ||
 EncodeEC(X_R) || EncodeKEM(K_R)`; the composite signature covers `Enc(IK)`
 too, §26.1). `not_after` is a 64-bit Unix time in seconds.
 Classic identities cannot make one (`InvalidKey`), and a classic identity
@@ -2154,7 +2154,7 @@ delete the secret by then.
 H   = 02 || 06 || id (4) || E (32) || CT (1088)
 ss  = ML-KEM-768.Encaps(K_R) → (CT, ss_KEM);  ss_DH = X25519(e, X_R)
 k, n = HKDF-SHA-256(salt = none, ikm = ss_KEM || ss_DH,
-                    info = "pqratchet_v2_SealedSender_X25519_ML-KEM-768"
+                    info = "cryptarch_v2_SealedSender_X25519_ML-KEM-768"
                            || SenderId(IK_R) || X_R || SHA-256(K_R) || H)   → 32 + 12 bytes
 C   = ChaCha20-Poly1305(k, n, aad = H, F)
 envelope = H || len(C) u32 || C
@@ -2162,7 +2162,7 @@ envelope = H || len(C) u32 || C
 
 `F` is framed as in §29.1 with `type 0x00` and content `SenderId(IK_S) ||
 M`, or `type 0x01` and `SenderId::LEN + len` zero bytes for a cover
-envelope. `SenderId(IK) = SHA-256("pqratchet_v2_SenderId" || Enc(IK))`.
+envelope. `SenderId(IK) = SHA-256("cryptarch_v2_SenderId" || Enc(IK))`.
 `e` is fresh per envelope, so the zero-free nonce is never reused under a
 key. All-zero `ss_DH` is refused (`NonContributoryDh`). The combiner is the
 same "concatenate both secrets, bind every public value" construction as
@@ -2228,7 +2228,7 @@ new one). Until the session's next DH ratchet step, every message it sends
 uses
 
 ```text
-mk' = HKDF-SHA-256(salt = S, input = mk, info = "pqratchet_DoubleRatchet_RestoreSalt", 32 bytes)
+mk' = HKDF-SHA-256(salt = S, input = mk, info = "cryptarch_DoubleRatchet_RestoreSalt", 32 bytes)
 ```
 
 in place of the Double Ratchet message key `mk`, and carries `S` in clear.
@@ -2368,7 +2368,7 @@ the clashing indices never arrive), which rebuilt a wrong payload.
    instead of 13). The chunks are the public key, which the header already
    showed in `EkSending`, so nothing new is revealed.
 2. **Chunks carry a payload tag.** Every chunk carries
-   `tag = SHA-256("pqratchet_SCKA_ChunkTag" || payload)[0..4]` after its
+   `tag = SHA-256("cryptarch_SCKA_ChunkTag" || payload)[0..4]` after its
    index. A decoder collects one tag at a time; a chunk with another tag
    (or a known index with other data) replaces what was collected. A
    rebuilt payload whose tag does not match is dropped and collecting

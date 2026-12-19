@@ -1,7 +1,7 @@
-// IndexedDB storage adapter for pqratchet in the browser.
+// IndexedDB storage adapter for cryptarch in the browser.
 // EXPERIMENTAL, UNAUDITED: do not use to protect real people yet.
 //
-// pqratchet never hands the app a private key: it exports encrypted blobs
+// cryptarch never hands the app a private key: it exports encrypted blobs
 // under a 32-byte storage key. This adapter keeps those blobs in IndexedDB
 // and keeps the storage key itself encrypted under a NON-EXTRACTABLE
 // WebCrypto AES-GCM key, which is also stored in IndexedDB (CryptoKey
@@ -38,7 +38,7 @@ export class PqIndexedDbStore {
   }
 
   /** Open (or create) the database `name`. */
-  static async open(name = "pqratchet", indexedDB = globalThis.indexedDB) {
+  static async open(name = "cryptarch", indexedDB = globalThis.indexedDB) {
     const req = indexedDB.open(name, 1);
     req.onupgradeneeded = () => {
       req.result.createObjectStore(BLOBS);
@@ -88,8 +88,8 @@ export class PqIndexedDbStore {
   }
 
   /**
-   * The 32-byte pqratchet storage key, created on first use with
-   * `generateStorageKey` (pass the function from the pqratchet module).
+   * The 32-byte cryptarch storage key, created on first use with
+   * `generateStorageKey` (pass the function from the cryptarch module).
    * Kept encrypted at rest under a non-extractable AES-GCM key.
    *
    * Safe to call concurrently, from several tabs too: the check and the

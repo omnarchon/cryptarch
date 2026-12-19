@@ -52,7 +52,7 @@ pub fn open_blob(key: &[u8; 32], blob: &[u8]) -> Vec<u8> {
     let (prefix, ct) = blob.split_at(38);
     let hk = hkdf::Hkdf::<sha2::Sha256>::new(Some(&prefix[6..]), key);
     let mut okm = [0u8; 44];
-    hk.expand(b"pqratchet_Storage_v1", &mut okm).unwrap();
+    hk.expand(b"cryptarch_Storage_v1", &mut okm).unwrap();
     let k: [u8; 32] = okm[..32].try_into().unwrap();
     let n: [u8; 12] = okm[32..].try_into().unwrap();
     chacha20poly1305::ChaCha20Poly1305::new(&k.into())

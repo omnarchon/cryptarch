@@ -3,15 +3,15 @@
 //! `cargo run --example kt_demo --features test-util`
 
 use chacha20::ChaCha20Rng;
-use pqratchet::{IdentityKeyPair, SafetyNumber};
-use pqratchet_kt::reference::ReferenceLog;
-use pqratchet_kt::{
+use cryptarch::{IdentityKeyPair, SafetyNumber};
+use cryptarch_kt::reference::ReferenceLog;
+use cryptarch_kt::{
     Auditor, AuditorSigningKey, ContactVerification, LogCheck, LogConfig, LogSigningKey, Monitor, Verifier,
     compare_heads,
 };
 use rand_core::SeedableRng;
 
-fn main() -> Result<(), pqratchet_kt::Error> {
+fn main() -> Result<(), cryptarch_kt::Error> {
     let mut rng = ChaCha20Rng::from_seed([1; 32]);
     let now = 1_800_000_000_000u64;
     let mut log = ReferenceLog::new(LogSigningKey::generate(&mut rng));

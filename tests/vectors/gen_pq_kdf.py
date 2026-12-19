@@ -15,10 +15,10 @@ def hkdf(salt, ikm, info, n):
         i += 1
     return out[:n]
 
-SPQR = b"pqratchet_SPQR_v1_ML-KEM-768_SHA-256"
-BRAID = b"pqratchet_MLKEM768_SHA-256"
-TR = b"pqratchet_TripleRatchet_v1"
-SPLIT = b"pqratchet_TripleRatchet_v1_SplitSecret"
+SPQR = b"cryptarch_SPQR_v1_ML-KEM-768_SHA-256"
+BRAID = b"cryptarch_MLKEM768_SHA-256"
+TR = b"cryptarch_TripleRatchet_v1"
+SPLIT = b"cryptarch_TripleRatchet_v1_SplitSecret"
 s = lambda b: bytes([b]) * 32
 
 vectors = {

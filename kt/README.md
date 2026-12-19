@@ -1,8 +1,8 @@
-# pqratchet-kt
+# cryptarch-kt
 
 **Experimental, unaudited, and the wire format (version 3) is a
 prototype** (see SPEC §27.10). Key transparency for
-[pqratchet](../README.md) hybrid identities (v2 roadmap, Phase 4).
+[cryptarch](../README.md) hybrid identities (v2 roadmap, Phase 4).
 
 A key-transparency log publishes every user's identity key in an
 append-only structure so that a server cannot quietly give Bob a fake key

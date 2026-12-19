@@ -2,7 +2,7 @@
  * Experimental, unaudited: do not use to protect real people yet. */
 #include <stdio.h>
 #include <string.h>
-#include "pqratchet.h"
+#include "cryptarch.h"
 
 static int failures = 0;
 #define CHECK(cond) do { if (!(cond)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); failures++; } } while (0)

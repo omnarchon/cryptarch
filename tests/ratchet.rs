@@ -3,10 +3,10 @@
 //! PQXDH handshake.
 
 use chacha20::ChaCha20Rng;
-use pqratchet::handshake::{PreKeyOptions, PreKeySecrets};
-use pqratchet::primitives::{SharedSecret, dh};
-use pqratchet::ratchet::{DoubleRatchet, HEADER_LEN, Header, Message, RatchetConfig};
-use pqratchet::{Error, IdentityKeyPair};
+use cryptarch::handshake::{PreKeyOptions, PreKeySecrets};
+use cryptarch::primitives::{SharedSecret, dh};
+use cryptarch::ratchet::{DoubleRatchet, HEADER_LEN, Header, Message, RatchetConfig};
+use cryptarch::{Error, IdentityKeyPair};
 use rand_core::{Rng, SeedableRng};
 
 /// A classic (v1, Ed25519-only) identity: the v1 wire layout and
@@ -437,7 +437,7 @@ struct Parties {
     alice: IdentityKeyPair,
     bob: IdentityKeyPair,
     bob_prekeys: PreKeySecrets,
-    bundle: pqratchet::handshake::PreKeyBundle,
+    bundle: cryptarch::handshake::PreKeyBundle,
 }
 
 fn parties() -> Parties {

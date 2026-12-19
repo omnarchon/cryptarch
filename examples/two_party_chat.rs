@@ -6,14 +6,14 @@
 //! "restarts", and carries on. Nothing secret is printed.
 //! For an interactive two-terminal chat, see `examples/chat.rs`.
 
-use pqratchet::handshake::{PreKeyOptions, PreKeySecrets};
-use pqratchet::{IdentityKeyPair, Session, StorageKey, wire};
+use cryptarch::handshake::{PreKeyOptions, PreKeySecrets};
+use cryptarch::{IdentityKeyPair, Session, StorageKey, wire};
 
 fn show(who: &str, text: &[u8]) {
     println!("{who} reads: {}", String::from_utf8_lossy(text));
 }
 
-fn main() -> Result<(), pqratchet::Error> {
+fn main() -> Result<(), cryptarch::Error> {
     let mut rng = rand_core::UnwrapErr(getrandom::SysRng);
 
     let alice_id = IdentityKeyPair::generate(&mut rng);

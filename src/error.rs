@@ -5,7 +5,7 @@
 
 use core::fmt;
 
-/// Everything that can go wrong in `pqratchet`.
+/// Everything that can go wrong in `cryptarch`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Error {
@@ -119,5 +119,5 @@ impl fmt::Display for Error {
 
 impl core::error::Error for Error {}
 
-/// Shorthand for `Result<T, pqratchet::Error>`.
+/// Shorthand for `Result<T, cryptarch::Error>`.
 pub type Result<T> = core::result::Result<T, Error>;

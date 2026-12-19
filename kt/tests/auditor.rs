@@ -2,9 +2,9 @@
 //! §27.13, issue #23).
 
 use chacha20::ChaCha20Rng;
-use pqratchet::IdentityKeyPair;
-use pqratchet_kt::reference::ReferenceLog;
-use pqratchet_kt::{
+use cryptarch::IdentityKeyPair;
+use cryptarch_kt::reference::ReferenceLog;
+use cryptarch_kt::{
     Auditor, AuditorPublicKey, AuditorSigningKey, AuditorTreeHead, DEFAULT_MAX_AUDITOR_LAG_MS, Error, ErrorKind,
     HeadUpdate, LogConfig, LogKeys, LogSigningKey, Verifier,
 };
@@ -159,7 +159,7 @@ fn a_lagging_auditor_is_refused() {
 
     // An auditor claiming to have checked entries from the future.
     let skewed = a.vouch_signed(bob.head().expect("h"), &[], &w.key, &mut w.rng).expect("v").expect("some");
-    let early = skewed.checked_through_ms - pqratchet_kt::DEFAULT_MAX_AHEAD_MS - 1;
+    let early = skewed.checked_through_ms - cryptarch_kt::DEFAULT_MAX_AHEAD_MS - 1;
     assert_eq!(bob.check_auditor_head(&skewed, w.key.public(), &[], early), Err(Error::BadTimestamp));
 }
 

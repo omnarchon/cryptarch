@@ -9,9 +9,9 @@
 //! F2 (secrets left in freed heap) needs a custom allocator and lives in
 //! `leak-checks/`.
 
-use pqratchet::handshake::{self, PreKeyBundle, PreKeyOptions, PreKeySecrets};
-use pqratchet::primitives::dh;
-use pqratchet::{Error, IdentityKeyPair, Session, wire};
+use cryptarch::handshake::{self, PreKeyBundle, PreKeyOptions, PreKeySecrets};
+use cryptarch::primitives::dh;
+use cryptarch::{Error, IdentityKeyPair, Session, wire};
 
 /// A classic (v1, Ed25519-only) identity: the v1 wire layout and
 /// regression vectors must stay byte-for-byte unchanged (SPEC §26.3).

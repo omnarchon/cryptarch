@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 use core::cmp::Ordering;
 use core::fmt;
 
-use pqratchet::IdentityKey;
+use cryptarch::IdentityKey;
 use rand_core::CryptoRng;
 
 use crate::algo::{
@@ -267,7 +267,7 @@ impl ReferenceLog {
     ///
     /// # Errors
     ///
-    /// Signing errors from `pqratchet` (none in practice).
+    /// Signing errors from `cryptarch` (none in practice).
     pub fn seal<R: CryptoRng + ?Sized>(&mut self, timestamp_ms: u64, rng: &mut R) -> Result<TreeHead> {
         let leaves: Vec<(Hash, Hash)> = self.current.iter().map(|(k, v)| (*k, v.commitment)).collect();
         let transition = self.pending.take();

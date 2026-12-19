@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use pqratchet_embed::*;
+use cryptarch_embed::*;
 use zeroize::Zeroizing;
 
 fn s(b: &[u8]) -> SecretBytes {

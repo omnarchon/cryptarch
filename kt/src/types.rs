@@ -3,8 +3,8 @@
 
 use alloc::vec::Vec;
 
-use pqratchet::IdentityKey;
-use pqratchet::keys::IdentitySignature;
+use cryptarch::IdentityKey;
+use cryptarch::keys::IdentitySignature;
 
 use crate::codec::{Reader, put_bytes16, put_hashes, put_u16, put_u32, put_u64};
 use crate::error::{Error, Result};
@@ -42,9 +42,9 @@ pub(crate) fn read_identity(r: &mut Reader<'_>) -> Result<IdentityKey> {
 /// Longest label, in bytes.
 pub const MAX_LABEL_LEN: usize = 255;
 
-const TBS_LABEL: &[u8] = b"pqratchet_kt_v3_TreeHead";
-const INDEX_LABEL: &[u8] = b"pqratchet_kt_v3_SearchKey";
-const COMMIT_LABEL: &[u8] = b"pqratchet_kt_v1_Commitment";
+const TBS_LABEL: &[u8] = b"cryptarch_kt_v3_TreeHead";
+const INDEX_LABEL: &[u8] = b"cryptarch_kt_v3_SearchKey";
+const COMMIT_LABEL: &[u8] = b"cryptarch_kt_v1_Commitment";
 
 /// Check a label (a user or account id chosen by the app).
 pub(crate) fn check_label(label: &[u8]) -> Result<()> {
@@ -52,7 +52,7 @@ pub(crate) fn check_label(label: &[u8]) -> Result<()> {
 }
 
 /// Where one version of a label lives in the prefix tree:
-/// `SHA-256("pqratchet_kt_v3_SearchKey" || u8 len || label || u32 version)`.
+/// `SHA-256("cryptarch_kt_v3_SearchKey" || u8 len || label || u32 version)`.
 pub(crate) fn search_key(label: &[u8], version: u32) -> Hash {
     sha256(&[INDEX_LABEL, &[label.len() as u8], label, &version.to_be_bytes()])
 }
@@ -139,7 +139,7 @@ pub struct TreeHead {
 
 impl TreeHead {
     /// The signed body:
-    /// `"pqratchet_kt_v3_TreeHead" || u16 ciphersuite || key_id || u64 tree_size || root`.
+    /// `"cryptarch_kt_v3_TreeHead" || u16 ciphersuite || key_id || u64 tree_size || root`.
     /// (The hybrid signature itself also covers `Enc(log key)`.)
     pub fn tbs(tree_size: u64, root: &Hash, key_id: &LogKeyId) -> Vec<u8> {
         let mut m = Vec::with_capacity(TBS_LABEL.len() + 2 + 32 + 8 + 32);
@@ -612,13 +612,13 @@ mod vectors {
             hex(&crate::auditor::tbs_body(&[5; 32], 3, &[9; 32], &[4; 32], 7)),
         ];
         let want = [
-            "f1af1e6e7e4a02e8699e4e11aa745d1cdfe071017f054fac8f7bcc216013a500",
-            "3018dbf7b2b24e1ba71ac82655a986b5a064c532cf7e7dbe301b3eb287c0b0d8",
+            "7fb5f0b700e02bd3e7753afef15f9e470096029ebc14187d54b9a5ff09aef273",
+            "4107eb9db717f3e98255c1d34047457a9d88bd14c4bf0a673d9e0e09d31039ce",
             "cd79c8a48e07b8bb22867112887b9119fae6c630fde88aef82c0ab4a4a73ed68",
             "f6b49014ef25f0908eca85600bcd9720c24925e36e8081c2513519894191e5fe",
             "899fa99e16fbe3ab499599fd8ae2e2e82f3baadac92c588ebfde81de194b1f1a",
-            "7071726174636865745f6b745f76335f5472656548656164f001040404040404040404040404040404040404040404040404040404040404040400000000000000030909090909090909090909090909090909090909090909090909090909090909",
-            "7071726174636865745f6b745f76335f41756469746f725472656548656164f00105050505050505050505050505050505050505050505050505050505050505057071726174636865745f6b745f76335f5472656548656164f0010404040404040404040404040404040404040404040404040404040404040404000000000000000309090909090909090909090909090909090909090909090909090909090909090000000000000007",
+            "6372797074617263685f6b745f76335f5472656548656164f001040404040404040404040404040404040404040404040404040404040404040400000000000000030909090909090909090909090909090909090909090909090909090909090909",
+            "6372797074617263685f6b745f76335f41756469746f725472656548656164f00105050505050505050505050505050505050505050505050505050505050505056372797074617263685f6b745f76335f5472656548656164f0010404040404040404040404040404040404040404040404040404040404040404000000000000000309090909090909090909090909090909090909090909090909090909090909090000000000000007",
         ];
         assert_eq!(got.iter().map(|s| s.as_str()).collect::<Vec<_>>(), want);
     }

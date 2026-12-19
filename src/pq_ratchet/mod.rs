@@ -26,10 +26,10 @@
 //! Every decryption is all-or-nothing, as in the Double Ratchet.
 //!
 //! ```
-//! use pqratchet::IdentityKeyPair;
-//! use pqratchet::handshake::{PreKeyOptions, PreKeySecrets};
-//! use pqratchet::pq_ratchet::TripleRatchet;
-//! use pqratchet::ratchet::RatchetConfig;
+//! use cryptarch::IdentityKeyPair;
+//! use cryptarch::handshake::{PreKeyOptions, PreKeySecrets};
+//! use cryptarch::pq_ratchet::TripleRatchet;
+//! use cryptarch::ratchet::RatchetConfig;
 //! # let mut rng = rand_core::UnwrapErr(getrandom::SysRng);
 //!
 //! let alice_id = IdentityKeyPair::generate(&mut rng);
@@ -51,7 +51,7 @@
 //!     bob.decrypt(&m, &mut rng)?;
 //! }
 //! assert!(alice.pq_epoch() >= 1 && alice.pq_epoch() == bob.pq_epoch());
-//! # Ok::<(), pqratchet::Error>(())
+//! # Ok::<(), cryptarch::Error>(())
 //! ```
 
 mod braid;

@@ -1,4 +1,4 @@
-# pqratchet: formal protocol verification (ProVerif, Tamarin, Kani)
+# cryptarch: formal protocol verification (ProVerif, Tamarin, Kani)
 
 **Date:** 10 Dec 2026. **Tool:** ProVerif 2.05, built from the official source.
 **Target:** the security-fixed tree (commit 2a87393): `docs/SPEC.md` §2–§22, `src/handshake`, `src/session.rs`, `src/ratchet`, `src/pq_ratchet`. The m5 parser is modelled as well, to confirm finding F1.
@@ -40,7 +40,7 @@ Scenarios. **NONE**: no compromise. **FS**: after the sessions, both identity ke
 4. Under QACTIVE the attacker *is* Alice (it has her identity key), so it can make as many prekey messages as it likes.
 5. The QACTIVE model gives the attacker only the identity keys, so it cannot break the genuine one-time prekey and ProVerif reports this cell as secret. A real quantum attacker breaks that X25519 key too and reads the message (it has forged Bob's ML-KEM prekey signature), so the cell is marked ❌.
 
-**Hybrid claim, in plain words.** HNDL shows that a future quantum computer that breaks every X25519 and Ed25519 key cannot read recorded sessions, because ML-KEM-1024 protects SK. KEMBROKEN shows that if ML-KEM is broken outright, X25519 still protects secrecy and authentication against today's attacker. QACTIVE shows the expected limit: authentication rests on Ed25519, so an attacker who can break it *during* the handshake can impersonate either side. pqratchet does not claim post-quantum authentication (that is the separate hybrid ML-DSA identity work).
+**Hybrid claim, in plain words.** HNDL shows that a future quantum computer that breaks every X25519 and Ed25519 key cannot read recorded sessions, because ML-KEM-1024 protects SK. KEMBROKEN shows that if ML-KEM is broken outright, X25519 still protects secrecy and authentication against today's attacker. QACTIVE shows the expected limit: authentication rests on Ed25519, so an attacker who can break it *during* the handshake can impersonate either side. cryptarch does not claim post-quantum authentication (that is the separate hybrid ML-DSA identity work).
 
 ### Ratchets (`gen_ratchet.py`): one session, 7 steps, 8 message keys
 

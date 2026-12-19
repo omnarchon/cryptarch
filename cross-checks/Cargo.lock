@@ -766,7 +766,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "pqratchet"
+name = "cryptarch"
 version = "0.1.0-alpha"
 dependencies = [
  "chacha20poly1305",
@@ -784,14 +784,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "pqratchet-cross-checks"
+name = "cryptarch-cross-checks"
 version = "0.0.0"
 dependencies = [
  "chacha20",
  "hex",
  "libcrux-curve25519",
  "libcrux-ml-kem",
- "pqratchet",
+ "cryptarch",
  "rand_core",
  "serde_json",
 ]

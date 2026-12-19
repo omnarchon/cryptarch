@@ -2,7 +2,7 @@
 //!
 //! Every plaintext a Swift or Kotlin app decrypts reaches it in a
 //! `RustBuffer`: the foreign code copies the bytes out, then hands the
-//! buffer back to `ffi_pqratchet_rustbuffer_free`, which drops it as a
+//! buffer back to `ffi_cryptarch_rustbuffer_free`, which drops it as a
 //! `Vec<u8>`. UniFFI gives a type no say in that free (it is the same
 //! function for every buffer), so a custom `FfiConverter` cannot wipe it;
 //! the allocator can. Wiping in `dealloc` also covers blocks given up by a

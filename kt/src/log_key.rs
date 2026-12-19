@@ -11,8 +11,8 @@
 use alloc::vec::Vec;
 use core::fmt;
 
-use pqratchet::keys::{IdentitySignature, Purpose};
-use pqratchet::{IdentityKey, IdentityKeyPair};
+use cryptarch::keys::{IdentitySignature, Purpose};
+use cryptarch::{IdentityKey, IdentityKeyPair};
 use rand_core::CryptoRng;
 use zeroize::Zeroizing;
 
@@ -21,12 +21,12 @@ use crate::error::{Error, Result};
 use crate::hash::{Hash, sha256};
 use crate::types::{CIPHERSUITE, TreeHead, WIRE_VERSION, read_identity, read_version};
 
-/// A log key's id: `SHA-256("pqratchet_kt_v2_LogKeyId" || Enc(log key))`.
+/// A log key's id: `SHA-256("cryptarch_kt_v2_LogKeyId" || Enc(log key))`.
 pub type LogKeyId = Hash;
 
-const KEY_ID_LABEL: &[u8] = b"pqratchet_kt_v2_LogKeyId";
-const TRANSITION_LABEL: &[u8] = b"pqratchet_kt_v3_KeyTransition";
-const TRANSITION_LEAF_LABEL: &[u8] = b"pqratchet_kt_v3_TransitionLeaf";
+const KEY_ID_LABEL: &[u8] = b"cryptarch_kt_v2_LogKeyId";
+const TRANSITION_LABEL: &[u8] = b"cryptarch_kt_v3_KeyTransition";
+const TRANSITION_LEAF_LABEL: &[u8] = b"cryptarch_kt_v3_TransitionLeaf";
 /// Prefix of a stored [`LogSigningKey`] secret. It makes the encoding 72
 /// bytes, which `IdentityKeyPair::from_secret_bytes` refuses, so a log key
 /// cannot be restored as a user identity by mistake.
@@ -175,7 +175,7 @@ impl LogSigningKey {
     ///
     /// # Errors
     ///
-    /// Signing errors from `pqratchet` (none in practice).
+    /// Signing errors from `cryptarch` (none in practice).
     pub fn sign_head<R: CryptoRng + ?Sized>(&self, tree_size: u64, root: &Hash, rng: &mut R) -> Result<TreeHead> {
         let key_id = *self.public.id();
         let signature = self.sign(&TreeHead::tbs(tree_size, root, &key_id), rng)?;
@@ -229,7 +229,7 @@ pub struct KeyTransition {
 
 impl KeyTransition {
     /// The signed body:
-    /// `"pqratchet_kt_v3_KeyTransition" || u16 ciphersuite || from[32] || u64 start_size || bytes16 Enc(to)`.
+    /// `"cryptarch_kt_v3_KeyTransition" || u16 ciphersuite || from[32] || u64 start_size || bytes16 Enc(to)`.
     pub fn tbs(from: &LogKeyId, start_size: u64, to: &LogPublicKey) -> Vec<u8> {
         let mut m = Vec::new();
         m.extend_from_slice(TRANSITION_LABEL);
@@ -268,7 +268,7 @@ impl KeyTransition {
     }
 
     /// The hash a log entry records for this transition (SPEC §27.12):
-    /// `SHA-256("pqratchet_kt_v3_TransitionLeaf" || to_bytes())`.
+    /// `SHA-256("cryptarch_kt_v3_TransitionLeaf" || to_bytes())`.
     pub fn log_hash(&self) -> Hash {
         sha256(&[TRANSITION_LEAF_LABEL, &self.to_bytes()])
     }
@@ -742,7 +742,7 @@ mod tests {
         let to = LogSigningKey::generate(&mut rng);
         let enc = to.public().to_bytes();
         let mut want = Vec::new();
-        want.extend_from_slice(b"pqratchet_kt_v3_KeyTransition");
+        want.extend_from_slice(b"cryptarch_kt_v3_KeyTransition");
         want.extend_from_slice(&0xF001u16.to_be_bytes());
         want.extend_from_slice(&[6; 32]);
         want.extend_from_slice(&9u64.to_be_bytes());

@@ -1,15 +1,15 @@
-# pqratchet (WebAssembly)
+# cryptarch (WebAssembly)
 
 **Experimental. Not audited. Do not use to protect real people yet.**
 
 Post-quantum end-to-end encryption for browsers: a hybrid PQXDH handshake
 (X25519 + ML-KEM-1024), hybrid Ed25519 + ML-DSA-65 identities, the Double
 Ratchet and an optional SPQR post-quantum ratchet, compiled from the Rust
-crate [pqratchet](https://github.com/kya-chahiye/pqratchet).
+crate [cryptarch](https://github.com/kya-chahiye/cryptarch).
 
 ```js
-import init, { Identity, PreKeyStore, Session, generateStorageKey } from "pqratchet";
-import { PqIndexedDbStore } from "pqratchet/indexeddb-store";
+import init, { Identity, PreKeyStore, Session, generateStorageKey } from "cryptarch";
+import { PqIndexedDbStore } from "cryptarch/indexeddb-store";
 
 await init();
 const alice = Identity.generate(), bob = Identity.generate();

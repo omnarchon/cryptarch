@@ -8,7 +8,7 @@ mod common;
 use std::time::Instant;
 
 use common::*;
-use pqratchet_groups::*;
+use cryptarch_groups::*;
 
 #[test]
 #[ignore = "slow; run with --release -- --ignored"]

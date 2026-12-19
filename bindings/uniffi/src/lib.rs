@@ -1,8 +1,8 @@
-//! Swift and Kotlin bindings for pqratchet.
+//! Swift and Kotlin bindings for cryptarch.
 //!
 //! **Experimental. Not audited. Do not use to protect real people yet.**
 //!
-//! All the exported types live in `pqratchet-embed` (behind its `uniffi`
+//! All the exported types live in `cryptarch-embed` (behind its `uniffi`
 //! feature); this crate only links them into one library and re-exports
 //! their scaffolding so `uniffi-bindgen` finds it. Generate the foreign
 //! code with `bindings/uniffi/generate.sh`.
@@ -25,8 +25,8 @@ pub use wipe::wiped_blocks;
 #[global_allocator]
 static ALLOCATOR: WipeOnFree<std::alloc::System> = WipeOnFree(std::alloc::System);
 
-pqratchet_embed::uniffi_reexport_scaffolding!();
-pub use pqratchet_embed::*;
+cryptarch_embed::uniffi_reexport_scaffolding!();
+pub use cryptarch_embed::*;
 
 #[cfg(test)]
 mod tests;

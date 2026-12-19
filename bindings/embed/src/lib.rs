@@ -1,8 +1,8 @@
-//! # pqratchet-embed
+//! # cryptarch-embed
 //!
 //! **Experimental. Not audited. Do not use to protect real people yet.**
 //!
-//! A small facade over [`pqratchet`] that every language binding wraps:
+//! A small facade over [`cryptarch`] that every language binding wraps:
 //! Swift and Kotlin (through UniFFI, `bindings/uniffi`), C
 //! (`bindings/c`) and JavaScript (through wasm-bindgen, `bindings/wasm`).
 //! Keeping one facade means the bindings stay thin and change together
@@ -43,9 +43,9 @@
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use pqratchet::handshake::{PreKeyOptions, PreKeySecrets};
-use pqratchet::session::SessionOptions as CoreOptions;
-use pqratchet::{IdentityKey, IdentityKeyPair, StorageKey, wire};
+use cryptarch::handshake::{PreKeyOptions, PreKeySecrets};
+use cryptarch::session::SessionOptions as CoreOptions;
+use cryptarch::{IdentityKey, IdentityKeyPair, StorageKey, wire};
 use zeroize::Zeroizing;
 
 mod envelope;
@@ -55,7 +55,7 @@ mod ffi_secret;
 use envelope::{Keys, Kind};
 
 #[cfg(feature = "uniffi")]
-uniffi::setup_scaffolding!("pqratchet");
+uniffi::setup_scaffolding!("cryptarch");
 
 /// A secret byte string (storage key or plaintext), wiped when dropped.
 /// Foreign languages see ordinary bytes (`Data`, `ByteArray`,
@@ -216,9 +216,9 @@ impl fmt::Display for PqError {
 
 impl std::error::Error for PqError {}
 
-impl From<pqratchet::Error> for PqError {
-    fn from(e: pqratchet::Error) -> Self {
-        use pqratchet::Error as E;
+impl From<cryptarch::Error> for PqError {
+    fn from(e: cryptarch::Error) -> Self {
+        use cryptarch::Error as E;
         match e {
             E::InvalidKey => PqError::InvalidKey,
             E::InvalidLength => PqError::InvalidLength,
@@ -359,7 +359,7 @@ pub fn message_kind(bytes: Vec<u8>) -> Result<MessageKind> {
 pub fn safety_number(local_public_key: Vec<u8>, remote_public_key: Vec<u8>) -> Result<String> {
     let a = IdentityKey::from_bytes(&local_public_key)?;
     let b = IdentityKey::from_bytes(&remote_public_key)?;
-    Ok(pqratchet::SafetyNumber::new(&a, &b).as_str().to_owned())
+    Ok(cryptarch::SafetyNumber::new(&a, &b).as_str().to_owned())
 }
 
 // ------------------------------------------------------------------ identity
@@ -466,7 +466,7 @@ struct PreKeyState {
     rotations: Vec<(u32, u32)>,
     // The upload made with the secrets, until anything changes, so a fresh
     // store does not sign every prekey twice.
-    fresh_upload: Option<pqratchet::handshake::PreKeyUpload>,
+    fresh_upload: Option<cryptarch::handshake::PreKeyUpload>,
 }
 
 impl PreKeyState {
@@ -513,7 +513,7 @@ fn check_count(n: u32) -> Result<usize> {
     usize::try_from(n).map_err(|_| PqError::InvalidArgument)
 }
 
-fn to_upload(mut up: pqratchet::handshake::PreKeyUpload) -> PreKeyUpload {
+fn to_upload(mut up: cryptarch::handshake::PreKeyUpload) -> PreKeyUpload {
     let identity = up.identity.to_bytes();
     let mut bundles = Vec::new();
     while !up.one_time_prekeys.is_empty() || !up.kem_one_time_prekeys.is_empty() {
@@ -762,14 +762,14 @@ impl fmt::Debug for AcceptedSession {
     }
 }
 
-fn new_session(core: pqratchet::Session, id: [u8; envelope::ID_LEN], generation: u64) -> Arc<Session> {
+fn new_session(core: cryptarch::Session, id: [u8; envelope::ID_LEN], generation: u64) -> Arc<Session> {
     Arc::new(Session { inner: Mutex::new(SessionState { core, id, generation }) })
 }
 
-fn received(r: pqratchet::session::Received) -> Option<SecretBytes> {
+fn received(r: cryptarch::session::Received) -> Option<SecretBytes> {
     match r {
-        pqratchet::session::Received::Message(m) => Some(Zeroizing::new(m)),
-        pqratchet::session::Received::Cover => None,
+        cryptarch::session::Received::Message(m) => Some(Zeroizing::new(m)),
+        cryptarch::session::Received::Cover => None,
     }
 }
 
@@ -789,7 +789,7 @@ pub fn initiate_session(
     options: SessionOptions,
 ) -> Result<InitiatedSession> {
     let bundle = wire::decode_bundle(&bundle)?;
-    let (session, message) = pqratchet::Session::initiate_with_options(
+    let (session, message) = cryptarch::Session::initiate_with_options(
         &identity.inner,
         &bundle,
         &first_message,
@@ -820,7 +820,7 @@ pub fn accept_session(
     let id = new_id()?;
     let mut state = lock(&prekeys.inner)?;
     let (session, first) =
-        pqratchet::Session::accept_received(&identity.inner, &mut state.secrets, &message, &options, &mut rng())?;
+        cryptarch::Session::accept_received(&identity.inner, &mut state.secrets, &message, &options, &mut rng())?;
     // The one-time prekeys just used are gone; a cached upload would still
     // list them, and the saved store must move forward.
     state.changed();
@@ -839,7 +839,7 @@ pub struct Session {
 }
 
 struct SessionState {
-    core: pqratchet::Session,
+    core: cryptarch::Session,
     // Fixed when the session starts; saved in the envelope, so a backup of
     // an earlier session with the same contact is told apart.
     id: [u8; envelope::ID_LEN],
@@ -883,7 +883,7 @@ impl Session {
         let keys = Keys::new(storage_key)?;
         let opened = envelope::open(&keys, Kind::Session, &blob)?;
         check_marker(&opened, last_save_marker.as_deref())?;
-        let core = pqratchet::Session::import_encrypted(&keys.core, opened.core, &mut rng())?;
+        let core = cryptarch::Session::import_encrypted(&keys.core, opened.core, &mut rng())?;
         Ok(new_session(core, opened.id, opened.generation))
     }
 

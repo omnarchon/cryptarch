@@ -11,7 +11,7 @@
 //! What it cannot do: wipe the buffer returned to Swift or Kotlin, which
 //! the foreign side frees (`rustbuffer_free`) after copying the bytes into
 //! its own heap. UniFFI frees every buffer with the same function, so no
-//! converter sees that free; `pqratchet-uniffi`'s `wipe-on-free` allocator
+//! converter sees that free; `cryptarch-uniffi`'s `wipe-on-free` allocator
 //! (on by default) wipes it instead (issue #33).
 
 // UniFFI's converter traits are `unsafe` to implement: the implementation

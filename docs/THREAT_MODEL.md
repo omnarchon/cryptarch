@@ -1,6 +1,6 @@
 # Threat model (draft)
 
-**Experimental. Not audited.** This describes what pqratchet is *meant* to
+**Experimental. Not audited.** This describes what cryptarch is *meant* to
 protect against, and what the code delivers as of 0.1.0-alpha (M0 to M5).
 
 ## Assets

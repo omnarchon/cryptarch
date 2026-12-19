@@ -9,7 +9,7 @@ use core::fmt;
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum GroupError {
-    /// A member's credential is not a valid pqratchet group credential:
+    /// A member's credential is not a valid cryptarch group credential:
     /// wrong type, a classic (v1) identity, a bad hybrid signature, or a
     /// binding to a different leaf signature key (SPEC §28.3).
     InvalidCredential,
@@ -22,7 +22,7 @@ pub enum GroupError {
     /// committer.
     CommitRefused {
         /// The committer, whose MLS signature on the commit verified.
-        committer: Box<pqratchet::IdentityKey>,
+        committer: Box<cryptarch::IdentityKey>,
         /// Why it was refused.
         reason: Box<GroupError>,
     },
@@ -66,7 +66,7 @@ pub enum GroupError {
 impl fmt::Display for GroupError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            GroupError::InvalidCredential => f.write_str("invalid pqratchet group credential"),
+            GroupError::InvalidCredential => f.write_str("invalid cryptarch group credential"),
             GroupError::CredentialExpired => f.write_str("credential expired"),
             GroupError::CommitRefused { reason, .. } => write!(f, "commit refused: {reason}"),
             GroupError::UnreadableCommit => f.write_str("unreadable commit for the current epoch"),

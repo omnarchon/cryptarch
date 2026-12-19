@@ -3,10 +3,10 @@
 //! listed change to the library still passed the whole suite.
 
 use chacha20::ChaCha20Rng;
-use pqratchet::handshake::{PreKeyOptions, PreKeySecrets, PreKeyUpload};
-use pqratchet::ratchet::RatchetConfig;
-use pqratchet::wire::{self, MAX_PLAINTEXT_LEN};
-use pqratchet::{Error, IdentityKeyPair, Session};
+use cryptarch::handshake::{PreKeyOptions, PreKeySecrets, PreKeyUpload};
+use cryptarch::ratchet::RatchetConfig;
+use cryptarch::wire::{self, MAX_PLAINTEXT_LEN};
+use cryptarch::{Error, IdentityKeyPair, Session};
 use rand_core::SeedableRng;
 
 fn rng(seed: u8) -> ChaCha20Rng {

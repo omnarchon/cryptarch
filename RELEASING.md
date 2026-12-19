@@ -39,7 +39,7 @@ cargo publish --dry-run       # builds the packaged crate; uploads nothing
 
 ## 4. Repository (once)
 
-* Create the GitHub repository (done: kya-chahiye/pqratchet, private), add `repository = "..."` to
+* Create the GitHub repository (done: kya-chahiye/cryptarch, private), add `repository = "..."` to
   `Cargo.toml`, enable private vulnerability reporting (SECURITY.md) and
   branch protection on `main`.
 
@@ -47,7 +47,7 @@ cargo publish --dry-run       # builds the packaged crate; uploads nothing
 
 ```sh
 git add -A && git commit -m "Release 0.1.0-alpha"
-git tag -s v0.1.0-alpha -m "pqratchet 0.1.0-alpha (experimental, unaudited)"
+git tag -s v0.1.0-alpha -m "cryptarch 0.1.0-alpha (experimental, unaudited)"
 git push origin main v0.1.0-alpha
 ```
 

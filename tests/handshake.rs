@@ -1,9 +1,9 @@
 //! PQXDH handshake tests (milestone M1).
 
 use chacha20::ChaCha20Rng;
-use pqratchet::handshake::{self, InitialMessage, PreKeyBundle, PreKeyOptions, PreKeySecrets, PreKeyUpload};
-use pqratchet::primitives::dh;
-use pqratchet::{Error, IdentityKeyPair};
+use cryptarch::handshake::{self, InitialMessage, PreKeyBundle, PreKeyOptions, PreKeySecrets, PreKeyUpload};
+use cryptarch::primitives::dh;
+use cryptarch::{Error, IdentityKeyPair};
 use rand_core::SeedableRng;
 
 /// A classic (v1, Ed25519-only) identity: the v1 wire layout and
@@ -284,7 +284,7 @@ fn weak_identity_key_bytes_are_rejected() {
     // The identity (neutral) point encodes as 1 followed by zeros: small order.
     let mut bytes = [0u8; 32];
     bytes[0] = 1;
-    assert_eq!(pqratchet::IdentityKey::from_classic_bytes(&bytes).err(), Some(Error::InvalidKey));
+    assert_eq!(cryptarch::IdentityKey::from_classic_bytes(&bytes).err(), Some(Error::InvalidKey));
 }
 
 #[test]

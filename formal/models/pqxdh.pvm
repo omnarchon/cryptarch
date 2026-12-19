@@ -1,7 +1,7 @@
-(* pqratchet: PQXDH-style hybrid handshake + first message + Bob's reply.
+(* cryptarch: PQXDH-style hybrid handshake + first message + Bob's reply.
    Preprocess with cpp -P and one of the scenario macros (see run.sh).
    Source of truth: docs/SPEC.md sections 2-7, 13-15, 22 and src/handshake, src/session.rs
-   of the security-fixed tree (pqratchet-fixed.zip).
+   of the security-fixed tree (cryptarch-fixed.zip).
 
    Macros:
      M5          the m5 parser: EK_A decoded ignoring the top bit (finding F1)

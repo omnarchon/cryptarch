@@ -22,13 +22,13 @@ const RECOVERY_FACTOR: usize = 3;
 pub const CHUNK_TAG_LEN: usize = 4;
 
 /// The tag of a payload: the first [`CHUNK_TAG_LEN`] bytes of
-/// `SHA-256("pqratchet_SCKA_ChunkTag" || payload)`. Not a MAC (the AEAD
+/// `SHA-256("cryptarch_SCKA_ChunkTag" || payload)`. Not a MAC (the AEAD
 /// authenticates the header): it only tells chunks of different payloads
 /// apart, so a receiver never rebuilds a payload from a mix of two. That
 /// happens when a peer is restored from an older save and makes a new key
 /// or ciphertext for an epoch it had already started sending.
 pub(crate) fn payload_tag(payload: &[u8]) -> [u8; CHUNK_TAG_LEN] {
-    let h = crate::primitives::hash::sha256(&[b"pqratchet_SCKA_ChunkTag", payload]);
+    let h = crate::primitives::hash::sha256(&[b"cryptarch_SCKA_ChunkTag", payload]);
     let mut t = [0u8; CHUNK_TAG_LEN];
     t.copy_from_slice(&h[..CHUNK_TAG_LEN]);
     t
@@ -40,7 +40,7 @@ pub struct Chunk {
     /// Position in the code (`0..4k`).
     pub index: u16,
     /// Tag of the payload this chunk belongs to: the first 4 bytes of
-    /// `SHA-256("pqratchet_SCKA_ChunkTag" || payload)` (SPEC §30.6).
+    /// `SHA-256("cryptarch_SCKA_ChunkTag" || payload)` (SPEC §30.6).
     pub tag: [u8; CHUNK_TAG_LEN],
     /// The chunk bytes.
     pub data: [u8; CHUNK_LEN],

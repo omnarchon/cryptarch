@@ -45,7 +45,7 @@ pub enum Purpose {
     /// Alice's optional signature over the handshake transcript (§26.4).
     Initiator,
     /// The binding of an MLS leaf signature key to this identity, carried
-    /// in a `pqratchet-groups` credential (§28.3). Hybrid identities only.
+    /// in a `cryptarch-groups` credential (§28.3). Hybrid identities only.
     GroupCredential,
     /// A key-transparency log's signed tree head (SPEC §27). Body:
     /// `TreeHeadTBS`. Only hybrid keys may sign for it.
@@ -59,13 +59,13 @@ impl Purpose {
     /// The RFC 10073 `ctx` for this purpose.
     pub fn context(self) -> &'static [u8] {
         match self {
-            Purpose::SignedPreKey => b"pqratchet_v2_SignedPreKey",
-            Purpose::KemPreKey => b"pqratchet_v2_KemPreKey",
-            Purpose::IdentityUpgrade => b"pqratchet_v2_IdentityUpgrade",
-            Purpose::Initiator => b"pqratchet_v2_Initiator",
-            Purpose::GroupCredential => b"pqratchet_v2_GroupCredential",
-            Purpose::TransparencyTreeHead => b"pqratchet_v2_TransparencyTreeHead",
-            Purpose::SealedSenderKey => b"pqratchet_v2_SealedSenderKey",
+            Purpose::SignedPreKey => b"cryptarch_v2_SignedPreKey",
+            Purpose::KemPreKey => b"cryptarch_v2_KemPreKey",
+            Purpose::IdentityUpgrade => b"cryptarch_v2_IdentityUpgrade",
+            Purpose::Initiator => b"cryptarch_v2_Initiator",
+            Purpose::GroupCredential => b"cryptarch_v2_GroupCredential",
+            Purpose::TransparencyTreeHead => b"cryptarch_v2_TransparencyTreeHead",
+            Purpose::SealedSenderKey => b"cryptarch_v2_SealedSenderKey",
         }
     }
 
@@ -142,7 +142,7 @@ impl IdentityKeyPair {
     /// Create a new random **classic** (v1, Ed25519-only) identity.
     ///
     /// Only for tests and for applications that must still talk to
-    /// pqratchet 0.1 peers. New identities should use [`Self::generate`].
+    /// cryptarch 0.1 peers. New identities should use [`Self::generate`].
     #[deprecated(note = "classic identities are not quantum-safe; use `generate` (SPEC §26.2)")]
     pub fn generate_classic<R: CryptoRng + ?Sized>(rng: &mut R) -> Self {
         Self::from_parts(sign::SigningKey::generate(rng), None)
@@ -259,7 +259,7 @@ impl IdentityKeyPair {
     }
 
     /// Sign a key-transparency tree head (SPEC §27) with this key, acting
-    /// as a log's signing key. Used by the `pqratchet-kt` crate, whose
+    /// as a log's signing key. Used by the `cryptarch-kt` crate, whose
     /// `LogSigningKey` wraps it (SPEC §27.12); a user's own identity
     /// should never be a log key.
     ///
@@ -311,7 +311,7 @@ impl IdentityKeyPair {
 
     /// Sign the body of a group credential (SPEC §28.3): the binding of an
     /// MLS leaf signature key to this identity, used by the
-    /// `pqratchet-groups` crate. Only [`Purpose::GroupCredential`] can be
+    /// `cryptarch-groups` crate. Only [`Purpose::GroupCredential`] can be
     /// signed this way, so the result can never pass as a prekey,
     /// upgrade or initiator signature.
     ///

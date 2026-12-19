@@ -4,9 +4,9 @@
 //! client catches it, and how.
 
 use chacha20::ChaCha20Rng;
-use pqratchet::{IdentityKey, IdentityKeyPair};
-use pqratchet_kt::reference::ReferenceLog;
-use pqratchet_kt::{
+use cryptarch::{IdentityKey, IdentityKeyPair};
+use cryptarch_kt::reference::ReferenceLog;
+use cryptarch_kt::{
     AuditResponse, Auditor, ContactVerification, Error, ErrorKind, GossipHead, HeadUpdate, LogCheck, LogConfig,
     LogEntry, LogPublicKey, LogSigningKey, Monitor, SearchResponse, TreeHead, Verifier, compare_heads,
 };
@@ -698,7 +698,7 @@ fn verifier_resumes_from_a_saved_head() {
     bv.search(b"alice", &w.log.search(b"alice", 0).expect("s"), T0).expect("ok");
     let saved = bv.head().expect("head").to_bytes();
     w.log.seal(T0 + HOUR, &mut w.rng).expect("seal");
-    let head = pqratchet_kt::TreeHead::from_bytes(&saved, w.log.keys()).expect("decode");
+    let head = cryptarch_kt::TreeHead::from_bytes(&saved, w.log.keys()).expect("decode");
     let mut resumed = Verifier::resume(config(&w.log), head).expect("resume");
     let upd = HeadUpdate { head: w.log.head().expect("h").clone(), consistency: w.log.consistency(1, 2) };
     resumed.update_head(&upd).expect("extends");

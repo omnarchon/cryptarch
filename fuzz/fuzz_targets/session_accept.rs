@@ -3,8 +3,8 @@
 //! accept must not consume any one-time prekey.
 
 use libfuzzer_sys::fuzz_target;
-use pqratchet::handshake::PreKeySecrets;
-use pqratchet::{IdentityKeyPair, Session, StorageKey};
+use cryptarch::handshake::PreKeySecrets;
+use cryptarch::{IdentityKeyPair, Session, StorageKey};
 
 mod common;
 

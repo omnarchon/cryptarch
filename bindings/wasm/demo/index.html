@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>pqratchet browser demo</title>
+<title>cryptarch browser demo</title>
 <style>
   body { font: 15px/1.45 system-ui, sans-serif; margin: 2rem auto; max-width: 60rem; padding: 0 1rem; color: #1d2433; }
   .warn { background: #fff4e5; border: 1px solid #f0b46a; padding: .6rem .9rem; border-radius: 6px; }
@@ -17,7 +17,7 @@
 </style>
 </head>
 <body>
-<h1>pqratchet in the browser</h1>
+<h1>cryptarch in the browser</h1>
 <p class="warn"><strong>Experimental and unaudited.</strong> This page runs both people in one tab to show the API; a real app would send the bytes through a server.</p>
 <p>Safety number: <code id="safety">…</code></p>
 <div class="panes">
@@ -28,12 +28,12 @@
 </div>
 <p class="sys" id="status">Loading…</p>
 <script type="module">
-import init, { Identity, PreKeyStore, Session, generateStorageKey } from "../pkg/pqratchet.js";
+import init, { Identity, PreKeyStore, Session, generateStorageKey } from "../pkg/cryptarch.js";
 import { PqIndexedDbStore } from "../pkg/indexeddb-store.js";
 
 await init();
 const enc = (s) => new TextEncoder().encode(s), dec = (b) => new TextDecoder().decode(b);
-const db = await PqIndexedDbStore.open("pqratchet-demo");
+const db = await PqIndexedDbStore.open("cryptarch-demo");
 const key = await db.storageKey(generateStorageKey);
 const say = (who, text, cls = "") => {
   const p = document.createElement("p"); p.className = cls; p.textContent = text;

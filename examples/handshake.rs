@@ -3,10 +3,10 @@
 //! Shows the PQXDH handshake end to end and prints a short fingerprint of the
 //! shared secret on each side (never print real secrets).
 
-use pqratchet::IdentityKeyPair;
-use pqratchet::handshake::{self, PreKeyOptions, PreKeySecrets};
+use cryptarch::IdentityKeyPair;
+use cryptarch::handshake::{self, PreKeyOptions, PreKeySecrets};
 
-fn main() -> Result<(), pqratchet::Error> {
+fn main() -> Result<(), cryptarch::Error> {
     let mut rng = rand_core::UnwrapErr(getrandom::SysRng);
 
     let alice = IdentityKeyPair::generate(&mut rng);

@@ -358,6 +358,33 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 
 [[package]]
+name = "cryptarch"
+version = "0.1.0-alpha"
+dependencies = [
+ "aes-gcm",
+ "chacha20",
+ "chacha20poly1305",
+ "criterion",
+ "ed25519-dalek",
+ "getrandom",
+ "hex",
+ "hkdf",
+ "hmac",
+ "libcrux-ml-dsa",
+ "ml-dsa",
+ "ml-kem",
+ "proptest",
+ "rand_core",
+ "reed-solomon-simd",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "x25519-dalek",
+ "zeroize",
+]
+
+[[package]]
 name = "crypto-common"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -970,33 +997,6 @@ dependencies = [
  "cpubits",
  "cpufeatures 0.3.1",
  "universal-hash",
- "zeroize",
-]
-
-[[package]]
-name = "pqratchet"
-version = "0.1.0-alpha"
-dependencies = [
- "aes-gcm",
- "chacha20",
- "chacha20poly1305",
- "criterion",
- "ed25519-dalek",
- "getrandom",
- "hex",
- "hkdf",
- "hmac",
- "libcrux-ml-dsa",
- "ml-dsa",
- "ml-kem",
- "proptest",
- "rand_core",
- "reed-solomon-simd",
- "serde",
- "serde_json",
- "sha2",
- "subtle",
- "x25519-dalek",
  "zeroize",
 ]
 

@@ -1,4 +1,4 @@
-//! A group chat: an MLS group whose every member is a verified pqratchet
+//! A group chat: an MLS group whose every member is a verified cryptarch
 //! hybrid identity (SPEC §28.4).
 
 use core::fmt;
@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use openmls::prelude::hash_ref::ProposalRef;
 use openmls::prelude::tls_codec::{Deserialize as _, Serialize as _};
 use openmls::prelude::*;
-use pqratchet::IdentityKey;
+use cryptarch::IdentityKey;
 use sha2::{Digest, Sha256};
 
 use crate::client::GroupClient;
@@ -118,7 +118,7 @@ pub enum GroupEvent {
 /// A group chat.
 ///
 /// Wraps an OpenMLS [`MlsGroup`] and adds the checks that make every leaf a
-/// verified pqratchet identity: no key package, commit, proposal or Welcome
+/// verified cryptarch identity: no key package, commit, proposal or Welcome
 /// is accepted unless every new or changed leaf carries a valid group
 /// credential (SPEC §28.3, §28.4). The calls take the [`GroupClient`] that
 /// holds this member's keys.
@@ -174,7 +174,7 @@ impl Group {
     /// random 32-byte group id (RFC 9420 expects ids to be unique; two
     /// groups with the same id would share a log on the delivery service).
     ///
-    /// The group requires the pqratchet credential type of every member
+    /// The group requires the cryptarch credential type of every member
     /// (RFC 9420 required capabilities), sends handshake messages only as
     /// encrypted `PrivateMessage`s, pads application messages, and puts the
     /// ratchet tree in Welcome messages.

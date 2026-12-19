@@ -12,9 +12,9 @@
 //! envelope MAC binds the id, counter and metadata to it, so neither can be
 //! changed on an old blob to slip past the staleness check.
 
-use pqratchet::StorageKey;
-use pqratchet::primitives::kdf::{Hash, hkdf};
-use pqratchet::primitives::mac::hmac_sha256;
+use cryptarch::StorageKey;
+use cryptarch::primitives::kdf::{Hash, hkdf};
+use cryptarch::primitives::mac::hmac_sha256;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
@@ -26,7 +26,7 @@ const TAG_LEN: usize = 32;
 const HEADER_LEN: usize = 3 + 1 + 1 + ID_LEN + 8 + 4;
 /// Length of an object id.
 pub(crate) const ID_LEN: usize = 16;
-const MAC_INFO: &[u8] = b"pqratchet-embed envelope MAC v1";
+const MAC_INFO: &[u8] = b"cryptarch-embed envelope MAC v1";
 
 /// What an envelope holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

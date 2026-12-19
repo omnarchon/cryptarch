@@ -6,12 +6,12 @@
 #![cfg(feature = "experimental-spqr")]
 
 use chacha20::ChaCha20Rng;
-use pqratchet::handshake::{PreKeyOptions, PreKeySecrets, PreKeyUpload};
-use pqratchet::pq_ratchet::{PQ_HEADER_MAX_LEN, PQ_HEADER_MIN_LEN, SckaKind};
-use pqratchet::ratchet::{HEADER_LEN, RatchetConfig};
-use pqratchet::session::SessionOptions;
-use pqratchet::wire::{self, Incoming, Kind};
-use pqratchet::{Error, IdentityKeyPair, Padding, Session, StorageKey};
+use cryptarch::handshake::{PreKeyOptions, PreKeySecrets, PreKeyUpload};
+use cryptarch::pq_ratchet::{PQ_HEADER_MAX_LEN, PQ_HEADER_MIN_LEN, SckaKind};
+use cryptarch::ratchet::{HEADER_LEN, RatchetConfig};
+use cryptarch::session::SessionOptions;
+use cryptarch::wire::{self, Incoming, Kind};
+use cryptarch::{Error, IdentityKeyPair, Padding, Session, StorageKey};
 use rand_core::{Rng, SeedableRng};
 
 /// A classic (v1, Ed25519-only) identity: the v1 wire layout and
@@ -455,7 +455,7 @@ fn pq_wire_regression_vector() {
     }
     let got = format!(
         "{} {}\n{} {}",
-        hex::encode(pqratchet::primitives::hash::sha256(&[&transcript])),
+        hex::encode(cryptarch::primitives::hash::sha256(&[&transcript])),
         transcript.len(),
         a.pq_epoch().expect("pq"),
         b.pq_epoch().expect("pq")

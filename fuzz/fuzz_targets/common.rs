@@ -2,8 +2,8 @@
 #![allow(dead_code)]
 
 use chacha20::ChaCha20Rng;
-use pqratchet::handshake::{PreKeyOptions, PreKeySecrets};
-use pqratchet::{IdentityKeyPair, Session, StorageKey};
+use cryptarch::handshake::{PreKeyOptions, PreKeySecrets};
+use cryptarch::{IdentityKeyPair, Session, StorageKey};
 use rand_core::SeedableRng;
 use std::sync::OnceLock;
 

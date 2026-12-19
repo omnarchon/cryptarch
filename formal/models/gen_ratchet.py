@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate ProVerif models of pqratchet's Double Ratchet (SPEC 9-11) and Triple Ratchet
+"""Generate ProVerif models of cryptarch's Double Ratchet (SPEC 9-11) and Triple Ratchet
 (Double Ratchet + SPQR with the ML-KEM-768 SCKA, SPEC 19-21): one session unrolled over
 7 steps / 8 message keys. SK, the handshake output, is assumed secret (proven separately in
 pqxdh.pvm). Run `python3 gen_ratchet.py --help-steps` for the step table.

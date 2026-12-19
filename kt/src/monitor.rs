@@ -9,7 +9,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 
-use pqratchet::IdentityKey;
+use cryptarch::IdentityKey;
 
 use crate::algo::{Oracle, OwnerWalk, contact_monitor, distinguished, owner_update};
 use crate::codec::{Reader, put_bytes16, put_u32, put_u64};

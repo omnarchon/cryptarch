@@ -1,6 +1,6 @@
 # Security policy
 
-`pqratchet` is **experimental and has not been audited**. Please do not use it
+`cryptarch` is **experimental and has not been audited**. Please do not use it
 to protect real people yet.
 
 ## Reporting a vulnerability

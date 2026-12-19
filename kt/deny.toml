@@ -2,7 +2,7 @@
 # Checked with cargo-deny 0.22. Run: `cargo deny check`.
 
 [graph]
-# pqratchet-kt's own workspace (kt/Cargo.lock). Same policy as the
+# cryptarch-kt's own workspace (kt/Cargo.lock). Same policy as the
 # top-level deny.toml; only the feature list differs.
 features = ["reference-log", "test-util"]
 

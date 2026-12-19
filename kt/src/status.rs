@@ -4,13 +4,13 @@
 //! should show them separately rather than merge them into one tick:
 //!
 //! * **Verified in person**: the two people compared their 60-digit
-//!   [`pqratchet::SafetyNumber`]. This needs no trust in anyone.
+//!   [`cryptarch::SafetyNumber`]. This needs no trust in anyone.
 //! * **Verified by log**: the key matches what the transparency log shows
 //!   everyone for that contact. This holds only if the contact monitors
 //!   their own label and clients' views of the log are cross-checked, but
 //!   it happens automatically, for every contact.
 
-use pqratchet::IdentityKey;
+use cryptarch::IdentityKey;
 
 use crate::error::Error;
 use crate::verifier::SearchResult;

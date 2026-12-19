@@ -6,7 +6,7 @@ use openmls::prelude::tls_codec::Serialize as _;
 use openmls::prelude::*;
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_rust_crypto::OpenMlsRustCrypto;
-use pqratchet::{IdentityKey, IdentityKeyPair};
+use cryptarch::{IdentityKey, IdentityKeyPair};
 
 use crate::credential;
 use crate::error::{GroupError, Result, mls};
@@ -14,7 +14,7 @@ use crate::suite::GroupSuite;
 
 /// One device taking part in group chats.
 ///
-/// Holds the user's hybrid pqratchet identity, an MLS leaf signature key
+/// Holds the user's hybrid cryptarch identity, an MLS leaf signature key
 /// for the chosen [`GroupSuite`] (ML-DSA-44 or ML-DSA-65), the credential
 /// binding the two (SPEC §28.3), and an OpenMLS key store for its key
 /// packages and group secrets.

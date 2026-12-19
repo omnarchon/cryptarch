@@ -1,9 +1,9 @@
 //! Log signing keys and their rotation (SPEC §27.12, issue #24).
 
 use chacha20::ChaCha20Rng;
-use pqratchet::{IdentityKey, IdentityKeyPair};
-use pqratchet_kt::reference::ReferenceLog;
-use pqratchet_kt::{
+use cryptarch::{IdentityKey, IdentityKeyPair};
+use cryptarch_kt::reference::ReferenceLog;
+use cryptarch_kt::{
     Auditor, Error, ErrorKind, HeadUpdate, KeyTransition, LogConfig, LogKeys, LogSigningKey, MAX_LOG_KEYS, Monitor,
     TreeHead, Verifier, compare_heads,
 };
@@ -154,7 +154,7 @@ fn auditors_refuse_unlogged_transitions() {
     assert_eq!(a.size(), 0);
     // The honest answer passes, and survives encoding.
     let bytes = good.to_bytes();
-    let decoded = pqratchet_kt::AuditResponse::from_bytes(&bytes, w.log.keys()).expect("decode");
+    let decoded = cryptarch_kt::AuditResponse::from_bytes(&bytes, w.log.keys()).expect("decode");
     assert_eq!(decoded, good);
     fresh().update(&decoded, T0 + 3).expect("honest");
 }

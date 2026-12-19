@@ -1,4 +1,4 @@
-//! # pqratchet
+//! # cryptarch
 //!
 //! **Experimental. Not audited. Do not use to protect real people yet.**
 //!
@@ -15,8 +15,8 @@
 //! piece.
 //!
 //! ```
-//! use pqratchet::{IdentityKeyPair, Session, StorageKey, wire};
-//! use pqratchet::handshake::{PreKeyOptions, PreKeySecrets};
+//! use cryptarch::{IdentityKeyPair, Session, StorageKey, wire};
+//! use cryptarch::handshake::{PreKeyOptions, PreKeySecrets};
 //! # let mut rng = rand_core::UnwrapErr(getrandom::SysRng);
 //!
 //! // Each person creates a long-term identity once and stores it encrypted.
@@ -45,7 +45,7 @@
 //! let key = StorageKey::generate(&mut rng);
 //! let saved = alice.export_encrypted(&key, &mut rng)?;
 //! let _alice = Session::import_encrypted(&key, &saved, &mut rng)?;
-//! # Ok::<(), pqratchet::Error>(())
+//! # Ok::<(), cryptarch::Error>(())
 //! ```
 //!
 //! ## Layers
@@ -124,10 +124,10 @@ pub use storage::StorageKey;
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;
 
-/// Timing-check hooks (built only with `--cfg pqratchet_ct`, as the
+/// Timing-check hooks (built only with `--cfg cryptarch_ct`, as the
 /// `ct-checks/` crate does): expose crate-private KDF glue so dudect can
 /// time it. Never part of the public API.
-#[cfg(pqratchet_ct)]
+#[cfg(cryptarch_ct)]
 #[doc(hidden)]
 #[allow(missing_docs)]
 pub mod ct_hooks {
