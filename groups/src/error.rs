@@ -57,6 +57,16 @@ pub enum GroupError {
     /// A commit of ours is still waiting for the delivery service. Merge or
     /// discard it first.
     PendingCommit,
+    /// The group's policy does not let this member make that change: only
+    /// admins may add or remove members of an admins-only group, and nobody
+    /// but the creator may remove the creator (SPEC §28.8).
+    NotAuthorized,
+    /// A group limit ([`crate::GroupLimits`]) would be exceeded; the string
+    /// names which one.
+    LimitExceeded(&'static str),
+    /// A [`crate::GroupConfig`] or the rules in a group's context are not
+    /// valid (a zero limit, too many admins, or unreadable bytes).
+    InvalidConfig,
     /// The delivery service refused the operation.
     Delivery(String),
     /// An error inside OpenMLS, with its description.
@@ -80,6 +90,9 @@ impl fmt::Display for GroupError {
             GroupError::CannotDecrypt => f.write_str("cannot decrypt or authenticate message"),
             GroupError::NotAMember => f.write_str("not a member of this group"),
             GroupError::PendingCommit => f.write_str("a commit is still pending"),
+            GroupError::NotAuthorized => f.write_str("the group's policy does not allow this member to do that"),
+            GroupError::LimitExceeded(what) => write!(f, "group limit exceeded: {what}"),
+            GroupError::InvalidConfig => f.write_str("invalid group configuration"),
             GroupError::Delivery(e) => write!(f, "delivery service: {e}"),
             GroupError::Mls(e) => write!(f, "MLS: {e}"),
         }

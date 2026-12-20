@@ -71,10 +71,12 @@ pub mod credential;
 pub mod delivery;
 pub mod error;
 pub mod group;
+pub mod policy;
 pub mod suite;
 
 pub use client::GroupClient;
 pub use delivery::{CommitDecision, DeliveryService, DeviceLogin, MemoryConnection, MemoryDeliveryService};
 pub use error::{GroupError, Result};
 pub use group::{CommitOutput, CommitSummary, Group, GroupEvent, ProposalKind};
+pub use policy::{GroupConfig, GroupLimits, GroupPolicy, RULES_EXTENSION_TYPE};
 pub use suite::GroupSuite;

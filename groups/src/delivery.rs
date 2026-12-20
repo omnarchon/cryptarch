@@ -56,6 +56,16 @@ pub trait DeliveryService {
     /// forwards it to every other member and the Welcome to the new
     /// members.
     ///
+    /// **The Welcome is the service's to vet** (SPEC §28.8 item 12): it
+    /// cannot read the commit, but it can see which key packages the Welcome
+    /// is for (each secret names its key package by hash). It must accept a
+    /// Welcome only together with an accepted commit from an authenticated
+    /// member, and only if every secret names a key package *it* published
+    /// that no earlier Welcome has used, whose owner is one of the
+    /// identities the committer addressed, and every addressed identity owns
+    /// one of them. Otherwise any device could fill any identity's Welcome
+    /// inbox with junk. [`MemoryConnection`] does this ([`welcome_is_for`]).
+    ///
     /// The service cannot read commits, so it cannot tell a valid one from
     /// one members will refuse; a commit that members refuse leaves them in
     /// the old epoch while the service has moved on (SPEC §28.5). It must at
@@ -178,6 +188,10 @@ pub struct MemoryDeliveryService {
     /// SHA-256 of the HPKE init key of every key package ever accepted, so
     /// a one-time key package cannot be published (and used) twice.
     seen_init_keys: HashSet<[u8; 32]>,
+    /// Every key package accepted, by its hash reference: its owner, and
+    /// whether a Welcome has used it. A Welcome is delivered only for
+    /// unused entries (SPEC §28.8 item 12).
+    published: HashMap<Vec<u8>, (IdentityKey, bool)>,
     /// One shared copy per Welcome, however many members it adds: a
     /// Welcome for 999 members is about 12 MB (SPEC §28.6).
     welcomes: HashMap<Vec<u8>, VecDeque<Arc<[u8]>>>,
@@ -350,7 +364,7 @@ impl DeliveryService for MemoryConnection<'_> {
         if owner != &self.identity {
             return Err(GroupError::Delivery("key package owner is not this device's identity".into()));
         }
-        let Some((identity, init_key)) = key_package_parts(&key_package) else {
+        let Some((identity, init_key, reference)) = key_package_parts(&key_package) else {
             return Err(GroupError::Delivery("not a valid key package".into()));
         };
         if &identity != owner {
@@ -359,6 +373,7 @@ impl DeliveryService for MemoryConnection<'_> {
         if !self.service.seen_init_keys.insert(Sha256::digest(&init_key).into()) {
             return Err(GroupError::Delivery("key package was published before".into()));
         }
+        self.service.published.insert(reference, (owner.clone(), false));
         self.service.key_packages.entry(owner.to_bytes()).or_default().push_back(key_package);
         Ok(())
     }
@@ -376,6 +391,19 @@ impl DeliveryService for MemoryConnection<'_> {
     ) -> Result<CommitDecision> {
         if !is_commit_for(commit, group_id, epoch) {
             return Err(GroupError::Delivery("not a commit for this group and epoch".into()));
+        }
+        // The Welcome, if any, must be for key packages this service
+        // published, unused, and for exactly the identities addressed.
+        // Checked before anything changes (not even founding the group).
+        if let Some((to, w)) = welcome {
+            let known: Vec<(Vec<u8>, IdentityKey, bool)> = welcome_recipients(w)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|r| self.service.published.get(&r).map(|(o, u)| (r, o.clone(), *u)))
+                .collect();
+            if !welcome_is_for(&known, to, w) {
+                return Err(GroupError::Delivery("welcome is not for key packages published here".into()));
+            }
         }
         // The sender is the device this connection logged in as.
         let sender = &self.device;
@@ -396,6 +424,11 @@ impl DeliveryService for MemoryConnection<'_> {
         log.next_epoch += 1;
         log.entries.push((sender.clone(), commit.to_vec()));
         if let Some((to, w)) = welcome {
+            for r in welcome_recipients(w).unwrap_or_default() {
+                if let Some(entry) = self.service.published.get_mut(&r) {
+                    entry.1 = true;
+                }
+            }
             let w: Arc<[u8]> = Arc::from(w);
             for id in to {
                 self.service.welcomes.entry(id.to_bytes()).or_default().push_back(Arc::clone(&w));
@@ -421,12 +454,12 @@ impl DeliveryService for MemoryConnection<'_> {
 /// they are a well-formed, self-signed key package whose credential
 /// verifies: what the server can check about a key package without keys.
 pub fn key_package_identity(bytes: &[u8]) -> Option<IdentityKey> {
-    key_package_parts(bytes).map(|(identity, _)| identity)
+    key_package_parts(bytes).map(|(identity, _, _)| identity)
 }
 
-/// The identity and HPKE init key of a valid key package (see
-/// [`key_package_identity`]).
-fn key_package_parts(bytes: &[u8]) -> Option<(IdentityKey, Vec<u8>)> {
+/// The identity, HPKE init key and hash reference of a valid key package
+/// (see [`key_package_identity`]).
+fn key_package_parts(bytes: &[u8]) -> Option<(IdentityKey, Vec<u8>, Vec<u8>)> {
     use openmls::prelude::tls_codec::Deserialize as _;
     use openmls::prelude::{MlsMessageBodyIn, MlsMessageIn, OpenMlsProvider as _, ProtocolVersion};
     let msg = MlsMessageIn::tls_deserialize_exact(bytes).ok()?;
@@ -442,7 +475,49 @@ fn key_package_parts(bytes: &[u8]) -> Option<(IdentityKey, Vec<u8>)> {
         leaf.signature_key().as_slice(),
     )
     .ok()?;
-    Some((v.identity, kp.hpke_init_key().as_slice().to_vec()))
+    let reference = kp.hash_ref(provider.crypto()).ok()?.as_slice().to_vec();
+    Some((v.identity, kp.hpke_init_key().as_slice().to_vec(), reference))
+}
+
+/// The hash references of the key packages a Welcome is for, from its
+/// plaintext secrets list: all the server can learn about its recipients.
+fn welcome_recipients(welcome: &[u8]) -> Option<Vec<Vec<u8>>> {
+    use openmls::prelude::tls_codec::Deserialize as _;
+    use openmls::prelude::{MlsMessageBodyIn, MlsMessageIn};
+    let msg = MlsMessageIn::tls_deserialize_exact(welcome).ok()?;
+    let MlsMessageBodyIn::Welcome(w) = msg.extract() else {
+        return None;
+    };
+    Some(w.secrets().iter().map(|e| e.new_member().as_slice().to_vec()).collect())
+}
+
+/// Whether `welcome` may be delivered to `to`: it is a Welcome, every
+/// secret in it names a key package in `published` that is unused, the
+/// owner of each is one of `to`, and each of `to` owns at least one
+/// (SPEC §28.8 item 12). The check a delivery service must make on the
+/// Welcome that comes with a commit.
+pub fn welcome_is_for(published: &[(Vec<u8>, IdentityKey, bool)], to: &[IdentityKey], welcome: &[u8]) -> bool {
+    let Some(refs) = welcome_recipients(welcome) else {
+        return false;
+    };
+    if refs.is_empty() || to.is_empty() {
+        return false;
+    }
+    let mut covered = vec![false; to.len()];
+    let mut seen = HashSet::new();
+    for r in &refs {
+        let Some((_, owner, used)) = published.iter().find(|(p, _, _)| p == r) else {
+            return false;
+        };
+        let Some(i) = to.iter().position(|t| t == owner) else {
+            return false;
+        };
+        if *used || !seen.insert(r.clone()) {
+            return false;
+        }
+        covered[i] = true;
+    }
+    covered.iter().all(|c| *c)
 }
 
 /// Whether `bytes` are an MLS `PrivateMessage` carrying a commit for

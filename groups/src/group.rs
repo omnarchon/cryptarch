@@ -14,6 +14,7 @@ use crate::client::GroupClient;
 use crate::credential;
 use crate::delivery::{CommitDecision, DeliveryService};
 use crate::error::{GroupError, Result, mls};
+use crate::policy::{Action, GroupConfig, GroupLimits, RULES_EXTENSION_TYPE, Rules};
 use crate::suite::GroupSuite;
 
 /// How many past epochs' keys a member keeps, so that application messages
@@ -126,6 +127,9 @@ pub struct Group {
     mls: MlsGroup,
     suite: GroupSuite,
     verified: Verified,
+    /// Who may change the group and how big it may get, read from the
+    /// group context (SPEC §28.8): the same for every member.
+    rules: Rules,
 }
 
 impl fmt::Debug for Group {
@@ -183,12 +187,35 @@ impl Group {
     ///
     /// [`GroupError::CredentialExpired`] or [`GroupError::Mls`].
     pub fn create(client: &GroupClient) -> Result<Self> {
+        Self::create_with(client, &GroupConfig::default())
+    }
+
+    /// [`Group::create`] with a [`GroupConfig`]: who may add and remove
+    /// members, and the group's limits. The default config makes exactly the
+    /// group [`Group::create`] makes. Anything else is written into the
+    /// group context as a required extension ([`crate::RULES_EXTENSION_TYPE`]),
+    /// so every member enforces the same rules and plain OpenMLS clients can
+    /// join only if they advertise it. The rules cannot change later.
+    ///
+    /// # Errors
+    ///
+    /// [`GroupError::InvalidConfig`] for a zero limit or more than
+    /// [`crate::policy::MAX_ADMINS`] admins, [`GroupError::CredentialExpired`]
+    /// or [`GroupError::Mls`].
+    pub fn create_with(client: &GroupClient, config: &GroupConfig) -> Result<Self> {
+        let (rules, rules_ext) = Rules::for_new_group(client.identity(), config)?;
         let id: [u8; GROUP_ID_LEN] = client.provider.rand().random_array().map_err(mls)?;
+        let ext_types: &[ExtensionType] =
+            if rules_ext.is_some() { &[ExtensionType::Unknown(RULES_EXTENSION_TYPE)] } else { &[] };
         let required = Extension::RequiredCapabilities(RequiredCapabilitiesExtension::new(
-            &[],
+            ext_types,
             &[],
             &[credential::credential_type()],
         ));
+        let mut context = vec![required];
+        if let Some(bytes) = rules_ext {
+            context.push(Extension::Unknown(RULES_EXTENSION_TYPE, UnknownExtension(bytes)));
+        }
         let config = MlsGroupCreateConfig::builder()
             .ciphersuite(client.suite().ciphersuite())
             .wire_format_policy(PURE_CIPHERTEXT_WIRE_FORMAT_POLICY)
@@ -196,7 +223,7 @@ impl Group {
             .max_past_epochs(MAX_PAST_EPOCHS)
             .padding_size(PADDING)
             .capabilities(client.capabilities())
-            .with_group_context_extensions(Extensions::single(required).map_err(mls)?)
+            .with_group_context_extensions(Extensions::from_vec(context).map_err(mls)?)
             .build();
         let mut verified = Verified::default();
         verified.check(client.suite(), &client.credential.credential, client.signer.public(), Use::NewLeaf)?;
@@ -208,12 +235,20 @@ impl Group {
             client.credential.clone(),
         )
         .map_err(mls)?;
-        Ok(Self { mls, suite: client.suite(), verified })
+        Ok(Self { mls, suite: client.suite(), verified, rules })
     }
 
     /// Join a group from a Welcome addressed to one of `client`'s key
     /// packages. Every member in the Welcome's ratchet tree must carry a
     /// valid group credential, or the join is refused.
+    ///
+    /// A refused Welcome leaves the client's key package usable. OpenMLS
+    /// deletes the key package as soon as it finds the Welcome's
+    /// `new_member` reference (a plaintext field), before the Welcome is
+    /// decrypted or checked, so without this a corrupted or hostile Welcome
+    /// would use up the invitation and the genuine one would fail with
+    /// `NoMatchingKeyPackage`. As with one-time prekeys in the 1:1 protocol,
+    /// the key package is used up only if the join succeeds.
     ///
     /// # Errors
     ///
@@ -228,13 +263,84 @@ impl Group {
         if welcome.ciphersuite() != client.suite().ciphersuite() {
             return Err(GroupError::WrongCipherSuite);
         }
+        let storage = client.provider.storage();
+        let before = storage.values.read().map(|v| v.clone()).unwrap_or_default();
+        let joined = Self::join_welcome(client, welcome);
+        if joined.is_err()
+            && let Ok(mut now) = storage.values.write()
+        {
+            // Put back what the failed attempt deleted (the key package and
+            // its private keys); never overwrite anything that is there.
+            for (key, value) in before {
+                now.entry(key).or_insert(value);
+            }
+        }
+        joined
+    }
+
+    fn join_welcome(client: &GroupClient, welcome: Welcome) -> Result<Self> {
         let staged = StagedWelcome::new_from_welcome(&client.provider, &join_config(), welcome, None).map_err(mls)?;
+        let rules = rules_of(staged.group_context().extensions())?;
         let mut verified = Verified::default();
         for m in staged.members() {
             verified.check(client.suite(), &m.credential, &m.signature_key, Use::Existing)?;
         }
         let mls = staged.into_group(&client.provider).map_err(mls)?;
-        Ok(Self { mls, suite: client.suite(), verified })
+        Ok(Self { mls, suite: client.suite(), verified, rules })
+    }
+
+    /// The group's limits ([`crate::GroupLimits`]), as written in its context.
+    pub fn limits(&self) -> GroupLimits {
+        self.rules.limits
+    }
+
+    /// Whether only admins may add and remove members of this group.
+    pub fn is_admins_only(&self) -> bool {
+        self.rules.admins_only()
+    }
+
+    /// Whether `identity` may add and remove members: always true in a group
+    /// where any member may, and only for the creator and the admins in an
+    /// admins-only group. Anyone may leave either way.
+    pub fn may_change_members(&self, identity: &IdentityKey) -> bool {
+        !self.rules.admins_only() || self.rules.is_admin(identity)
+    }
+
+    /// Leave the group. Returns a Remove proposal for this member's own
+    /// leaf, to send to the group through the delivery service
+    /// ([`DeliveryService::send`]); the others see it as a
+    /// [`ProposalKind::SelfRemove`]. It takes effect when another member
+    /// commits it ([`Group::commit_pending_proposals`]); this member cannot
+    /// commit its own removal. Until then it is still a member, so do not
+    /// send application messages you expect to stay private from the group
+    /// after leaving. Anyone may leave, whatever the group's policy, including
+    /// its creator. After the commit this group is inactive
+    /// ([`CommitSummary::self_removed`]); call [`Group::forget`] to delete its
+    /// state.
+    ///
+    /// # Errors
+    ///
+    /// [`GroupError::NotAMember`], [`GroupError::PendingCommit`], or
+    /// [`GroupError::Mls`].
+    pub fn leave(&mut self, client: &GroupClient) -> Result<Vec<u8>> {
+        self.no_pending()?;
+        let leaf_key = self.own_leaf_key()?;
+        let signer = client.signer_for(&leaf_key).ok_or(GroupError::NotAMember)?;
+        let msg = self.mls.leave_group(&client.provider, signer).map_err(mls)?;
+        msg.tls_serialize_detached().map_err(mls)
+    }
+
+    /// Delete this group's state from the client's key store: epoch keys,
+    /// ratchet tree and pending proposals. Call it after being removed (or
+    /// when giving up a group). Without it the old state stays in the store
+    /// and the same client cannot be added to the same group again
+    /// ([`Group::join`] fails with `GroupAlreadyExists`).
+    ///
+    /// # Errors
+    ///
+    /// [`GroupError::Mls`] if the key store fails.
+    pub fn forget(mut self, client: &GroupClient) -> Result<()> {
+        self.mls.delete(client.provider.storage()).map_err(mls)
     }
 
     fn check_leaf(&mut self, cred: &Credential, signature_key: &[u8], use_: Use) -> Result<IdentityKey> {
@@ -317,6 +423,16 @@ impl Group {
         if kps.is_empty() {
             return Err(GroupError::UnknownMember);
         }
+        // Cheap checks before any key work; `stage` judges the staged commit
+        // by the same rules receivers apply.
+        self.rules.authorize(client.identity(), Action::Add)?;
+        let limits = self.rules.limits;
+        if kps.len() > limits.max_adds_per_commit as usize {
+            return Err(GroupError::LimitExceeded("adds per commit"));
+        }
+        if self.mls.members().count() + kps.len() > limits.max_members as usize {
+            return Err(GroupError::LimitExceeded("members"));
+        }
         self.commit(client, kps, Vec::new(), false, false)
     }
 
@@ -341,6 +457,7 @@ impl Group {
             if leaves.len() == before {
                 return Err(GroupError::UnknownMember);
             }
+            self.rules.authorize(client.identity(), Action::Remove(id))?;
         }
         self.commit(client, Vec::new(), leaves, false, false)
     }
@@ -461,25 +578,13 @@ impl Group {
         .map_err(mls)?;
         let bundle = complete.stage_commit(&client.provider).map_err(mls)?;
         let (commit, welcome, _info) = bundle.into_messages();
-        // Read who is added and removed from what was actually staged.
-        let (mut added, mut removed) = (Vec::new(), Vec::new());
+        // Judge what was actually staged by the rules every receiver applies
+        // (authorization, limits, credentials): never send a commit that
+        // honest members would refuse. The expiry of adds was checked above
+        // (explicit adds in `add`, swept-in ones before staging).
         let staged = self.mls.pending_commit().ok_or_else(|| mls("no pending commit"))?;
-        let adds: Vec<(Credential, Vec<u8>)> = staged
-            .add_proposals()
-            .map(|a| {
-                let l = a.add_proposal().key_package().leaf_node();
-                (l.credential().clone(), l.signature_key().as_slice().to_vec())
-            })
-            .collect();
-        let gone: Vec<LeafNodeIndex> = staged.remove_proposals().map(|r| r.remove_proposal().removed()).collect();
-        for (c, k) in adds {
-            // Already checked for expiry above (explicit adds in `add`,
-            // swept-in ones before staging).
-            added.push(self.check_leaf(&c, &k, Use::Existing)?);
-        }
-        for i in gone {
-            removed.push(self.identity_at(i)?);
-        }
+        let queued: Vec<QueuedProposal> = staged.queued_proposals().cloned().collect();
+        let (added, removed) = self.vet(&queued)?;
         Ok(CommitOutput {
             commit: commit.tls_serialize_detached().map_err(mls)?,
             welcome: welcome.map(|w| w.tls_serialize_detached()).transpose().map_err(mls)?,
@@ -605,6 +710,11 @@ impl Group {
             }
             ProcessedMessageContent::ProposalMessage(queued) => {
                 let kind = self.check_proposal(&queued)?;
+                let Sender::Member(by) = *queued.sender() else {
+                    return Err(GroupError::UnsupportedProposal);
+                };
+                self.authorize_kind(by, &kind)?;
+                self.check_room(by)?;
                 self.mls.store_pending_proposal(client.provider.storage(), *queued).map_err(mls)?;
                 Ok(GroupEvent::Proposal { sender, kind })
             }
@@ -621,16 +731,8 @@ impl Group {
     }
 
     fn check_commit(&mut self, staged: &StagedCommit, committer: &IdentityKey) -> Result<CommitSummary> {
-        let mut added = Vec::new();
-        let mut removed = Vec::new();
-        for q in staged.queued_proposals() {
-            match self.check_proposal(q)? {
-                ProposalKind::Add(id) => added.push(id),
-                ProposalKind::Remove(id) => removed.push(id),
-                ProposalKind::SelfRemove => removed.push(self.verified.sender_of_queued(q, &self.mls)?),
-                ProposalKind::Update => {}
-            }
-        }
+        let queued: Vec<QueuedProposal> = staged.queued_proposals().cloned().collect();
+        let (added, removed) = self.vet(&queued)?;
         if let Some(leaf) = staged.update_path_leaf_node() {
             let id = self.check_leaf(leaf.credential(), leaf.signature_key().as_slice(), Use::ReceivedLeaf)?;
             if &id != committer {
@@ -644,6 +746,75 @@ impl Group {
             removed,
             self_removed: staged.self_removed(),
         })
+    }
+
+    /// Check every proposal a commit carries (by value or by reference) and
+    /// say who it adds and removes. This one function judges our own staged
+    /// commit and everyone else's: credentials, who proposed each change
+    /// against the group's policy, and the group's limits. It returns
+    /// `(added, removed)`.
+    fn vet(&mut self, proposals: &[QueuedProposal]) -> Result<(Vec<IdentityKey>, Vec<IdentityKey>)> {
+        let (mut added, mut removed) = (Vec::new(), Vec::new());
+        let mut gone = std::collections::HashSet::new();
+        for q in proposals {
+            let Sender::Member(by) = *q.sender() else {
+                return Err(GroupError::UnsupportedProposal);
+            };
+            let kind = self.check_proposal(q)?;
+            self.authorize_kind(by, &kind)?;
+            match kind {
+                ProposalKind::Add(id) => added.push(id),
+                ProposalKind::Remove(id) => {
+                    if let Proposal::Remove(r) = q.proposal() {
+                        gone.insert(r.removed().u32());
+                    }
+                    removed.push(id);
+                }
+                ProposalKind::SelfRemove => {
+                    gone.insert(by.u32());
+                    removed.push(self.verified.sender_of_queued(q, &self.mls)?);
+                }
+                ProposalKind::Update => {}
+            }
+        }
+        let limits = self.rules.limits;
+        if added.len() > limits.max_adds_per_commit as usize {
+            return Err(GroupError::LimitExceeded("adds per commit"));
+        }
+        let after = (self.mls.members().count() + added.len()).saturating_sub(gone.len());
+        if after > limits.max_members as usize {
+            return Err(GroupError::LimitExceeded("members"));
+        }
+        Ok((added, removed))
+    }
+
+    /// Whether the group's policy lets the member at `by` make this change.
+    fn authorize_kind(&mut self, by: LeafNodeIndex, kind: &ProposalKind) -> Result<()> {
+        if !self.rules.admins_only() {
+            return Ok(());
+        }
+        let who = self.identity_at(by)?;
+        match kind {
+            ProposalKind::Add(_) => self.rules.authorize(&who, Action::Add),
+            ProposalKind::Remove(target) => self.rules.authorize(&who, Action::Remove(target)),
+            ProposalKind::SelfRemove | ProposalKind::Update => Ok(()),
+        }
+    }
+
+    /// Whether another proposal from `by` fits in the store.
+    fn check_room(&self, by: LeafNodeIndex) -> Result<()> {
+        let limits = self.rules.limits;
+        let (mut total, mut mine) = (0usize, 0usize);
+        for q in self.mls.pending_proposals() {
+            total += 1;
+            if matches!(q.sender(), Sender::Member(i) if *i == by) {
+                mine += 1;
+            }
+        }
+        if total >= limits.max_pending_proposals as usize || mine >= limits.max_pending_per_member as usize {
+            return Err(GroupError::LimitExceeded("pending proposals"));
+        }
+        Ok(())
     }
 
     /// Check one proposal and say what it does.
@@ -672,7 +843,11 @@ impl Group {
                 }
                 Ok(ProposalKind::Update)
             }
-            Proposal::Remove(r) => Ok(ProposalKind::Remove(self.identity_at(r.removed())?)),
+            Proposal::Remove(r) => {
+                let target = self.identity_at(r.removed())?;
+                // A member removing its own leaf is leaving.
+                Ok(if r.removed() == by { ProposalKind::SelfRemove } else { ProposalKind::Remove(target) })
+            }
             Proposal::SelfRemove => Ok(ProposalKind::SelfRemove),
             _ => Err(GroupError::UnsupportedProposal),
         }
@@ -730,6 +905,15 @@ impl Verified {
             return Err(GroupError::CredentialExpired);
         }
         Ok(v.identity)
+    }
+}
+
+/// The rules in a group context: the extension if there is one, else the
+/// plain defaults (SPEC §28.8).
+fn rules_of(context: &Extensions<GroupContext>) -> Result<Rules> {
+    match context.unknown(RULES_EXTENSION_TYPE) {
+        Some(ext) => Rules::decode(&ext.0),
+        None => Ok(Rules::plain()),
     }
 }
 

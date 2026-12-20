@@ -96,6 +96,19 @@ impl Member {
     }
 }
 
+/// Publish a key package made outside this crate (plain OpenMLS) through its
+/// owner's own login, as the delivery service requires before it will deliver
+/// a Welcome for it (SPEC §28.8 item 12). Returns the key package.
+pub fn foreign(ds: &mut MemoryDeliveryService, owner: &pqratchet::IdentityKey, key_package: Vec<u8>) -> Vec<u8> {
+    use rand_core::TryRng as _;
+    let mut device = [0u8; 16];
+    getrandom::SysRng.try_fill_bytes(&mut device).unwrap();
+    let login = DeviceLogin::new(&device, owner).unwrap();
+    ds.register_device(&login).unwrap();
+    ds.connect(&login).unwrap().publish_key_package(owner, key_package.clone()).unwrap();
+    key_package
+}
+
 pub fn texts(events: Vec<Result<GroupEvent>>) -> Vec<Vec<u8>> {
     events
         .into_iter()

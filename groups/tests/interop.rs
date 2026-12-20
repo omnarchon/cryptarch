@@ -153,7 +153,7 @@ fn plain_openmls_member_joins_our_group() {
     let mut ms = group_of(2, SUITE, &mut ds);
     let pid = IdentityKeyPair::generate(&mut rng());
     let mut plain = Plain::honest(&pid);
-    let kp = plain.key_package(caps());
+    let kp = foreign(&mut ds, pid.public(), plain.key_package(caps()));
     let out = ms[0].op(|g, c| g.add(c, &[kp])).unwrap();
     assert_eq!(out.added, vec![pid.public().clone()]);
     ms[0].commit(&mut ds, &out);
@@ -234,7 +234,8 @@ fn malicious_member_cannot_add_an_impostor() {
     // Mallory is a genuine member using plain OpenMLS.
     let mid = IdentityKeyPair::generate(&mut rng());
     let mut mallory = Plain::honest(&mid);
-    let out = ms[0].op(|g, c| g.add(c, &[mallory.key_package(caps())])).unwrap();
+    let kp = foreign(&mut ds, mid.public(), mallory.key_package(caps()));
+    let out = ms[0].op(|g, c| g.add(c, &[kp])).unwrap();
     ms[0].commit(&mut ds, &out);
     ms[1].sync(&ds).into_iter().for_each(|e| {
         e.unwrap();
@@ -332,7 +333,8 @@ fn own_commits_leave_others_proposals_alone() {
     let mut ms = group_of(2, SUITE, &mut ds);
     let pid = IdentityKeyPair::generate(&mut rng());
     let mut pat = Plain::honest(&pid);
-    let out = ms[0].op(|g, c| g.add(c, &[pat.key_package(caps())])).unwrap();
+    let kp = foreign(&mut ds, pid.public(), pat.key_package(caps()));
+    let out = ms[0].op(|g, c| g.add(c, &[kp])).unwrap();
     ms[0].commit(&mut ds, &out);
     ms[1].sync(&ds).into_iter().for_each(|e| {
         e.unwrap();
@@ -353,7 +355,9 @@ fn own_commits_leave_others_proposals_alone() {
 
     // Alice adds Carol: Bob stays, Eve is not added.
     let carol = Member::new(SUITE);
-    let out = ms[0].op(|g, c| g.add(c, &[carol.client.key_package().unwrap()])).unwrap();
+    carol.publish(&mut ds);
+    let kp = ds.fetch_key_package(carol.client.identity()).unwrap();
+    let out = ms[0].op(|g, c| g.add(c, &[kp])).unwrap();
     assert_eq!(out.added, vec![carol.client.identity().clone()]);
     assert!(out.removed.is_empty());
     ms[0].commit(&mut ds, &out);
@@ -402,7 +406,8 @@ fn failed_commit_leaves_nothing_pending() {
     let mut ms = group_of(1, SUITE, &mut ds);
     let pid = IdentityKeyPair::generate(&mut rng());
     let mut pat = Plain::honest(&pid);
-    let out = ms[0].op(|g, c| g.add(c, &[pat.key_package(caps())])).unwrap();
+    let kp = foreign(&mut ds, pid.public(), pat.key_package(caps()));
+    let out = ms[0].op(|g, c| g.add(c, &[kp])).unwrap();
     ms[0].commit(&mut ds, &out);
     pat.join(out.welcome.as_ref().unwrap());
     // Pat proposes adding Carol, whose credential expires in a second.
@@ -422,7 +427,8 @@ fn alice_and_plain_pat() -> (MemoryDeliveryService, Vec<Member>, IdentityKeyPair
     let mut ms = group_of(1, SUITE, &mut ds);
     let pid = IdentityKeyPair::generate(&mut rng());
     let mut pat = Plain::honest(&pid);
-    let out = ms[0].op(|g, c| g.add(c, &[pat.key_package(caps())])).unwrap();
+    let kp = foreign(&mut ds, pid.public(), pat.key_package(caps()));
+    let out = ms[0].op(|g, c| g.add(c, &[kp])).unwrap();
     ms[0].commit(&mut ds, &out);
     pat.join(out.welcome.as_ref().unwrap());
     (ds, ms, pid, pat)

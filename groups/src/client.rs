@@ -148,7 +148,15 @@ impl GroupClient {
     }
 
     pub(crate) fn capabilities(&self) -> Capabilities {
-        Capabilities::new(None, Some(&[self.suite.ciphersuite()]), None, None, Some(&[credential::credential_type()]))
+        // Every key package advertises the rules extension (SPEC §28.8), so
+        // this device can be added to a group that uses one.
+        Capabilities::new(
+            None,
+            Some(&[self.suite.ciphersuite()]),
+            Some(&[ExtensionType::Unknown(crate::policy::RULES_EXTENSION_TYPE)]),
+            None,
+            Some(&[credential::credential_type()]),
+        )
     }
 
     /// Make a fresh one-time key package, to publish on the delivery
