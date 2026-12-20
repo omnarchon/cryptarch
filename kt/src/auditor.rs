@@ -486,6 +486,12 @@ impl Auditor {
     /// [`Auditor::vouch_gossip`], with the answer signed: `Some` with an
     /// [`AuditorTreeHead`] for `head` if it belongs to the log the
     /// auditor saw, `None` if it is newer than anything the auditor has.
+    ///
+    /// The answer carries the auditor's *current* newest checked timestamp,
+    /// whatever the age of `head`: `checked_through_ms` says how current the
+    /// auditor is, not how recent the vouched head is. A client therefore
+    /// accepts it as vouching for its own log only when the vouched head is
+    /// at least as large as the client's ([`crate::AuditorCoverage`]).
     /// Pass an empty `transitions` for a client that sent none.
     ///
     /// # Errors

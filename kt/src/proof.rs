@@ -113,12 +113,19 @@ impl CombinedProof {
 /// A commitment seen in a ladder: entry, version, commitment.
 pub(crate) type Seen = (u64, u32, Hash);
 
-/// Answers algorithms from a [`CombinedProof`], after checking every
-/// entry's inclusion proof and every ladder step's prefix proof.
+/// Answers algorithms from a [`CombinedProof`]. Every entry's inclusion
+/// proof is checked up front; a ladder's prefix proofs are checked the
+/// first time an algorithm uses that ladder, before anything in it is
+/// believed (an unused ladder fails the whole answer in
+/// [`ClientOracle::finish`] without being hashed).
 pub(crate) struct ClientOracle<'a> {
     n: u64,
     entries: BTreeMap<u64, LogEntry>,
     ladders: BTreeMap<(u64, Kind), &'a [LadderStep]>,
+    /// The label the ladders are for, and the empty-subtree hashes, kept to
+    /// check a ladder's prefix proofs when it is first used.
+    label: Vec<u8>,
+    empty: Vec<Hash>,
     used_entries: BTreeSet<u64>,
     /// Ladders used, with the target they were used for (`None` for
     /// explicit lookups and searches for "no version").
@@ -128,12 +135,18 @@ pub(crate) struct ClientOracle<'a> {
 }
 
 impl<'a> ClientOracle<'a> {
-    /// Check `proof` against `head` for `label`.
+    /// Check `proof` against `head` for `label`: the entries' inclusion
+    /// proofs and the shape of the ladders. A ladder's prefix proofs are
+    /// checked when it is used, so the work done before the first failure
+    /// is bounded by what the client's algorithms ask for, not by the size
+    /// of the answer (security audit, G-07: 4,096 ladders of 66 steps cost
+    /// about 69 million hashes to refuse when all were checked up front).
     ///
     /// # Errors
     ///
-    /// [`Error::BadInclusion`], [`Error::BadPrefixProof`], or
-    /// [`Error::BadRange`] for duplicate or out-of-range items.
+    /// [`Error::BadInclusion`], [`Error::BadPrefixProof`] for a ladder with
+    /// more steps than any algorithm asks for, or [`Error::BadRange`] for
+    /// duplicate or out-of-range items.
     pub(crate) fn new(proof: &'a CombinedProof, head: &TreeHead, label: &[u8], empty: &[Hash]) -> Result<Self> {
         let n = head.tree_size;
         let mut entries = BTreeMap::new();
@@ -148,18 +161,38 @@ impl<'a> ClientOracle<'a> {
         let mut ladders = BTreeMap::new();
         for l in &proof.ladders {
             let kind = Kind::from_u8(l.kind)?;
-            let entry = entries.get(&l.index).ok_or(Error::BadRange)?;
-            for s in &l.steps {
-                let key = search_key(label, s.version);
-                if s.proof.root(&key, s.commitment.as_ref(), empty)? != entry.prefix_root {
-                    return Err(Error::BadPrefixProof);
-                }
+            if !entries.contains_key(&l.index) {
+                return Err(Error::BadRange);
+            }
+            if l.steps.len() > MAX_STEPS {
+                return Err(Error::BadPrefixProof);
             }
             if ladders.insert((l.index, kind), l.steps.as_slice()).is_some() {
                 return Err(Error::BadRange);
             }
         }
-        Ok(Self { n, entries, ladders, used_entries: BTreeSet::new(), used_ladders: BTreeMap::new(), seen: Vec::new() })
+        Ok(Self {
+            n,
+            entries,
+            ladders,
+            label: label.to_vec(),
+            empty: empty.to_vec(),
+            used_entries: BTreeSet::new(),
+            used_ladders: BTreeMap::new(),
+            seen: Vec::new(),
+        })
+    }
+
+    /// Check every prefix proof of a ladder against the entry's prefix root.
+    fn verify_steps(&self, idx: u64, steps: &[LadderStep]) -> Result<()> {
+        let entry = self.entries.get(&idx).ok_or(Error::BadRange)?;
+        for s in steps {
+            let key = search_key(&self.label, s.version);
+            if s.proof.root(&key, s.commitment.as_ref(), &self.empty)? != entry.prefix_root {
+                return Err(Error::BadPrefixProof);
+            }
+        }
+        Ok(())
     }
 
     fn ladder(&mut self, idx: u64, kind: Kind, target: Option<u32>) -> Result<&'a [LadderStep]> {
@@ -169,6 +202,8 @@ impl<'a> ClientOracle<'a> {
             Some(_) => return Ok(steps),
             None => {}
         }
+        // First use: nothing in the ladder is believed before its proofs check.
+        self.verify_steps(idx, steps)?;
         self.used_ladders.insert((idx, kind), target);
         self.used_entries.insert(idx);
         for s in steps {
@@ -190,6 +225,10 @@ impl<'a> ClientOracle<'a> {
     /// walk) ladder used at `idx`, after it returned `Greater`.
     pub(crate) fn greater_version(&self, idx: u64, walk: bool) -> Option<u32> {
         let kind = if walk { Kind::Walk } else { Kind::Search };
+        // Only a ladder that was used has been checked.
+        if !self.used_ladders.contains_key(&(idx, kind)) {
+            return None;
+        }
         let steps = self.ladders.get(&(idx, kind))?;
         let t = self.used_ladders.get(&(idx, kind)).copied().flatten();
         steps.iter().find(|s| s.commitment.is_some() && t.is_none_or(|t| s.version > t)).map(|s| s.version)

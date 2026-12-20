@@ -114,6 +114,22 @@ pub struct ContactEntry {
     pub commitment: Hash,
 }
 
+/// What an auditor's signed answer says about this client's log
+/// ([`Verifier::check_auditor_coverage`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuditorCoverage {
+    /// The auditor's head is at least as large as this client's and
+    /// consistent with it: the auditor saw this client's log.
+    Covered,
+    /// The auditor's head is consistent with this client's but smaller: it
+    /// saw only an earlier part of the log, and says nothing about the
+    /// entries after it. Not vouched for yet.
+    NotYetCovered,
+    /// This client has no head yet. The log's head inside the answer was
+    /// checked; nothing was compared.
+    NoLocalHead,
+}
+
 /// A client's view of one log: the newest tree head it has verified.
 ///
 /// Persist it with [`Verifier::head`] and restore it with
@@ -174,7 +190,10 @@ impl Verifier {
     /// This client's clock when it last accepted a head: persist it
     /// with [`Verifier::head`] and restore both with
     /// [`Verifier::resume_observed`]. `None` before the first head, and
-    /// after [`Verifier::resume`] or [`Verifier::update_head`].
+    /// after [`Verifier::resume`] or [`Verifier::update_head`]. The
+    /// backdating check uses the lesser of this and the clock of the answer
+    /// it checks, so a value recorded under a clock that was too fast does
+    /// not outlive the fault.
     pub fn observed_ms(&self) -> Option<u64> {
         self.observed_ms
     }
@@ -338,7 +357,7 @@ impl Verifier {
     pub(crate) fn check_fresh(&self, o: &mut ClientOracle<'_>, n: u64, now_ms: u64) -> Result<()> {
         let ts = o.timestamp(n - 1)?;
         self.config.check_future(ts, now_ms)?;
-        self.check_not_backdated(ts, n)?;
+        self.check_not_backdated(ts, n, now_ms)?;
         if now_ms.saturating_sub(ts) > self.config.max_age_ms { Err(Error::Stale) } else { Ok(()) }
     }
 
@@ -349,10 +368,19 @@ impl Verifier {
     /// client saw, so an honest log stamps the newest at or after that
     /// moment (the last answer this client accepted), less the replica lag
     /// and clock skew the slack covers.
-    pub(crate) fn check_not_backdated(&self, newest_ts: u64, new_size: u64) -> Result<()> {
+    ///
+    /// The stored observation is capped at `now_ms`, this client's clock
+    /// for the answer being checked. An answer accepted while the clock was
+    /// ahead (a bad RTC, a changed date) would otherwise leave an
+    /// observation in the future, and every honest answer stamped with the
+    /// true time would be refused until real time caught up. Capping never
+    /// makes the check stricter than the current clock allows, and an
+    /// observation in the future of the clock that is checking it cannot be
+    /// a lower bound on anything the log did.
+    pub(crate) fn check_not_backdated(&self, newest_ts: u64, new_size: u64, now_ms: u64) -> Result<()> {
         if let (Some(old), Some(seen)) = (&self.head, self.observed_ms)
             && new_size > old.tree_size
-            && newest_ts.saturating_add(self.config.max_head_lag_ms) < seen
+            && newest_ts.saturating_add(self.config.max_head_lag_ms) < seen.min(now_ms)
         {
             return Err(Error::BadTimestamp);
         }
@@ -427,9 +455,22 @@ impl Verifier {
     /// trusts. `consistency` is the RFC 9162 proof between this client's
     /// head and the auditor's (empty when the auditor vouched for this
     /// client's own head, as [`crate::Auditor::vouch_signed`] does).
-    /// `Ok(true)`: the auditor saw this client's log. `Ok(false)`: this
-    /// client has no head yet; the log's head inside was checked, but
-    /// nothing was compared.
+    /// `Ok(true)`: the auditor saw this client's log, that is, its head is
+    /// at least as large as this client's and consistent with it.
+    /// `Ok(false)`: nothing was vouched for: this client has no head yet
+    /// (the log's head inside was checked, nothing was compared), or the
+    /// auditor's head is *smaller* than this client's. Use
+    /// [`Verifier::check_auditor_coverage`] to tell the two apart.
+    ///
+    /// An auditor head smaller than this client's says nothing about the
+    /// entries after it: a log that forked this client off long ago shares
+    /// its early history with every other branch, so a consistency proof
+    /// from an old shared head to the client's forked head is genuine.
+    /// `checked_through_ms` does not help: it is the auditor's clock when
+    /// it signed, not the timestamp of the head it signed
+    /// ([`crate::Auditor::vouch_signed`] puts its newest checked timestamp
+    /// on any head it vouches for, however old), so `max_auditor_lag_ms`
+    /// bounds the auditor's currency, not the head's.
     ///
     /// # Errors
     ///
@@ -450,14 +491,43 @@ impl Verifier {
         consistency: &[Hash],
         now_ms: u64,
     ) -> Result<bool> {
+        self.check_auditor_coverage(ath, auditor, consistency, now_ms).map(|c| c == AuditorCoverage::Covered)
+    }
+
+    /// [`Verifier::check_auditor_head`] with the outcome named: whether the
+    /// auditor's head [covers](AuditorCoverage::Covered) this client's, is
+    /// [older](AuditorCoverage::NotYetCovered) than it, or this client has
+    /// [no head](AuditorCoverage::NoLocalHead) to compare. Same checks and
+    /// errors. A client that wants to be sure the auditor saw its log asks
+    /// again, later, with a newer auditor answer when it gets
+    /// [`AuditorCoverage::NotYetCovered`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Verifier::check_auditor_head`].
+    pub fn check_auditor_coverage(
+        &self,
+        ath: &AuditorTreeHead,
+        auditor: &AuditorPublicKey,
+        consistency: &[Hash],
+        now_ms: u64,
+    ) -> Result<AuditorCoverage> {
         ath.verify(auditor)?;
         self.config.check_future(ath.checked_through_ms, now_ms)?;
         if now_ms.saturating_sub(ath.checked_through_ms) > self.config.max_auditor_lag_ms {
             return Err(Error::Stale);
         }
         match &self.head {
-            None => ath.head.verify(&self.config.keys).map(|()| false),
-            Some(mine) => compare_heads(&self.config.keys, mine, &ath.head, consistency).map(|()| true),
+            None => ath.head.verify(&self.config.keys).map(|()| AuditorCoverage::NoLocalHead),
+            Some(mine) => {
+                // Evidence of a fork is evidence whichever head is larger.
+                compare_heads(&self.config.keys, mine, &ath.head, consistency)?;
+                Ok(if ath.head.tree_size >= mine.tree_size {
+                    AuditorCoverage::Covered
+                } else {
+                    AuditorCoverage::NotYetCovered
+                })
+            }
         }
     }
 

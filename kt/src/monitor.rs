@@ -326,7 +326,7 @@ impl Monitor {
         o.finish()?;
         let newest = o.timestamp(n - 1)?;
         verifier.config().check_future(newest, now_ms)?;
-        verifier.check_not_backdated(newest, n)?;
+        verifier.check_not_backdated(newest, n, now_ms)?;
         *self = next;
         verifier.accept_head(head.clone(), now_ms);
         let max_age = verifier.config().max_age_ms;

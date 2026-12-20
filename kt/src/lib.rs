@@ -79,6 +79,6 @@ pub use types::{
     MonitorResponse, SearchResponse, TreeHead, VersionUpdate, WIRE_VERSION,
 };
 pub use verifier::{
-    ContactEntry, DEFAULT_MAX_AGE_MS, DEFAULT_MAX_AHEAD_MS, DEFAULT_MAX_AUDITOR_LAG_MS, DEFAULT_MAX_HEAD_LAG_MS,
-    DEFAULT_RMW_MS, LogConfig, SearchResult, Verifier, compare_heads,
+    AuditorCoverage, ContactEntry, DEFAULT_MAX_AGE_MS, DEFAULT_MAX_AHEAD_MS, DEFAULT_MAX_AUDITOR_LAG_MS,
+    DEFAULT_MAX_HEAD_LAG_MS, DEFAULT_RMW_MS, LogConfig, SearchResult, Verifier, compare_heads,
 };

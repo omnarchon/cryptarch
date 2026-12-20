@@ -5,8 +5,8 @@ use chacha20::ChaCha20Rng;
 use pqratchet::IdentityKeyPair;
 use pqratchet_kt::reference::ReferenceLog;
 use pqratchet_kt::{
-    Auditor, AuditorPublicKey, AuditorSigningKey, AuditorTreeHead, DEFAULT_MAX_AUDITOR_LAG_MS, Error, ErrorKind,
-    HeadUpdate, LogConfig, LogKeys, LogSigningKey, Verifier,
+    Auditor, AuditorCoverage, AuditorPublicKey, AuditorSigningKey, AuditorTreeHead, DEFAULT_MAX_AUDITOR_LAG_MS, Error,
+    ErrorKind, HeadUpdate, LogConfig, LogKeys, LogSigningKey, Verifier,
 };
 use rand_core::SeedableRng;
 
@@ -104,8 +104,14 @@ fn the_auditors_own_head_with_a_consistency_proof() {
     // A client ahead of the auditor needs a proof from the log...
     let bob = client_at(&w, 6);
     assert_eq!(bob.check_auditor_head(&ath, w.key.public(), &[], now), Err(Error::Unproven));
-    assert_eq!(bob.check_auditor_head(&ath, w.key.public(), &w.log.consistency(4, 6), now), Ok(true));
-    // ... as does a client behind it.
+    // The auditor is behind Bob (4 < 6): consistent, but it saw only the first
+    // four entries, so it does not vouch for Bob's log yet.
+    assert_eq!(bob.check_auditor_head(&ath, w.key.public(), &w.log.consistency(4, 6), now), Ok(false));
+    assert_eq!(
+        bob.check_auditor_coverage(&ath, w.key.public(), &w.log.consistency(4, 6), now),
+        Ok(AuditorCoverage::NotYetCovered)
+    );
+    // ... a client behind it is covered.
     let carol = client_at(&w, 2);
     assert_eq!(carol.check_auditor_head(&ath, w.key.public(), &w.log.consistency(2, 4), now), Ok(true));
 }
