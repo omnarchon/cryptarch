@@ -23,6 +23,10 @@ All notable changes are listed here. The format follows
   prekeys (each unauthenticated connection used to add one and grow
   `prekeys.bin` without limit). Not a fix for denial of service: HELLO is
   still unauthenticated.
+- **New adversarial tests** (`src/ratchet/attack_tests.rs`,
+  `src/pq_ratchet/attack_tests.rs`): a malicious peer with valid keys lies in
+  headers and post-quantum chunks; checks no panic, no state change on
+  failure, saved state always restorable, caps respected. No behaviour change.
 - `attack-harness/`: mutation harness, targeted attack scenarios and a
   man-in-the-middle proxy used for the pass above. Not built by the main crate.
 

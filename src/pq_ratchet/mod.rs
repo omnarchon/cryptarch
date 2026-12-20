@@ -397,6 +397,9 @@ impl TripleRatchet {
 }
 
 #[cfg(test)]
+mod attack_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
