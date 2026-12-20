@@ -13,18 +13,26 @@ def recvn(s, n):
         b += c
     return b
 def handshake(timeout=15):
-    """legit-looking client: HELLO -> expect HELLO + BUNDLE. returns seconds taken"""
+    """An UNPROVEN client: HELLO (a claimed identity, no key) -> the listener now sends HELLO + CHALLENGE and
+    expects a signature. We send junk. Returns (seconds, outcome): 'refused' if the listener closes on us
+    (correct), 'served' if it ever hands out a BUNDLE (the old, unauthenticated behaviour)."""
     t = time.time()
     s = socket.create_connection(ADDR, timeout=timeout)
     s.sendall(frame(1, HELLO))
-    h = recvn(s, 5); recvn(s, struct.unpack(">I", h[1:])[0])
-    h = recvn(s, 5); recvn(s, struct.unpack(">I", h[1:])[0])
+    for _ in range(2):  # HELLO, CHALLENGE
+        h = recvn(s, 5); recvn(s, struct.unpack(">I", h[1:])[0])
+    s.sendall(frame(5, b"\x00" * 3373))  # PROOF with a junk signature
+    try:
+        h = recvn(s, 5); recvn(s, struct.unpack(">I", h[1:])[0])
+        outcome = "served" if h[0] == 2 else "other"
+    except (EOFError, ConnectionError, socket.timeout):
+        outcome = "refused"
     el = time.time() - t
     s.close()
-    return el
+    return el, outcome
 def responsive(label):
     try:
-        el = handshake(); print(f"   responsive after [{label}]: yes ({el*1000:.0f} ms)")
+        el, out = handshake(); print(f"   responsive after [{label}]: yes ({el*1000:.0f} ms, unproven client {out})")
     except Exception as e:
         print(f"   responsive after [{label}]: NO ({e!r})")
     time.sleep(0.3)
@@ -56,7 +64,7 @@ elif which == "slowloris":
     conns = [socket.create_connection(ADDR) for _ in range(n)]
     t = time.time()
     try:
-        el = handshake(timeout=120); print(f"   legit client got its bundle after {time.time()-t:.1f}s")
+        el, out = handshake(timeout=120); print(f"   unproven client was {out} after {time.time()-t:.1f}s")
     except Exception as e:
         print(f"   legit client failed after {time.time()-t:.1f}s: {e!r}")
 elif which == "hold":
@@ -64,15 +72,21 @@ elif which == "hold":
     print("T3 slot hijack: attacker completes HELLO with a *throwaway public identity* and just sits there")
     s = socket.create_connection(ADDR); s.sendall(frame(1, HELLO))
     h = recvn(s, 5); recvn(s, struct.unpack(">I", h[1:])[0]); h = recvn(s, 5); recvn(s, struct.unpack(">I", h[1:])[0])
-    print(f"   attacker holds the chat slot for {hold:.0f}s ...")
-    time.sleep(hold)
+    t = time.time(); s.settimeout(hold)
+    try:
+        recvn(s, 1); print("   server sent more data (unexpected)")
+    except (EOFError, ConnectionError):
+        print(f"   server dropped the unproven connection after {time.time()-t:.1f}s")
+    except socket.timeout:
+        print(f"   attacker still holds the chat slot after {hold:.0f}s")
 elif which == "growth":
     k = int(sys.argv[2]); path = sys.argv[3]
     print(f"T4 {k} connect+HELLO+close cycles; watching {path}")
     first = None
     for i in range(1, k + 1):
         try:
-            el = handshake(timeout=30)
+            el, out = handshake(timeout=30)
+            if out != "refused": print(f"   cycle {i}: unproven client was {out}!")
         except Exception as e:
             print(f"   cycle {i} failed: {e!r}"); break
         if i in (1, 10, 50, 100, 200, 400, k) or i % 100 == 0:
