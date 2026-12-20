@@ -60,8 +60,10 @@ pub enum Error {
     WrongSession,
     /// A contact pinned with a hybrid (post-quantum) identity presented a
     /// classic-only one, or the old classic key after a known upgrade: a
-    /// possible downgrade attack (SPEC §26.8). Always a hard refusal: never
-    /// let the user accept it or re-pin from it, unlike
+    /// possible downgrade attack (SPEC §26.8). Also returned when
+    /// [`crate::session::SessionOptions::require_post_quantum_ratchet`] is
+    /// set and the session would use the classic Double Ratchet. Always a
+    /// hard refusal: never let the user accept it or re-pin from it, unlike
     /// [`Error::IdentityChanged`].
     Downgrade,
     /// A contact's identity key is not the one pinned, and is not a valid

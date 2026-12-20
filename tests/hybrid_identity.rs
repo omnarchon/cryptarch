@@ -925,3 +925,33 @@ fn tree_head_signatures_are_hybrid_only_and_purpose_bound() {
     assert_eq!(log.public().verify(Purpose::SignedPreKey, b"tbs", &sig), Err(Error::InvalidSignature));
     assert_eq!(classic().sign_tree_head(b"tbs", &mut rng()).err(), Some(Error::InvalidKey));
 }
+
+/// A connection-challenge signature proves key possession for that purpose
+/// only: it never verifies as any other purpose (so a verifier who picks the
+/// challenge cannot harvest, say, a handshake or group-credential signature),
+/// is bound to its body, and classic identities cannot make it.
+#[test]
+fn connection_challenge_signature_is_domain_separated() {
+    use pqratchet::keys::Purpose;
+    let id = IdentityKeyPair::generate(&mut rng());
+    let body = b"challenge || verifier || prover";
+    let sig = id.sign_connection_challenge(body, &mut rng()).expect("sign");
+    id.public().verify(Purpose::ConnectionChallenge, body, &sig).expect("verifies for its own purpose");
+    for other in [
+        Purpose::SignedPreKey,
+        Purpose::KemPreKey,
+        Purpose::IdentityUpgrade,
+        Purpose::Initiator,
+        Purpose::GroupCredential,
+        Purpose::TransparencyTreeHead,
+        Purpose::SealedSenderKey,
+    ] {
+        assert!(id.public().verify(other, body, &sig).is_err(), "must not verify as {other:?}");
+    }
+    assert!(id.public().verify(Purpose::ConnectionChallenge, b"other body", &sig).is_err());
+    let other_id = IdentityKeyPair::generate(&mut rng());
+    assert!(other_id.public().verify(Purpose::ConnectionChallenge, body, &sig).is_err());
+    #[allow(deprecated)]
+    let classic = IdentityKeyPair::generate_classic(&mut rng());
+    assert_eq!(classic.sign_connection_challenge(body, &mut rng()).err(), Some(Error::InvalidKey));
+}

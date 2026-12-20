@@ -280,6 +280,42 @@ fn save_and_restore_mid_exchange() {
 
 /// Flipping the post-quantum flag of a prekey message makes Bob derive
 /// different keys: accept fails and no one-time prekey is used up.
+/// `require_post_quantum_ratchet` makes a responder refuse a classic-ratchet
+/// session itself (no `has_pq_ratchet` check needed), before any one-time
+/// prekey is touched; a post-quantum session is accepted, and an initiator
+/// that asks for it without `triple_ratchet` is refused.
+#[test]
+fn requiring_the_pq_ratchet_refuses_classic_sessions() {
+    let alice = IdentityKeyPair::generate(&mut rng());
+    let mut b = bob();
+    let strict = SessionOptions { require_post_quantum_ratchet: true, ..SessionOptions::default() };
+
+    let (_, classic_first) = Session::initiate(&alice, &b.upload.next_bundle(), b"classic", &mut rng()).expect("init");
+    let counts = (b.prekeys.one_time_prekey_count(), b.prekeys.kem_one_time_prekey_count());
+    assert_eq!(
+        Session::accept_with_options(&b.id, &mut b.prekeys, &classic_first, &strict, &mut rng()).err(),
+        Some(Error::Downgrade)
+    );
+    assert_eq!((b.prekeys.one_time_prekey_count(), b.prekeys.kem_one_time_prekey_count()), counts, "nothing consumed");
+    // The same message is fine for a responder that does not require it.
+    let (s, _) = Session::accept(&b.id, &mut b.prekeys, &classic_first, &mut rng()).expect("accept");
+    assert!(!s.has_pq_ratchet());
+
+    let pq = SessionOptions { triple_ratchet: true, require_post_quantum_ratchet: true, ..SessionOptions::default() };
+    let (_, pq_first) =
+        Session::initiate_with_options(&alice, &b.upload.next_bundle(), b"pq", &pq, &mut rng()).expect("init");
+    let (s, text) =
+        Session::accept_with_options(&b.id, &mut b.prekeys, &pq_first, &strict, &mut rng()).expect("accept");
+    assert!(s.has_pq_ratchet());
+    assert_eq!(text, b"pq");
+
+    let wrong = SessionOptions { require_post_quantum_ratchet: true, ..SessionOptions::default() };
+    assert_eq!(
+        Session::initiate_with_options(&alice, &b.upload.next_bundle(), b"x", &wrong, &mut rng()).err(),
+        Some(Error::Downgrade)
+    );
+}
+
 #[test]
 fn mode_flag_cannot_be_flipped() {
     let alice_id = IdentityKeyPair::generate(&mut rng());

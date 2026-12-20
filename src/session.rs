@@ -147,6 +147,14 @@ pub struct SessionOptions {
     /// [`Padding::is_exact`]), since its messages would show their exact
     /// length.
     pub require_padding: bool,
+    /// Refuse a session that does not run the post-quantum Triple Ratchet
+    /// ([`Error::Downgrade`]): on the responder's side for a prekey message
+    /// that starts a classic Double Ratchet session, on the initiator's side
+    /// if `triple_ratchet` is not set. Without this a responder accepts both
+    /// kinds, and an app that needs post-quantum protection must remember to
+    /// check [`Session::has_pq_ratchet`] after `accept`. The check runs
+    /// before any one-time prekey is touched, so a refusal changes nothing.
+    pub require_post_quantum_ratchet: bool,
     /// Responder only: the sender named by the sealed-sender envelope this
     /// prekey message came in ([`crate::sealed`]). If set, a prekey message
     /// from any other identity is refused with [`Error::SenderMismatch`].
@@ -331,8 +339,9 @@ impl Session {
     /// As [`Self::initiate`], plus [`Error::Downgrade`] /
     /// [`Error::IdentityChanged`] if the bundle's identity fails the pin
     /// check, [`Error::InvalidKey`] if `sign_initiator` is set for a classic
-    /// identity, and [`Error::Malformed`] for `triple_ratchet` without the
-    /// `experimental-spqr` feature.
+    /// identity, [`Error::Malformed`] for `triple_ratchet` without the
+    /// `experimental-spqr` feature, and [`Error::Downgrade`] if
+    /// `require_post_quantum_ratchet` is set without `triple_ratchet`.
     pub fn initiate_with_options<R: CryptoRng + ?Sized>(
         local: &IdentityKeyPair,
         bundle: &PreKeyBundle,
@@ -344,6 +353,9 @@ impl Session {
         #[cfg(not(feature = "experimental-spqr"))]
         if options.triple_ratchet {
             return Err(Error::Malformed);
+        }
+        if options.require_post_quantum_ratchet && !options.triple_ratchet {
+            return Err(Error::Downgrade);
         }
         let identity_check = check_pin(options, &bundle.identity)?;
         let padding = match options.padding {
@@ -502,7 +514,8 @@ impl Session {
     ///
     /// As [`Self::accept`], plus [`Error::Downgrade`] /
     /// [`Error::IdentityChanged`] if the sender's identity fails the pin
-    /// check, [`Error::InvalidSignature`] for a bad initiator signature or a
+    /// check (or, for `Downgrade`, the session is classic while
+    /// `require_post_quantum_ratchet` is set), [`Error::InvalidSignature`] for a bad initiator signature or a
     /// missing one when `require_initiator_signature` is set, and
     /// [`Error::Malformed`] if the message's wire version does not match
     /// the two identities. `prekeys` is unchanged on any error.
@@ -546,6 +559,9 @@ impl Session {
         }
         let identity_check = check_pin(options, &initial.identity)?;
         let padded = initial.padded;
+        if options.require_post_quantum_ratchet && !initial.triple_ratchet {
+            return Err(Error::Downgrade);
+        }
         if options.require_padding && (!padded || options.padding.is_some_and(|p| p.is_exact())) {
             return Err(Error::NotPadded);
         }
