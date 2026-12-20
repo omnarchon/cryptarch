@@ -1,10 +1,20 @@
 name: Bindings
 
 # Swift, Kotlin, C and WebAssembly bindings (bindings/, roadmap Phase 7).
+# Runs only when the bindings or the core crate change. macOS (the Swift job)
+# is free for a public repository; on a private one it costs ten times the
+# minutes, so run that job on main and on demand only.
 on:
+  pull_request:
+    paths: ["bindings/**", "src/**", "Cargo.toml", "Cargo.lock", ".github/workflows/bindings.yml"]
   push:
     branches: [main]
-  pull_request:
+    paths: ["bindings/**", "src/**", "Cargo.toml", "Cargo.lock", ".github/workflows/bindings.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -20,12 +30,15 @@ defaults:
 jobs:
   rust:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with: { components: "rustfmt,clippy", targets: wasm32-unknown-unknown }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with: { toolchain: stable, components: "rustfmt,clippy", targets: wasm32-unknown-unknown }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with: { save-if: "${{ github.ref == 'refs/heads/main' }}", workspaces: bindings }
       - run: cargo fmt --all --check
-      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo clippy -p pqratchet-embed --features uniffi --all-targets -- -D warnings
       - run: cargo clippy -p pqratchet-wasm --target wasm32-unknown-unknown -- -D warnings
       - run: cargo test
@@ -34,17 +47,24 @@ jobs:
 
   msrv:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with: { toolchain: "1.88" }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with: { save-if: "${{ github.ref == 'refs/heads/main' }}", workspaces: bindings, key: msrv }
       - run: cargo build -p pqratchet-embed -p pqratchet-c
 
   c:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with: { toolchain: stable }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with: { save-if: "${{ github.ref == 'refs/heads/main' }}", workspaces: bindings }
       - run: cargo install --locked cbindgen@0.29.4
       - name: Header is up to date
         run: ./c/generate-header.sh && git diff --exit-code c/include/pqratchet.h
@@ -52,15 +72,19 @@ jobs:
 
   kotlin:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with: { toolchain: stable }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with: { save-if: "${{ github.ref == 'refs/heads/main' }}", workspaces: bindings }
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with: { distribution: temurin, java-version: "21" }
       - name: Kotlin compiler and JNA
         run: |
           curl -sSfL -o /tmp/kc.zip https://github.com/JetBrains/kotlin/releases/download/v2.3.0/kotlin-compiler-2.3.0.zip
-          curl -sSfL -o /tmp/jna.jar https://repo1.maven.org/maven2/net/java/dev/jna/jna/5.17.0/jna-5.17.0.jar
+          curl -sSfL -o /tmp/jna.jar https://repo1.maven.org/maven2/net/java/dev/jna/5.17.0/jna-5.17.0.jar
           sha256sum -c - <<'SUMS'
           ea16ab1cab29d419bf41b60ecc0e305d449fa661d9c05fbcc5b2a6672505456a  /tmp/kc.zip
           b3a9408e7c51e08ef0e3bfcc08f443f6ec0f6191ba8cd7c18d53d2b22e5bdbc0  /tmp/jna.jar
@@ -68,20 +92,29 @@ jobs:
           unzip -q /tmp/kc.zip -d /tmp
       - run: KOTLINC=/tmp/kotlinc/bin/kotlinc JNA_JAR=/tmp/jna.jar ./kotlin/run.sh
 
+  # macOS: free here (public repository). On a private repository set
+  # `if: github.event_name != 'pull_request'` to keep it off every change.
   swift:
     runs-on: macos-latest
+    timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with: { toolchain: stable }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with: { save-if: "${{ github.ref == 'refs/heads/main' }}", workspaces: bindings }
       - run: ./swift/run.sh
 
   wasm:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with: { targets: wasm32-unknown-unknown }
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with: { toolchain: stable, targets: wasm32-unknown-unknown }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with: { save-if: "${{ github.ref == 'refs/heads/main' }}", workspaces: bindings }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: { node-version: "22" }
       - run: cargo install --locked wasm-bindgen-cli@0.2.130
       - run: ./wasm/build.sh
