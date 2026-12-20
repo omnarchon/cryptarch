@@ -67,6 +67,20 @@ pub enum GroupError {
     /// A [`crate::GroupConfig`] or the rules in a group's context are not
     /// valid (a zero limit, too many admins, or unreadable bytes).
     InvalidConfig,
+    /// A key package's MLS lifetime is not acceptable now. When adding: it
+    /// has less than [`crate::GroupClient::min_key_package_remaining_secs`]
+    /// left, has run out, or does not start yet. When processing a commit:
+    /// a key package it adds ran out by this member's clock before the
+    /// commit arrived. The group stays in its epoch. Unlike
+    /// [`GroupError::UnreadableCommit`] this names nobody to blame: the
+    /// committer may be honest and this member merely late, so an app should
+    /// not re-create the group without the committer on this error alone
+    /// (SPEC §28.3).
+    KeyPackageLifetime,
+    /// A key package belongs to a different identity than the one the caller
+    /// expected ([`crate::Group::add_expecting`]): the delivery service, or
+    /// whoever supplied it, handed out someone else's.
+    UnexpectedIdentity,
     /// The delivery service refused the operation.
     Delivery(String),
     /// An error inside OpenMLS, with its description.
@@ -93,6 +107,10 @@ impl fmt::Display for GroupError {
             GroupError::NotAuthorized => f.write_str("the group's policy does not allow this member to do that"),
             GroupError::LimitExceeded(what) => write!(f, "group limit exceeded: {what}"),
             GroupError::InvalidConfig => f.write_str("invalid group configuration"),
+            GroupError::KeyPackageLifetime => f.write_str("a key package's lifetime is too short or has run out"),
+            GroupError::UnexpectedIdentity => {
+                f.write_str("a key package belongs to a different identity than expected")
+            }
             GroupError::Delivery(e) => write!(f, "delivery service: {e}"),
             GroupError::Mls(e) => write!(f, "MLS: {e}"),
         }

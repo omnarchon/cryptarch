@@ -12,6 +12,10 @@ use crate::credential;
 use crate::error::{GroupError, Result, mls};
 use crate::suite::GroupSuite;
 
+/// Default for [`GroupClient::min_key_package_remaining_secs`]: 7 days, the
+/// grace receivers give an expired credential ([`credential::RECEIVER_EXPIRY_GRACE`]).
+pub const DEFAULT_MIN_KEY_PACKAGE_REMAINING_SECS: u64 = credential::RECEIVER_EXPIRY_GRACE;
+
 /// One device taking part in group chats.
 ///
 /// Holds the user's hybrid pqratchet identity, an MLS leaf signature key
@@ -21,6 +25,26 @@ use crate::suite::GroupSuite;
 ///
 /// The key store is in memory; persisting group state across restarts is
 /// not implemented yet (SPEC §28.8).
+///
+/// # What this client does not wipe or protect
+///
+/// * **The key store never wipes secrets.** OpenMLS's in-memory store keeps
+///   leaf signing keys, key-package private keys and epoch secrets as plain
+///   serialised bytes in a hash map. Overwriting or deleting an entry, and
+///   [`Group::forget`](crate::Group::forget), drop the old bytes without
+///   wiping them, so a later reader of this process's memory (a crash dump,
+///   swap, a memory-disclosure bug elsewhere in the app) can recover old
+///   epoch secrets. The 1:1 protocol's types wipe themselves on drop; groups
+///   do not yet. Treat a device that is lost or compromised as having
+///   exposed every group it was in.
+/// * **Randomness is a userspace generator seeded once.** OpenMLS's RustCrypto
+///   provider draws group keys, HPKE ephemerals and ids from a ChaCha20
+///   generator seeded from the operating system when the client is created
+///   and never reseeded. A `fork()` (or a restored virtual-machine
+///   snapshot) after creation gives the parent and child the same
+///   stream. Create each `GroupClient` in the process that will use it, after
+///   any fork. (The 1:1 protocol asks the operating system on every call and
+///   is not affected.)
 pub struct GroupClient {
     identity: IdentityKeyPair,
     suite: GroupSuite,
@@ -33,6 +57,9 @@ pub struct GroupClient {
     /// Earlier leaf signing keys, still needed to sign in groups whose leaf
     /// has not been moved to the current key yet (SPEC §28.3).
     retired: Vec<SignatureKeyPair>,
+    /// How much MLS lifetime a key package must have left to be added
+    /// ([`Self::min_key_package_remaining_secs`]).
+    min_key_package_remaining: u64,
 }
 
 impl fmt::Debug for GroupClient {
@@ -78,7 +105,32 @@ impl GroupClient {
             credential,
             not_after,
             retired: Vec::new(),
+            min_key_package_remaining: DEFAULT_MIN_KEY_PACKAGE_REMAINING_SECS,
         })
+    }
+
+    /// The least MLS lifetime, in seconds, a key package must have left for
+    /// [`Group::add`](crate::Group::add) to accept it. Default
+    /// [`DEFAULT_MIN_KEY_PACKAGE_REMAINING_SECS`] (7 days, the same grace
+    /// receivers give a credential, SPEC §28.3).
+    ///
+    /// OpenMLS checks a key package's lifetime against each receiver's exact
+    /// clock when it processes the Add, and offers no tolerance. A key
+    /// package that is about to expire would split off every member who
+    /// processes the commit late, so the member making the commit refuses
+    /// one without enough margin ([`GroupError::KeyPackageLifetime`]). A
+    /// plain-OpenMLS member can still add one; its commit is then refused by
+    /// the receivers who see it late, with the same error.
+    pub fn min_key_package_remaining_secs(&self) -> u64 {
+        self.min_key_package_remaining
+    }
+
+    /// Change [`Self::min_key_package_remaining_secs`]. `0` only requires
+    /// that the key package has not run out. Lowering it trades the risk of
+    /// splitting off members who are offline longer than the margin for being
+    /// able to add key packages with short lifetimes.
+    pub fn set_min_key_package_remaining_secs(&mut self, secs: u64) {
+        self.min_key_package_remaining = secs;
     }
 
     fn make_signer(

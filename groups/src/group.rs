@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use openmls::prelude::hash_ref::ProposalRef;
 use openmls::prelude::tls_codec::{Deserialize as _, Serialize as _};
 use openmls::prelude::*;
+use openmls_traits::storage::StorageProvider as _;
 use pqratchet::IdentityKey;
 use sha2::{Digest, Sha256};
 
@@ -254,7 +255,17 @@ impl Group {
     ///
     /// [`GroupError::Malformed`] if the bytes are not a Welcome,
     /// [`GroupError::WrongCipherSuite`], [`GroupError::InvalidCredential`],
-    /// or [`GroupError::Mls`] (for example, no matching key package).
+    /// [`GroupError::NotAuthorized`] if the member who made the Welcome
+    /// had no right to add (an admins-only group), [`GroupError::LimitExceeded`]
+    /// if the group is over its own size limit, or [`GroupError::Mls`] (for
+    /// example, no matching key package).
+    ///
+    /// The join does **not** check the MLS lifetime of the leaves already in
+    /// the group: a member who has been idle for longer than its key package
+    /// lived must not stop everyone else from joining. Those leaves are
+    /// judged by their pqratchet credentials like every other existing leaf
+    /// (SPEC §28.3). The member who made the Welcome is checked against the
+    /// group's rules, as every commit is.
     pub fn join(client: &GroupClient, welcome: &[u8]) -> Result<Self> {
         let msg = MlsMessageIn::tls_deserialize_exact(welcome).map_err(|_| GroupError::Malformed)?;
         let MlsMessageBodyIn::Welcome(welcome) = msg.extract() else {
@@ -263,27 +274,65 @@ impl Group {
         if welcome.ciphersuite() != client.suite().ciphersuite() {
             return Err(GroupError::WrongCipherSuite);
         }
+        // Save only what a failed attempt can delete: the key packages the
+        // Welcome names (it deletes them as soon as it finds them). Copying
+        // the whole key store for every Welcome would let junk Welcomes cost
+        // the size of the store each, and a restore that re-inserted
+        // "whatever is missing" could undo a deletion another operation
+        // meant (SPEC §28.8).
         let storage = client.provider.storage();
-        let before = storage.values.read().map(|v| v.clone()).unwrap_or_default();
+        let saved: Vec<_> = welcome
+            .secrets()
+            .iter()
+            .filter_map(|egs| {
+                let reference = egs.new_member();
+                let bundle = storage.key_package::<_, KeyPackageBundle>(&reference).ok().flatten()?;
+                Some((reference, bundle))
+            })
+            .collect();
         let joined = Self::join_welcome(client, welcome);
-        if joined.is_err()
-            && let Ok(mut now) = storage.values.write()
-        {
-            // Put back what the failed attempt deleted (the key package and
-            // its private keys); never overwrite anything that is there.
-            for (key, value) in before {
-                now.entry(key).or_insert(value);
+        if joined.is_err() {
+            for (reference, bundle) in &saved {
+                // Best effort: if the store refuses, the join error is what
+                // the caller needs to see.
+                let _ = storage.write_key_package(reference, bundle);
             }
         }
         joined
     }
 
     fn join_welcome(client: &GroupClient, welcome: Welcome) -> Result<Self> {
-        let staged = StagedWelcome::new_from_welcome(&client.provider, &join_config(), welcome, None).map_err(mls)?;
+        // OpenMLS would check the MLS lifetime of every leaf in the tree that
+        // was never updated against *this* member's exact clock. That refuses
+        // a group because some other member has been idle for longer than its
+        // key package lived (84 days by default), which blocks every later
+        // join with nobody at fault. Who is in the tree is judged by the
+        // pqratchet credential of each leaf, below, exactly as for every
+        // other receiver (SPEC §28.3): a leaf already in the group is never
+        // refused for its age. The key packages *this* crate adds are bounded
+        // when they are added ([`GroupClient::min_key_package_remaining_secs`]).
+        let staged = StagedWelcome::build_from_welcome(&client.provider, &join_config(), welcome)
+            .map_err(mls)?
+            .skip_lifetime_validation()
+            .build()
+            .map_err(mls)?;
         let rules = rules_of(staged.group_context().extensions())?;
         let mut verified = Verified::default();
         for m in staged.members() {
             verified.check(client.suite(), &m.credential, &m.signature_key, Use::Existing)?;
+        }
+        // The part of `vet` a joiner can run: the member who made the
+        // Welcome must have had the right to add, and the group must fit its
+        // own size limit. Without this, a member without add rights (using
+        // plain OpenMLS) could welcome someone into an epoch nobody else is
+        // in, and the joiner would believe it had joined the real group.
+        let adder = {
+            let leaf = staged.welcome_sender().map_err(mls)?;
+            verified.check(client.suite(), leaf.credential(), leaf.signature_key().as_slice(), Use::Existing)?
+        };
+        rules.authorize(&adder, Action::Add)?;
+        if staged.members().count() > rules.limits.max_members as usize {
+            return Err(GroupError::LimitExceeded("members"));
         }
         let mls = staged.into_group(&client.provider).map_err(mls)?;
         Ok(Self { mls, suite: client.suite(), verified, rules })
@@ -392,32 +441,79 @@ impl Group {
     }
 
     /// Add the devices whose key packages are given. Each key package must
-    /// verify (MLS signature and lifetime), use the group's suite, and
-    /// carry a valid, unexpired group credential. Pending proposals from
-    /// other members are **not** included; see
+    /// verify (MLS signature), use the group's suite, carry a valid,
+    /// unexpired group credential, and have at least
+    /// [`GroupClient::min_key_package_remaining_secs`] of MLS lifetime left.
+    /// Pending proposals from other members are **not** included; see
     /// [`Group::commit_pending_proposals`].
+    ///
+    /// **This adds whoever the key packages belong to.** If a key package
+    /// came from a delivery service (or anyone else you do not fully trust to
+    /// hand out the right one), a hostile source can answer with a key package
+    /// of an identity it controls and so join the group. When you know whom
+    /// you mean to add, use [`Group::add_expecting`], which refuses anyone
+    /// else; otherwise compare [`CommitOutput::added`] with what you asked for
+    /// before you publish the commit.
     ///
     /// # Errors
     ///
     /// [`GroupError::Malformed`], [`GroupError::WrongCipherSuite`],
     /// [`GroupError::InvalidCredential`], [`GroupError::CredentialExpired`],
-    /// [`GroupError::PendingCommit`], or [`GroupError::Mls`].
+    /// [`GroupError::KeyPackageLifetime`], [`GroupError::PendingCommit`], or
+    /// [`GroupError::Mls`].
     pub fn add(&mut self, client: &GroupClient, key_packages: &[Vec<u8>]) -> Result<CommitOutput> {
+        self.add_checked(client, key_packages, None)
+    }
+
+    /// [`Group::add`], but only if the key packages belong to exactly the
+    /// identities you meant: `expected[i]` is the identity key package `i`
+    /// must carry. Use it whenever you fetched the key packages for known
+    /// people from a delivery service, so a service that swaps one for its
+    /// own cannot join the group.
+    ///
+    /// # Errors
+    ///
+    /// [`GroupError::UnexpectedIdentity`] if the lists differ in length or a
+    /// key package belongs to someone else (nothing is staged), otherwise as
+    /// [`Group::add`].
+    pub fn add_expecting(
+        &mut self,
+        client: &GroupClient,
+        key_packages: &[Vec<u8>],
+        expected: &[IdentityKey],
+    ) -> Result<CommitOutput> {
+        if key_packages.len() != expected.len() {
+            return Err(GroupError::UnexpectedIdentity);
+        }
+        self.add_checked(client, key_packages, Some(expected))
+    }
+
+    fn add_checked(
+        &mut self,
+        client: &GroupClient,
+        key_packages: &[Vec<u8>],
+        expected: Option<&[IdentityKey]>,
+    ) -> Result<CommitOutput> {
         self.no_pending()?;
         let mut kps = Vec::with_capacity(key_packages.len());
-        for bytes in key_packages {
+        for (i, bytes) in key_packages.iter().enumerate() {
             let msg = MlsMessageIn::tls_deserialize_exact(bytes.as_slice()).map_err(|_| GroupError::Malformed)?;
             let MlsMessageBodyIn::KeyPackage(kp_in) = msg.extract() else {
                 return Err(GroupError::Malformed);
             };
-            let kp = kp_in
-                .validate(client.provider.crypto(), ProtocolVersion::Mls10)
-                .map_err(|_| GroupError::InvalidCredential)?;
+            let kp = kp_in.validate(client.provider.crypto(), ProtocolVersion::Mls10).map_err(|e| match e {
+                KeyPackageVerifyError::LifetimeError(_) => GroupError::KeyPackageLifetime,
+                _ => GroupError::InvalidCredential,
+            })?;
             if kp.ciphersuite() != self.suite.ciphersuite() {
                 return Err(GroupError::WrongCipherSuite);
             }
+            check_key_package_lifetime(&kp, client.min_key_package_remaining_secs())?;
             let leaf = kp.leaf_node();
-            self.check_leaf(leaf.credential(), leaf.signature_key().as_slice(), Use::NewLeaf)?;
+            let identity = self.check_leaf(leaf.credential(), leaf.signature_key().as_slice(), Use::NewLeaf)?;
+            if expected.is_some_and(|e| e[i] != identity) {
+                return Err(GroupError::UnexpectedIdentity);
+            }
             kps.push(kp);
         }
         if kps.is_empty() {
@@ -484,7 +580,9 @@ impl Group {
     ///
     /// # Errors
     ///
-    /// [`GroupError::PendingCommit`] or [`GroupError::Mls`].
+    /// [`GroupError::PendingCommit`], [`GroupError::KeyPackageLifetime`] (a
+    /// proposed key package has run out or too little is left; the proposal is
+    /// dropped), [`GroupError::CredentialExpired`], or [`GroupError::Mls`].
     pub fn commit_pending_proposals(&mut self, client: &GroupClient) -> Result<CommitOutput> {
         self.no_pending()?;
         self.commit(client, Vec::new(), Vec::new(), true, false)
@@ -511,16 +609,18 @@ impl Group {
         // Adds swept in from pending proposals are ours to vouch for now:
         // check them before staging anything.
         if consume_proposals {
-            let pending: Vec<(ProposalRef, Credential, Vec<u8>)> = self
+            let pending: Vec<(ProposalRef, Credential, Vec<u8>, Result<()>)> = self
                 .mls
                 .pending_proposals()
                 .filter_map(|q| match q.proposal() {
                     Proposal::Add(a) => {
-                        let l = a.key_package().leaf_node();
+                        let kp = a.key_package();
+                        let l = kp.leaf_node();
                         Some((
                             q.proposal_reference_ref().clone(),
                             l.credential().clone(),
                             l.signature_key().as_slice().to_vec(),
+                            check_key_package_lifetime(kp, client.min_key_package_remaining_secs()),
                         ))
                     }
                     _ => None,
@@ -530,8 +630,8 @@ impl Group {
             // proposed can never be committed by anyone: drop it from the
             // store so it does not block sending, and report the first error.
             let mut first_err = None;
-            for (r, c, k) in pending {
-                if let Err(e) = self.check_leaf(&c, &k, Use::NewLeaf) {
+            for (r, c, k, lifetime) in pending {
+                if let Err(e) = lifetime.and_then(|()| self.check_leaf(&c, &k, Use::NewLeaf).map(|_| ())) {
                     let _ = self.mls.remove_pending_proposal(client.provider.storage(), &r);
                     first_err.get_or_insert(e);
                 }
@@ -675,6 +775,9 @@ impl Group {
     ///
     /// [`GroupError::Malformed`], [`GroupError::WrongGroup`],
     /// [`GroupError::CannotDecrypt`], [`GroupError::CommitRefused`],
+    /// [`GroupError::KeyPackageLifetime`] (a key package the commit adds ran
+    /// out by this member's clock before the commit arrived: the group stays
+    /// in its epoch and nobody is to blame, see the error's documentation),
     /// [`GroupError::InvalidCredential`], [`GroupError::IdentityChanged`],
     /// [`GroupError::UnsupportedProposal`], or [`GroupError::Mls`].
     pub fn process(&mut self, client: &GroupClient, message: &[u8]) -> Result<GroupEvent> {
@@ -689,6 +792,12 @@ impl Group {
         // is stuck and there is nobody to blame (SPEC §28.4).
         let current_commit = pm.content_type() == ContentType::Commit && pm.epoch() == self.mls.epoch();
         let processed = self.mls.process_message(&client.provider, pm).map_err(|e| match e {
+            // A key package the commit adds ran out by this member's clock
+            // before the commit arrived: late delivery, not a forged commit,
+            // and not necessarily the committer's fault.
+            ProcessMessageError::ValidationError(ValidationError::KeyPackageVerifyError(
+                KeyPackageVerifyError::LifetimeError(_),
+            )) => GroupError::KeyPackageLifetime,
             ProcessMessageError::ValidationError(_) if current_commit => GroupError::UnreadableCommit,
             ProcessMessageError::ValidationError(_) => GroupError::CannotDecrypt,
             other => mls(other),
@@ -703,9 +812,20 @@ impl Group {
         let sender_cred = processed.credential().clone();
         let sender = self.verified.sender(&sender_cred)?;
         let msg_epoch = processed.epoch().as_u64();
+        let sender_leaf = match processed.sender() {
+            Sender::Member(i) => Some(*i),
+            _ => None,
+        };
         match processed.into_content() {
             ProcessedMessageContent::ApplicationMessage(app) => {
-                let sender_removed = !self.mls.members().any(|m| m.credential == sender_cred);
+                // Removed means the leaf that sent it is gone or now belongs
+                // to someone else. Comparing credentials would call a member
+                // "removed" after it rotated its signer (a new leaf key and
+                // credential, the same member and identity).
+                let sender_removed = match sender_leaf.and_then(|i| self.mls.member_at(i)) {
+                    Some(m) => self.verified.sender(&m.credential).map_or(true, |now| now != sender),
+                    None => true,
+                };
                 Ok(GroupEvent::Message { sender, plaintext: app.into_bytes(), epoch: msg_epoch, sender_removed })
             }
             ProcessedMessageContent::ProposalMessage(queued) => {
@@ -852,6 +972,19 @@ impl Group {
             _ => Err(GroupError::UnsupportedProposal),
         }
     }
+}
+
+/// Whether a key package's MLS lifetime lets this member add it: already
+/// valid, and with at least `min_remaining_secs` left, so that members who
+/// process the commit a little late (OpenMLS checks each receiver's exact
+/// clock, with no tolerance) do not refuse it and split off.
+fn check_key_package_lifetime(kp: &KeyPackage, min_remaining_secs: u64) -> Result<()> {
+    let lifetime = kp.life_time();
+    let now = credential::now();
+    if lifetime.not_before() > now || lifetime.not_after() < now.saturating_add(min_remaining_secs.max(1)) {
+        return Err(GroupError::KeyPackageLifetime);
+    }
+    Ok(())
 }
 
 /// Leaves this member has verified.

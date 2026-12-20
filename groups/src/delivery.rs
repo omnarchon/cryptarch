@@ -46,6 +46,13 @@ pub trait DeliveryService {
 
     /// Take (and delete) one of `owner`'s key packages.
     ///
+    /// **The caller must not trust the answer to be `owner`'s.** The
+    /// service is the adversary the rest of this crate defends against, and
+    /// it can answer with a key package of an identity it controls.
+    /// [`crate::Group::add`] adds whoever the key package belongs to; when you
+    /// asked for a particular person, add with
+    /// [`crate::Group::add_expecting`], which refuses anyone else.
+    ///
     /// # Errors
     ///
     /// [`GroupError::Delivery`] if there is none or the service fails.
@@ -63,8 +70,17 @@ pub trait DeliveryService {
     /// member, and only if every secret names a key package *it* published
     /// that no earlier Welcome has used, whose owner is one of the
     /// identities the committer addressed, and every addressed identity owns
-    /// one of them. Otherwise any device could fill any identity's Welcome
-    /// inbox with junk. [`MemoryConnection`] does this ([`welcome_is_for`]).
+    /// one of them. [`MemoryConnection`] does this ([`welcome_is_for`]).
+    ///
+    /// This is a **limit, not a wall**. It stops a device from addressing a
+    /// Welcome to key packages it never obtained, but a device can found a
+    /// throwaway group of its own, fetch a victim's key package, and attach a
+    /// corrupted Welcome that names it: the service cannot read the Welcome,
+    /// so it delivers it. That costs the sender one fetched key package per
+    /// junk Welcome and costs the victim that key package (the genuine
+    /// invitation must then use another one). Rate-limit key-package fetches
+    /// per requester, cap the size of a Welcome, and keep last-resort key
+    /// packages available (SPEC §28.8 items 5 and 12).
     ///
     /// The service cannot read commits, so it cannot tell a valid one from
     /// one members will refuse; a commit that members refuse leaves them in
@@ -96,10 +112,51 @@ pub trait DeliveryService {
 
     /// Forward an application message (or proposal) to the other members.
     ///
+    /// **A commit must never be forwarded through this method.** Commits go
+    /// through [`DeliveryService::submit_commit`], which accepts exactly one
+    /// per epoch. A service that forwards a commit here lets a member move
+    /// the group to the next epoch behind its back: every member merges it, the
+    /// service still waits for a commit in the old epoch and answers
+    /// [`CommitDecision::Rejected`] to every honest commit from then on, so
+    /// nobody can be removed and no error names anyone. The service cannot read
+    /// a commit, but it can see that a `PrivateMessage` is one: the content
+    /// type is in the header and is bound by the AEAD, so a member cannot
+    /// relabel a commit as an application message without every receiver
+    /// failing to decrypt it. Refuse such a message ([`is_commit_message`]).
+    ///
     /// # Errors
     ///
-    /// [`GroupError::Delivery`] if the service fails.
+    /// [`GroupError::Delivery`] if the service refuses or fails.
     fn send(&mut self, group_id: &[u8], message: &[u8]) -> Result<()>;
+
+    /// Take the oldest Welcome waiting for **this connection's own
+    /// identity** (never anyone else's), if there is one. The receive side
+    /// needs the same authentication as the send side: a service that lets
+    /// any caller take any identity's Welcome lets one user stop another from
+    /// ever joining. The default refuses; [`MemoryConnection`] implements it.
+    ///
+    /// # Errors
+    ///
+    /// [`GroupError::Delivery`] if the service fails or does not implement
+    /// the receive side.
+    fn fetch_welcome(&mut self) -> Result<Option<Vec<u8>>> {
+        Err(GroupError::Delivery("receive side not implemented".into()))
+    }
+
+    /// The messages of `group_id` after `*cursor` that this connection's
+    /// device did not send itself, in order; advances the cursor. Only a
+    /// member of the group may read its log (a reader who is not a member
+    /// gets ciphertext it cannot read, but also learns who talks when and how
+    /// much). The default refuses; [`MemoryConnection`] implements it.
+    ///
+    /// # Errors
+    ///
+    /// [`GroupError::Delivery`] if this device is not a member of the group,
+    /// or the service fails or does not implement the receive side.
+    fn fetch_messages(&mut self, group_id: &[u8], cursor: &mut usize) -> Result<Vec<Vec<u8>>> {
+        let _ = (group_id, cursor);
+        Err(GroupError::Delivery("receive side not implemented".into()))
+    }
 }
 
 /// What a device holds to log in to a [`MemoryDeliveryService`]: its device
@@ -294,6 +351,11 @@ impl MemoryDeliveryService {
 
     /// Messages in `group_id` after `*cursor` not sent by `reader`, in
     /// order. Advances the cursor.
+    ///
+    /// **Unauthenticated: a test convenience.** It names the reader and
+    /// takes no login, so anyone can read any group's ciphertext log. Over
+    /// a connection use [`DeliveryService::fetch_messages`], which only a
+    /// member's authenticated device may call.
     pub fn fetch(&self, group_id: &[u8], reader: &[u8], cursor: &mut usize) -> Vec<Vec<u8>> {
         let Some(log) = self.groups.get(group_id) else {
             return Vec::new();
@@ -308,6 +370,11 @@ impl MemoryDeliveryService {
     }
 
     /// Take the oldest Welcome waiting for `identity`.
+    ///
+    /// **Unauthenticated: a test convenience.** Anyone can take anyone's
+    /// Welcome, so the invitee never joins. Over a connection use
+    /// [`DeliveryService::fetch_welcome`], which serves only the connection's
+    /// own identity.
     pub fn fetch_welcome(&mut self, identity: &IdentityKey) -> Option<Vec<u8>> {
         self.welcomes.get_mut(&identity.to_bytes())?.pop_front().map(|w| w.to_vec())
     }
@@ -409,7 +476,13 @@ impl DeliveryService for MemoryConnection<'_> {
         let sender = &self.device;
         // The first commit to an unknown group founds it, with its
         // committer as the only member. Only then: a group whose member
-        // list is empty later (everyone removed) is not up for grabs.
+        // list is empty later (everyone removed) is not up for grabs. A
+        // group founded by this crate starts at epoch 0, so a first commit
+        // that names any other epoch is refused (its header is not
+        // authenticated to the server: it could otherwise pick any epoch).
+        if !self.service.groups.contains_key(group_id) && epoch != 0 {
+            return Err(GroupError::Delivery("a new group's first commit is for epoch 0".into()));
+        }
         let log = self.service.groups.entry(group_id.to_vec()).or_insert_with(|| GroupLog {
             next_epoch: epoch,
             entries: Vec::new(),
@@ -421,7 +494,7 @@ impl DeliveryService for MemoryConnection<'_> {
         if epoch != log.next_epoch {
             return Ok(CommitDecision::Rejected);
         }
-        log.next_epoch += 1;
+        log.next_epoch = log.next_epoch.checked_add(1).ok_or_else(|| GroupError::Delivery("epoch overflow".into()))?;
         log.entries.push((sender.clone(), commit.to_vec()));
         if let Some((to, w)) = welcome {
             for r in welcome_recipients(w).unwrap_or_default() {
@@ -438,6 +511,12 @@ impl DeliveryService for MemoryConnection<'_> {
     }
 
     fn send(&mut self, group_id: &[u8], message: &[u8]) -> Result<()> {
+        // A commit must go through `submit_commit`, which takes one per
+        // epoch. Forwarding it here would let a member advance the group's
+        // epoch behind the service's back and freeze every honest commit.
+        if is_commit_message(message) {
+            return Err(GroupError::Delivery("commits must be submitted with submit_commit".into()));
+        }
         // Same check as for commits: only members append to the log, and a
         // message never creates a group.
         match self.service.groups.get_mut(group_id) {
@@ -446,6 +525,26 @@ impl DeliveryService for MemoryConnection<'_> {
                 Ok(())
             }
             _ => Err(GroupError::Delivery("sender is not a member of this group".into())),
+        }
+    }
+
+    fn fetch_welcome(&mut self) -> Result<Option<Vec<u8>>> {
+        // Only this connection's own identity's inbox.
+        Ok(self.service.welcomes.get_mut(&self.identity.to_bytes()).and_then(VecDeque::pop_front).map(|w| w.to_vec()))
+    }
+
+    fn fetch_messages(&mut self, group_id: &[u8], cursor: &mut usize) -> Result<Vec<Vec<u8>>> {
+        match self.service.groups.get(group_id) {
+            Some(log) if log.members.contains(&self.device) => {
+                let out = log.entries[(*cursor).min(log.entries.len())..]
+                    .iter()
+                    .filter(|(s, _)| *s != self.device)
+                    .map(|(_, m)| m.clone())
+                    .collect();
+                *cursor = log.entries.len();
+                Ok(out)
+            }
+            _ => Err(GroupError::Delivery("device is not a member of this group".into())),
         }
     }
 }
@@ -518,6 +617,25 @@ pub fn welcome_is_for(published: &[(Vec<u8>, IdentityKey, bool)], to: &[Identity
         covered[i] = true;
     }
     covered.iter().all(|c| *c)
+}
+
+/// Whether `bytes` are an MLS `PrivateMessage` carrying a commit, for any
+/// group and epoch. A service must refuse these in
+/// [`DeliveryService::send`] (they belong to
+/// [`DeliveryService::submit_commit`]): the content type is part of the
+/// header and of the AEAD's associated data, so a member cannot relabel a
+/// commit as an application message without every receiver failing to
+/// decrypt it.
+pub fn is_commit_message(bytes: &[u8]) -> bool {
+    use openmls::prelude::tls_codec::Deserialize as _;
+    use openmls::prelude::{ContentType, MlsMessageBodyIn, MlsMessageIn};
+    let Ok(msg) = MlsMessageIn::tls_deserialize_exact(bytes) else {
+        return false;
+    };
+    match msg.extract() {
+        MlsMessageBodyIn::PrivateMessage(pm) => pm.content_type() == ContentType::Commit,
+        _ => false,
+    }
 }
 
 /// Whether `bytes` are an MLS `PrivateMessage` carrying a commit for

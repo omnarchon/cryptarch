@@ -41,14 +41,17 @@
 //! // Bob publishes a key package; only his own login may do so.
 //! ds.connect(&bob_login)?.publish_key_package(bob.identity(), bob.key_package()?)?;
 //!
-//! // Alice starts a group and adds Bob.
+//! // Alice starts a group and adds Bob. The key package comes from the
+//! // server, which is the adversary: `add_expecting` refuses it unless it
+//! // really belongs to Bob (plain `add` would add whoever it names).
 //! let mut a = Group::create(&alice)?;
-//! let kp = ds.fetch_key_package(bob.identity())?;
-//! let commit = a.add(&alice, &[kp])?;
+//! let kp = ds.connect(&alice_login)?.fetch_key_package(bob.identity())?;
+//! let commit = a.add_expecting(&alice, &[kp], &[bob.identity().clone()])?;
 //! a.publish_commit(&alice, &mut ds.connect(&alice_login)?, &commit)?;
 //!
-//! // Bob joins from the Welcome.
-//! let welcome = ds.fetch_welcome(bob.identity()).expect("welcome");
+//! // Bob joins from the Welcome (a connection serves only its own
+//! // identity's Welcomes).
+//! let welcome = ds.connect(&bob_login)?.fetch_welcome()?.expect("welcome");
 //! let mut b = Group::join(&bob, &welcome)?;
 //! // The server lets Bob's (already registered) device post to the group.
 //! ds.add_member(b.group_id(), bob.device_id())?;
