@@ -128,6 +128,16 @@ handshake-only tests and should not be used by applications.
   so an alias would be a second valid encoding of the same handshake with a
   different `handshake_id`, defeating the replay cache of §8 / §15
   (security review, December 2026, finding F1).
+* `EK_A` must also lie in the **prime-order subgroup** (checked with
+  `dh::PublicKey::is_torsion_free`, one scalar multiplication). Every X25519
+  private key is a multiple of 8, so adding a point of order 2, 4 or 8 to
+  `EK_A` gives another canonical encoding with identical DH results; in v1
+  the KDF input has no transcript, so such an alias decrypted and carried a
+  different `handshake_id`, again defeating the replay cache (eight
+  encodings per message, also for the v1 Triple Ratchet; v2 is protected by
+  the transcript hash). An honest key always passes. Regression test:
+  `small_order_aliases_of_the_ephemeral_key_are_refused` (AI pre-audit,
+  December 2026).
 
 ## 8. Open questions for review
 
@@ -222,14 +232,22 @@ like case 3 with an unknown key; it fails as `Decrypt`, not
   limit → `TooManySkippedMessages`, nothing changed. Only the new chain's
   keys are needed to read the message, so the old chain's keys are derived
   after it authenticates (its limit is checked first): an unauthenticated
-  message can cause at most `max_skip` chain steps, plus up to `max_skip`
-  SPQR steps in post-quantum sessions (security review F3). Lowering
-  `max_skip` lowers this cost proportionally.
+  message can cause at most `max_skip` chain steps, plus up to 2 x `max_skip`
+  SPQR steps in post-quantum sessions (the SPQR counter runs across a DH
+  step, so one gap can span the end of the old chain and the start of the
+  new one, the same total the Double Ratchet accepts across one step) and,
+  when the header moves the key exchange, one ML-KEM operation (tens of
+  microseconds) (security review F3). Measured on one core, rejecting such a
+  forged packet costs roughly 0.25 to 1 ms against about 5 microseconds for
+  an honest message; nothing is stored. Lowering `max_skip` lowers this cost
+  proportionally; rate-limit per peer.
 * `max_skipped_keys` [2000]: most stored by one ratchet. When over, the
   oldest keys are deleted first. A post-quantum session has a second cache
   under the same limit (§20), so it holds at most twice this many.
-* `max_chain_age` [5]: keys from a receiving chain are deleted once that
-  many newer receiving chains exist (one per change of direction by the
+* `max_chain_age` [5]: keys from a receiving chain are kept while at most
+  that many newer receiving chains exist and deleted when one more starts
+  (the key of a chain 5 changes of direction old is still held, at 6 it is
+  gone) (one per change of direction by the
   other side). Event-based, not time-based, as the spec prefers.
 
 Deletion and wiping:
@@ -263,8 +281,9 @@ Parsing is strict: exact field sizes, no trailing bytes, unknown flag bits
 rejected (`Malformed`), unknown version rejected (`UnsupportedVersion`).
 Parsers do not panic and allocate at most the input size (fuzzed, §17).
 
-**Ratchet message, kind `0x02`** (66 + plaintext bytes for a 0-byte body is
-not allowed; minimum ciphertext is the 16-byte tag):
+**Ratchet message, kind `0x02`** (62 + plaintext bytes, measured: 2 + 40 header
++ 4 + the ciphertext, whose minimum is the 16-byte tag; a 0-byte body is a
+62-byte message):
 
 | Field | Size |
 |-------|------|
@@ -369,7 +388,15 @@ a key.
 
 AEAD key and nonce = HKDF-SHA-256(salt = salt, IKM = storage key,
 info = `pqratchet_Storage_v1`), 32 + 12 bytes. AD = the first 38 bytes.
-A fresh salt per blob means no (key, nonce) pair repeats. State buffers are
+A fresh salt per blob means no (key, nonce) pair repeats **provided the
+caller's RNG does not repeat**: the salt is the only per-blob input, so two
+blobs sealed with the same salt share a keystream and a Poly1305 key (the
+XOR of the states leaks and a blob can be forged). Pass the operating
+system's RNG (the bindings do); never a seeded or restored RNG. The same
+assumption holds for every ephemeral key and restore salt in the protocol.
+A blob is not bound to a contact or slot (it decrypts wherever the storage
+key and format match), and import trusts the limits inside it (`max_skip`,
+epoch); the storage key is the only authentication. State buffers are
 sized exactly and wiped after use. Decrypted state is parsed strictly
 (counts checked against remaining bytes, duplicate ids rejected,
 `skipped.len() ≤ max_skipped_keys`).
@@ -777,6 +804,12 @@ Enc(IK)          = 0x01 || pk_ed                      (classic, 33 bytes)
                  | 0x02 || pk_ml || pk_ed             (hybrid, 1985 bytes)
 ```
 
+* Encodings are not unique per secret: an Ed25519 public key has seven
+  small-order aliases and about 20 non-canonical low-y encodings that are
+  accepted (only `is_weak` is checked). They give different `Enc(IK)`, safety
+  numbers and pins, but cannot be used to impersonate: swapping `IK_A` for an
+  alias gives `Decrypt`, and signatures cover the key bytes. Treat the encoded
+  identity, not the secret, as the identity.
 * The X25519 key used in PQXDH's DH1 / DH2 is still derived from the
   Ed25519 half (D1, §2). The ML-DSA half is used only for signing; it is
   never converted or used for key agreement.
@@ -955,6 +988,13 @@ Ed25519 key equals the new key's Ed25519 half, and the signature.
   only on `Malformed`. The result is a v1 or v2 session respectively.
 * The app re-signs its prekeys with the hybrid identity
   (`PreKeySecrets::resign`) and uploads the new bundle and the upgrade.
+  `resign` signs the **same** signed prekey and KEM prekeys again, so a
+  classic bundle uploaded earlier still verifies for the keys in use, and a
+  server can keep serving it to contacts who have not seen the upgrade (Bob's
+  `to_classic` retry accepts those sessions). What is lost for them is
+  post-quantum authentication of Bob. To close that window, rotate the signed
+  prekey and the last-resort KEM prekey when upgrading and keep the old ones
+  only for the grace period.
 * A contact who had pinned the classic key and sees a valid upgrade
   updates its pin silently (`IdentityCheck::Upgraded`). The safety number
   changes (§26.7), but the app should show it as an upgrade of a verified
@@ -987,6 +1027,14 @@ It is a separate purpose, and the only public signing entry for it signs
 nothing else, so a verifier that chooses the challenge cannot obtain a
 signature valid as a prekey, upgrade, initiator, group-credential, tree-head
 or sealed-sender signature (tested: `connection_challenge_signature_is_domain_separated`).
+
+A caveat on deniability: a `ConnectionChallenge` signature is a signature by
+the prover's identity over a body naming both identities, so whoever receives
+it holds transferable proof that the prover authenticated to that verifier.
+That is the cost the initiator signature has (§26.4), without the sealing: do
+not send it over a channel an observer can read unless that is acceptable
+(the demo chat does, over plain TCP). A non-transferable proof of possession
+(a MAC under a DH or KEM secret) would avoid it.
 
 ### 26.8 Downgrade protection
 
@@ -1481,6 +1529,25 @@ Applications should still bound how much they read from the network.
 **Size limits.** Head, transition and gossip 1 MiB; requests 2 MiB; audit answer 8 MiB; search,
 monitor and contact answers 64 MiB. A message over its limit is `Decode`.
 
+The backdating check compares the newest entry's timestamp with the **lesser** of the client's stored
+observation (`Verifier::observed_ms`) and the client's clock for the answer being checked. A stored
+observation recorded under a clock that ran fast (a bad RTC, a changed date) would otherwise lie in the
+future of the corrected clock, and every honest answer stamped with the true time would be refused with
+`BadTimestamp` until real time caught up (measured: 18 hourly answers refused after one answer accepted
+20 hours fast). Capping at the current clock never makes the check stricter than the current clock allows;
+an observation in the future of the clock that checks it cannot be a lower bound on anything the log did.
+The security argument is unchanged: with a correct clock the cap is a no-op, and a log that stamps new
+entries before the client's last look (less the slack) is still refused.
+
+A ladder's prefix proofs are checked the first time a client algorithm uses that ladder, before anything
+in the ladder is believed. A ladder no algorithm uses fails the answer (`Error::BadRange`, in `finish`)
+without being hashed, and a ladder with more steps than any algorithm asks for (66) is refused at once with
+`Error::BadPrefixProof`. The work done before the first failure is therefore bounded by what the client
+asked for, not by the size of the answer. Previously every step of every ladder was verified up front: a
+10.5 MiB answer (under the 64 MiB cap) with 4,096 ladders of 66 steps, each step an absence proof with no
+siblings (39 bytes for 256 hashes), cost about 69 million hashes (4.0 s in a release build) before the
+refusal. Honest answers verify the same ladders as before and cost the same.
+
 **Error kinds.** `Error::kind()` sorts errors into `Evidence` (`Fork`,
 `UnexpectedValue`, `ConflictingTransition`, `RetiredKeyStillSigning`),
 `Misbehaviour` (malformed
@@ -1730,6 +1797,21 @@ Encoding           = 0x03 || TreeHead || u64 checked_through_ms || auditor_id[32
                      || bytes16 signature
 ```
 
+An auditor's `checked_through_ms` is the auditor's own clock when it signed (the timestamp of the
+newest log entry it had checked), not the timestamp of the head it signed: `Auditor::vouch_signed`
+puts its current value on whatever head it is asked about, however old. `max_auditor_lag_ms` therefore
+bounds how current the *auditor* is, not how recent the vouched head is.
+
+A client counts an auditor's answer as vouching for its own log (`Verifier::check_auditor_head` returns
+`Ok(true)`, `Verifier::check_auditor_coverage` returns `AuditorCoverage::Covered`) only when the auditor's
+head is **at least as large as the client's** and consistent with it. A smaller head is
+`AuditorCoverage::NotYetCovered` (`Ok(false)` from `check_auditor_head`): it proves nothing about the
+entries after it. This closes a gap in which a log that forked a client off long ago could hand it a
+genuine consistency proof from an old head both branches share, together with a fresh-looking auditor
+signature, and have it reported as "the auditor saw your log". A fork before the auditor's size is still
+reported as `Error::Fork`, whichever head is larger. A client that gets `NotYetCovered` asks again later,
+with a newer auditor answer.
+
 The labels of the two bodies differ, so a log signature is never an
 auditor signature or the reverse, even under one key. `checked_through_ms`
 is the timestamp of the newest entry the auditor had checked when it
@@ -1857,8 +1939,31 @@ not_after       = u64be, seconds since the Unix epoch
   a member who processes an honest commit more than 7 days after the
   added credential lapsed (offline that long, or a clock that far ahead)
   refuses it and falls out of step, and has to rejoin. Members joining
-  from a Welcome do not check the time, and leaves already in a group are
-  never refused for their age, so members stay attributable after expiry.
+  from a Welcome do not check the time of the credentials of the leaves already in
+the group, and leaves already in a group are never refused for their age, so members stay
+attributable after expiry. They also do not check the **MLS lifetime** of those leaves
+(`skip_lifetime_validation`): OpenMLS would check it against the joiner's exact clock for every leaf
+that was never updated, so one member who has been idle for longer than its key package lived (84 days
+by default) would stop everyone else from joining, with nobody at fault. A joiner instead judges the
+Welcome as every receiver judges a commit, as far as it can: every leaf's pqratchet credential
+verifies, the member who made the Welcome (the signer of its `GroupInfo`) had the right to add under
+the group's policy (`NotAuthorized` otherwise), and the group is not over its own `max_members`
+(`LimitExceeded`). Without those two checks a member without add rights, using plain OpenMLS, could
+welcome someone into an epoch nobody else is in.
+
+**Key-package lifetime.** An MLS key package carries its own lifetime, separate from the credential's.
+OpenMLS checks it against each receiver's exact clock, with no tolerance, when it processes an Add. So
+the member making a commit must leave margin: `Group::add` refuses a key package with less than
+`GroupClient::min_key_package_remaining_secs` of lifetime left (default 7 days, the grace receivers
+give a credential, `DEFAULT_MIN_KEY_PACKAGE_REMAINING_SECS`), one that has run out, and one that does
+not start yet (`KeyPackageLifetime`); the same applies to adds swept in by
+`commit_pending_proposals`, where the proposal is dropped. A receiver who is late anyway, or a plain
+OpenMLS member who skipped the margin, causes a refusal on the receiving side that is reported as
+`KeyPackageLifetime`, not `UnreadableCommit`: the group stays in its epoch, nothing is merged, and
+the error names nobody, because the committer may be honest and the receiver merely late. An app must
+not re-create the group without the committer on this error alone (§28.4 says to do that for
+`UnreadableCommit` and `CommitRefused`). A member still has to be caught up by a commit it
+processed late; it recovers by re-joining, as in the credential case above.
   `GroupClient::rotate_signer` makes a new leaf
   signing key and credential; each group moves this device's leaf to it on
   its next `Group::update` (OpenMLS `build_with_new_signer`, the commit
@@ -1979,6 +2084,9 @@ groups never share a log on the delivery service.
 Verified (credential, leaf key) pairs are cached per group by SHA-256 of
 both, so each composite signature is checked once, not per message.
 
+`KeyPackageLifetime` is the one refusal of a current-epoch commit that is not evidence against the
+committer (§28.3, "Key-package lifetime").
+
 ### 28.5 Ordering and the delivery service
 
 MLS requires that each epoch has exactly one commit and that every member
@@ -2009,10 +2117,41 @@ Welcome only together with an accepted commit from an authenticated member, and 
 secret names a key package the service itself published that no earlier Welcome has used, whose
 owner is one of the identities the committer addressed, and every addressed identity owns one of
 them (`delivery::welcome_is_for`). The check runs before anything changes, so a refused Welcome does
-not even found a group. This stops a registered device from putting junk in any identity's inbox
-(attack-pass finding E8a). Combined with `Group::join` no longer burning a key package on a refused
-Welcome (above), a hostile inbox can no longer cost an invitation. Key packages that were not
-published through the service (for example exchanged out of band) get no Welcome delivered by it.
+not even found a group. This stops a device from addressing a Welcome to key packages it never obtained, and from sending
+Welcomes for key packages already used. It is a limit, not a wall: a registered device can found a
+throwaway group of its own, fetch a victim's key package, and attach a corrupted Welcome that names it.
+The service cannot read the Welcome, so it delivers it. Each such Welcome costs the sender one
+fetched key package, and costs the victim that key package: `Group::join` no longer burns a key
+package on a *refused* Welcome (above), but the service has marked it used and will not deliver the
+genuine one for it, so the invitation must use another key package. Services should rate-limit
+key-package fetches per requester, cap the size of a Welcome, and keep last-resort key packages
+available (§28.8 items 5 and 12). Key packages that were not published through the service (for example exchanged out of band) get no Welcome delivered by it.
+
+**Commits only through `submit_commit`.** A service must refuse a commit offered through `send`
+(`DeliveryService::send`, `delivery::is_commit_message`). The content type of a `PrivateMessage` is in
+its header and bound by the AEAD, so a member cannot relabel a commit as an application message.
+If a service forwarded commits, a member could advance the group's epoch behind the service's back:
+every member merges it, the service still waits for a commit in the old epoch and answers `Rejected`
+to every honest commit from then on, nobody can be removed, and no error names anyone. A second
+use: posting a commit through `send` just before an honest `submit_commit` for the same epoch forks
+that member off. `MemoryDeliveryService` refuses commits in `send`.
+
+**The receive side.** `DeliveryService` has two defaulted methods for it: `fetch_welcome` (a Welcome
+for the connection's own identity only) and `fetch_messages` (a group's log, for a member's device
+only). A service that lets any caller take any identity's Welcome lets one user stop another from ever
+joining, and one that lets anyone read a group's log tells them who talks to whom and how much
+(ciphertext only). `MemoryDeliveryService::fetch` and `::fetch_welcome` are unauthenticated test
+conveniences and say so.
+
+**Founding a group.** The first commit to an unknown group id founds it. A group made by this crate
+starts at epoch 0, so the reference service refuses a founding commit that names any other epoch
+(its header is not authenticated to the server), and uses checked arithmetic for the next epoch.
+
+**Key packages are not the requested person's until checked.** `DeliveryService::fetch_key_package`
+returns what the service chose to answer. A hostile service can answer with a key package of an
+identity it controls, and `Group::add` adds whoever the key package names. `Group::add_expecting`
+takes the identities the caller meant to add and refuses (`UnexpectedIdentity`, nothing staged) a key
+package that names anyone else. Use it whenever the key packages came from a service.
 
 ### 28.6 Sizes and cost
 
@@ -2125,13 +2264,29 @@ joins across the tree, a message, removal of 100, an update, convergence.
     defaults only bound the damage (a full 1,024-add commit is about 0.4 s of work for each honest
     member, measured at about 0.4 ms per add); the real protection against sybil adds is the
     admins-only policy, or tighter limits in `GroupConfig`.
-12. **Delivery service duties: done in the reference service.** `submit_commit` must vet the
-    Welcome that comes with a commit (§28.5): see `welcome_is_for`. `MemoryDeliveryService` does.
-    A real server must do the same. Any authenticated device can still drain a user's one-time key
-    packages, and there is no last-resort key package yet (item 5): not addressed here.
+12. **Delivery service duties.** The `DeliveryService` implementation, not this crate, must
+    authenticate who may post a Welcome, who may read, and what `send` may carry (§28.5). The
+    reference service vets Welcomes against the key packages it published, refuses commits in
+    `send`, refuses to found a group at a made-up epoch, and serves the receive side only to
+    authenticated members. A junk Welcome still costs its sender a fetched key package and its victim
+    that key package (§28.5); any authenticated device can still drain a user's one-time key packages,
+    and there is no last-resort key package yet (item 5).
 13. **Forgetting a group: done.** `Group::forget` deletes a group's state from the client's key
     store; without it a removed member cannot be added to the same group again from the same
     client (`GroupAlreadyExists`).
+
+14. **The key store never wipes secrets.** OpenMLS's in-memory store keeps leaf signing keys,
+    key-package private keys and epoch secrets as plain bytes in a hash map. Overwriting or deleting
+    an entry, and `Group::forget`, drop them unwiped. A later reader of the process's memory can
+    recover old epoch secrets, which defeats MLS forward secrecy for that device. The 1:1 types wipe
+    on drop; groups do not. Fixing it needs a storage provider whose values are `Zeroizing`
+    (the `StorageProvider` trait has about 60 methods). Not done.
+15. **Group randomness is a userspace generator seeded once.** OpenMLS's RustCrypto provider draws
+    group keys, HPKE ephemerals and ids from a ChaCha20 generator seeded from the operating system when
+    the `GroupClient` is created and never reseeded, so a `fork()` or a restored virtual-machine
+    snapshot gives parent and child the same stream. Create each client in the process that will use it.
+    The 1:1 protocol asks the operating system on every call. Not fixed: the provider's own key
+    generation uses the same internal generator, so replacing the `OpenMlsRand` alone would not help.
 
 A refused Welcome no longer uses up the joiner's key package. OpenMLS
 deletes the key package as soon as it finds the Welcome's `new_member`

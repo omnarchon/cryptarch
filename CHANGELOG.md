@@ -65,6 +65,93 @@ All notable changes are listed here. The format follows
   `max_head_lag_ms = u64::MAX` for the old behaviour. `BadTimestamp` can now also mean a replica
   lagging by more than the slack: raise the slack to the real lag. New tests
   `kt/tests/backdating.rs`.
+- **Security fixes from the independent AI pre-audit (five auditors and a
+  verifying pass, December 2026; every item below was reproduced by a second
+  agent before it was fixed).**
+  - **Classic (v1) handshake: replay cache bypass.** Adding a small-order point
+    to Alice's ephemeral key gave seven more canonical encodings of the same
+    first message, each with a different `handshake_id` and each accepted, so
+    an application's replay cache of first messages (the defence for messages
+    sent without a one-time prekey) did not hold; the v1 Triple Ratchet path
+    was affected too, v2 was not. Received ephemeral keys must now be in the
+    prime-order subgroup (`dh::PublicKey::is_torsion_free`, applied by
+    `from_canonical_bytes` and by `accept`); new direct dependency
+    `curve25519-dalek` (already in the tree). Test
+    `small_order_aliases_of_the_ephemeral_key_are_refused`. The Kani proof
+    for `from_canonical_bytes` now covers the syntactic check only.
+  - **Post-quantum ratchet: lost messages could kill a session in one
+    direction.** The post-quantum message counter runs across Diffie-Hellman
+    steps but shared the per-chain `max_skip`, so more than `max_skip`
+    consecutive losses straddling one step left the session refusing every
+    later message with `TooManySkippedMessages` (the classic ratchet coped).
+    The gap check is now `2 x max_skip`, the same total the Double Ratchet
+    accepts across one step. The pre-authentication work this allows doubles
+    (SPEC §11). Test `lost_messages_across_one_dh_step_do_not_kill_the_pq_ratchet`.
+  - **HMAC and HKDF key state was not wiped on drop.** `sha2` is now built with
+    its `zeroize` feature, which wipes the keyed SHA-256 states inside every
+    HMAC and HKDF object (they alone recompute the outputs under the key).
+    Tests in `leak-checks/tests/hmac_state_wiped.rs`.
+  - **C binding:** `from_secret` copies the plaintext into an exact-size block
+    while the original wipes itself, instead of `into_boxed_slice`, which could
+    leave a freed, unwiped copy with an allocator that moves memory when
+    shrinking.
+  - `Received` no longer prints its plaintext in `Debug`; the ratchet's epoch
+    counter is checked rather than wrapped (`CounterExhausted`).
+  - CI builds use `--locked`; all eight lockfiles verified consistent.
+  - Documentation corrected where it overstated or omitted: padding is on by
+    default only when an identity is hybrid, the one-time-prekey size claim,
+    how long post-quantum protection takes to return after a device theft
+    (194 messages measured, not 71), rollback also reopens the replay window,
+    `max_chain_age` wording, the message-size figure (62), the storage
+    nonce assumption (a non-repeating RNG), the pre-authentication CPU cost,
+    the deniability cost of `ConnectionChallenge`, `resign` keeping the old
+    classic bundle valid, and identity encodings not being unique.
+- **Groups: fixes from the independent review (verified findings).**
+  - `Group::add` refuses a key package with too little MLS lifetime left, one that has run out and
+    one that does not start yet (`GroupError::KeyPackageLifetime`); margin
+    `GroupClient::min_key_package_remaining_secs`, default 7 days, settable with
+    `set_min_key_package_remaining_secs`. A receiver who sees an Add whose key package ran out gets
+    `KeyPackageLifetime` instead of `UnreadableCommit`, so recovery does not exclude an honest
+    committer. `Group::join` no longer checks the MLS lifetime of leaves already in the tree (one idle
+    member made every later join fail after 84 days). **Behaviour change:** adding a key package that
+    expires within 7 days is now refused unless the margin is lowered.
+  - `Group::add_expecting(client, key_packages, expected_identities)` (new, `add` is unchanged): refuses
+    a key package that belongs to anyone else (`GroupError::UnexpectedIdentity`). The crate example uses
+    it. Documented that `add` adds whoever the key package names.
+  - A joiner checks the Welcome's author against the group's policy (`NotAuthorized`) and the group
+    against its own `max_members` (`LimitExceeded`).
+  - `MemoryDeliveryService` (and the `DeliveryService::send` contract) refuse commits in `send`
+    (`delivery::is_commit_message`), refuse to found a group at an epoch other than 0, and no longer
+    panic or wrap on the last epoch. **Behaviour change:** a commit posted through `send` is now an
+    error. New defaulted trait methods `DeliveryService::fetch_welcome` and `::fetch_messages`
+    (authenticated receive side), implemented by `MemoryConnection`.
+  - `GroupEvent::Message::sender_removed` compares the sender's leaf and identity, so a member who
+    rotated its signer is no longer reported as removed.
+  - `Group::join` saves and restores only the key packages the Welcome names, instead of copying the
+    whole key store on every Welcome.
+  - Documented: the key store never wipes secrets, randomness is seeded once and not fork-safe, the
+    receive side of the delivery contract, and that Welcome vetting limits junk but does not stop it.
+  - New `GroupError` variants `KeyPackageLifetime` and `UnexpectedIdentity` (the enum is
+    `non_exhaustive`). Tests: nine new tests in `groups/tests/hardening.rs`.
+- **Key transparency: an old auditor head no longer vouches for a client forked off after it.**
+  `Verifier::check_auditor_head` returned `Ok(true)` for any consistent auditor head, including one
+  far smaller than the client's: a log that forked a client 30 days earlier could present a genuine
+  consistency proof from the last shared head together with a fresh `checked_through_ms` (the auditor
+  puts its current time on any head it vouches for). It now returns `Ok(true)` only when the auditor's
+  head is at least as large as the client's. New `Verifier::check_auditor_coverage` and
+  `AuditorCoverage::{Covered, NotYetCovered, NoLocalHead}` say which case it was. **Behaviour change:**
+  `check_auditor_head` returns `Ok(false)` where it used to return `Ok(true)` for an auditor behind the
+  client (one existing test expectation was corrected). A fork is still `Err(Error::Fork)`.
+- **Key transparency: a fast clock no longer blocks honest answers.** The backdating check
+  (`max_head_lag_ms`) now uses the lesser of the stored observation and the current clock, so one
+  answer accepted while the client's clock was ahead cannot refuse every honest answer afterwards
+  (18 hourly answers were refused in the reproduction, none now). The security property is unchanged.
+- **Key transparency: refusing an answer full of unused ladders is cheap.** Ladder prefix
+  proofs are checked on first use instead of all up front; a ladder with more than 66 steps is refused
+  immediately. A 10.5 MiB answer that cost 4.0 s (about 69 million hashes) to refuse is refused in 2 ms.
+  Honest answers cost the same. An unused ladder with a bad prefix proof is now reported as `BadRange`
+  (unused item) instead of `BadPrefixProof`; every existing test is unchanged. New tests:
+  `kt/tests/audit_fixes.rs`.
 - **Groups: leave, admins-only policy, limits, vetted Welcomes, forget (from the groups attack
   pass).** New `Group::leave`, `Group::forget`, `Group::create_with(GroupConfig)`,
   `GroupConfig` / `GroupPolicy::{AnyMember, AdminsOnly}` / `GroupLimits`, `Group::limits`,

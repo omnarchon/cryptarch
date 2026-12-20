@@ -48,7 +48,10 @@ protect against, and what the code delivers as of 0.1.0-alpha (M0 to M5).
   (`Session::initiate_pq`, feature `experimental-spqr`) mix ML-KEM-768
   epoch secrets into every message key. Their protection against a
   recording quantum attacker who also stole a device once returns only
-  after the next ML-KEM exchange completes (about 71 messages), and the
+  after the exchange *after* the one in progress completes: a thief of the
+  key owner's state derives the running exchange's key from the clear headers
+  (measured: 194 messages in an alternating conversation; one exchange is
+  about 71), and the
   M4 code is newer and less reviewed than the rest (SPEC §19–§23,
   deviations D6–D8).
 * Downgrade: by default Bob's side accepts classic and post-quantum
@@ -59,7 +62,11 @@ protect against, and what the code delivers as of 0.1.0-alpha (M0 to M5).
   `Session::has_pq_ratchet` after `accept`.
 * Initial messages that use no one-time prekey can be replayed to Bob
   unless the application keeps a set of accepted `handshake_id`s
-  (SPEC §8, §15).
+  (SPEC §8, §15). One captured message has one `handshake_id`: the parser
+  accepts exactly one canonical, prime-order-subgroup encoding of Alice's
+  ephemeral key (SPEC §7; before this check, v1 messages had eight). The
+  language bindings do not yet expose `handshake_id` or a replay store, so
+  binding users cannot apply this defence themselves yet.
 * Message headers (ratchet public key, counters) are not encrypted. A
   server can see how many messages each side sent per turn, unless the
   app wraps messages in sealed-sender envelopes (`docs/METADATA.md`).
@@ -71,7 +78,8 @@ protect against, and what the code delivers as of 0.1.0-alpha (M0 to M5).
   breaks confidentiality: a restored session salts its message keys with
   fresh randomness until its next ratchet step (SPEC §30), so an older blob
   restored from a backup never reuses a message key. It is not harmless:
-  messages it had already sent are lost, and a blob older than a ratchet
+  every message it had already delivered is accepted again (its duplicate
+  memory is rolled back with it), messages it had already sent are lost, and a blob older than a ratchet
   step of its own (a reply the peer has read) breaks the session. In the Triple Ratchet, so does a blob whose
   ML-KEM exchange the peer has already finished: the peer's messages then
   fail with `SessionBehind` (SPEC §30.3). In the Triple Ratchet the peer
@@ -84,8 +92,23 @@ protect against, and what the code delivers as of 0.1.0-alpha (M0 to M5).
   keystore); anyone holding it and the blobs holds the sessions.
 * Safety numbers only help if people compare them. The chat example prints
   them but cannot make anyone check.
-* Message sizes are visible only up to a size bucket: sessions are padded
-  by default (SPEC §29). Sessions started with `Padding::Off` are not.
+* Message sizes are visible only up to a size bucket: sessions with a
+  hybrid identity on either side are padded by default (SPEC §29);
+  classic-to-classic sessions, and sessions started with `Padding::Off`, are
+  not. `require_padding` refuses only policies that add no bytes at all
+  (`Off`, `Block(0|1)`): weak ones such as `Block(2)` or `Padme{min_len:0}`
+  pass it, so choose the policy, not just the flag.
+* **Pre-authentication cost.** Headers are plaintext, so an attacker who can
+  send packets can aim at the worst case. Rejecting a forged packet costs the
+  receiver roughly 30 microseconds (sealed envelope) to 1 ms (Triple Ratchet
+  with both counters at the limit) on one core, against about 5 microseconds
+  for an honest message; nothing is stored. Lower `max_skip` to lower it and
+  rate-limit per peer (SPEC §11).
+* The erasure-code decoder for post-quantum key chunks
+  (`reed-solomon-simd`, with `unsafe` SIMD) processes peer-supplied bytes
+  before the message is authenticated, on a copy of the state. It is fuzzed
+  through the session targets but is the one dependency with substantial
+  unsafe code that sees unauthenticated input.
 * Nothing has been audited by an outside expert yet. The timing checks
   ran on one machine and compiler (SPEC §24).
 * Zeroization is best effort: Rust may leave copies of secrets on the
