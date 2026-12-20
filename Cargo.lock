@@ -981,6 +981,7 @@ dependencies = [
  "chacha20",
  "chacha20poly1305",
  "criterion",
+ "curve25519-dalek",
  "ed25519-dalek",
  "getrandom",
  "hex",

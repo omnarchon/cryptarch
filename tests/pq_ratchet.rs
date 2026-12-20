@@ -316,6 +316,40 @@ fn requiring_the_pq_ratchet_refuses_classic_sessions() {
     );
 }
 
+/// The post-quantum message counter runs across Diffie-Hellman steps, so it
+/// must tolerate the same total gap as the Double Ratchet does (`max_skip` on
+/// the old chain plus `max_skip` on the new one). 600 lost messages, a DH
+/// step (Bob's first reply carries a new ratchet key), then 600 more lost:
+/// the classic ratchet copes, and so must this one.
+#[test]
+fn lost_messages_across_one_dh_step_do_not_kill_the_pq_ratchet() {
+    let alice = IdentityKeyPair::generate(&mut rng());
+    let mut bb = bob();
+    let bundle = bb.upload.next_bundle();
+    let (mut a, first) = Session::initiate_pq(&alice, &bundle, b"first", &mut rng()).expect("initiate");
+    let (mut b, _) = Session::accept(&bb.id, &mut bb.prekeys, &first, &mut rng()).expect("accept");
+    // Bob has not replied yet. 600 messages at the end of Alice's first chain are lost.
+    for _ in 0..600 {
+        a.encrypt(b"lost").expect("enc");
+    }
+    // Bob's reply reaches Alice: she takes a DH step (a new sending chain).
+    let reply = b.encrypt(b"reply").expect("enc");
+    a.decrypt(&reply, &mut rng()).expect("alice reads the reply");
+    // 600 messages at the start of her new chain are lost too.
+    for _ in 0..600 {
+        a.encrypt(b"lost").expect("enc");
+    }
+    let next = a.encrypt(b"after the gap").expect("enc");
+    assert_eq!(b.decrypt(&next, &mut rng()).expect("readable after the gap"), b"after the gap");
+    // And the session keeps working in that direction, post-quantum ratchet included.
+    for _ in 0..50 {
+        let m = a.encrypt(b"again").expect("enc");
+        assert_eq!(b.decrypt(&m, &mut rng()).expect("dec"), b"again");
+        let m = b.encrypt(b"pong").expect("enc");
+        assert_eq!(a.decrypt(&m, &mut rng()).expect("dec"), b"pong");
+    }
+}
+
 #[test]
 fn mode_flag_cannot_be_flipped() {
     let alice_id = IdentityKeyPair::generate(&mut rng());

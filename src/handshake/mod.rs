@@ -311,6 +311,11 @@ pub fn initiate_with<R: CryptoRng + ?Sized>(
 /// A one-time prekey can only be used once: a second message naming the same
 /// one-time prekey fails with [`Error::UnknownPreKey`].
 ///
+/// This is the bare handshake. It returns the same session key for an Ed25519
+/// identity `A` and for `-A` (both map to the same X25519 key); only the
+/// associated data in the output tells them apart. Use [`crate::Session`],
+/// which binds that data into every message, unless you do the same.
+///
 /// Prefer [`accept_with`] once there is a first message to decrypt, so that
 /// nothing is deleted unless that decryption succeeds (as the spec requires).
 ///
@@ -370,6 +375,15 @@ pub fn accept_with<T>(
         Some(opk) => Some(opk.diffie_hellman(&message.ephemeral)?),
         None => None,
     };
+    // EK_A must also be in the prime-order subgroup. Adding a small-order point
+    // to EK_A gives another canonical encoding with the same DH results (every
+    // private key is a multiple of 8), which in v1 (no transcript in the KDF)
+    // would be accepted as a new message with a new `handshake_id`. Checked
+    // after the DH results so a plainly low-order key keeps its
+    // `NonContributoryDh` error; nothing is consumed before this point.
+    if !message.ephemeral.is_torsion_free() {
+        return Err(Error::InvalidKey);
+    }
     let ss = pqpk_b.decapsulate(&message.kem_ciphertext)?;
     let dhs: Vec<&SharedSecret> = [Some(&dh1), Some(&dh2), Some(&dh3), dh4.as_ref()].into_iter().flatten().collect();
 

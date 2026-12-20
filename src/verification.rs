@@ -141,23 +141,21 @@ fn below_p(u: &[u8; 32]) -> bool {
     false
 }
 
-/// `from_canonical_bytes` accepts exactly the encodings below p, so every
-/// X25519 public key has one accepted encoding, and accepted keys encode
-/// back to the same bytes (no malleable re-encoding of EK_A).
+/// `is_canonical` accepts exactly the encodings below p, so every X25519
+/// public key has one accepted encoding, and keys encode back to the same
+/// bytes (no malleable re-encoding of EK_A by changing bit 255 or adding p).
+/// `from_canonical_bytes` also requires the point to be in the prime-order
+/// subgroup (a curve computation Kani does not model; it can only make
+/// acceptance stricter, never wider than this proof).
 #[kani::proof]
 #[kani::unwind(45)]
 fn x25519_canonical_is_exactly_below_p() {
     let u: [u8; 32] = kani::any();
-    match dh::PublicKey::from_canonical_bytes(u) {
-        Ok(pk) => {
-            assert!(below_p(&u));
-            assert!(pk.to_bytes() == u);
-            assert!(pk.is_canonical());
-        }
-        Err(e) => {
-            assert!(!below_p(&u));
-            assert!(e == Error::InvalidKey);
-        }
+    let pk = dh::PublicKey::from_bytes(u);
+    assert!(pk.is_canonical() == below_p(&u));
+    assert!(pk.to_bytes() == u);
+    if dh::PublicKey::from_canonical_bytes(u).is_ok() {
+        assert!(below_p(&u));
     }
 }
 

@@ -145,7 +145,9 @@ pub struct SessionOptions {
     /// Either side also refuses if its own `padding` never adds a byte
     /// (`Some(Padding::Off)` or `Some(Padding::Block(0 | 1))`,
     /// [`Padding::is_exact`]), since its messages would show their exact
-    /// length.
+    /// length. A policy that adds some padding passes the check however
+    /// weak it is (for example `Block(2)` or `Padme { min_len: 0 }` still
+    /// reveal most lengths), so pick the policy, not just this flag.
     pub require_padding: bool,
     /// Refuse a session that does not run the post-quantum Triple Ratchet
     /// ([`Error::Downgrade`]): on the responder's side for a prekey message
@@ -162,12 +164,25 @@ pub struct SessionOptions {
 }
 
 /// What [`Session::decrypt_received`] found in a message.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// `Debug` shows only the kind and the length: the plaintext must not end up
+/// in a log by accident (every key type in this crate has a redacted `Debug`
+/// too).
+#[derive(Clone, PartialEq, Eq)]
 pub enum Received {
     /// A real message and its plaintext.
     Message(Vec<u8>),
     /// A cover message ([`Session::encrypt_cover`]): nothing to show.
     Cover,
+}
+
+impl fmt::Debug for Received {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Received::Message(m) => write!(f, "Received::Message(<{} bytes>)", m.len()),
+            Received::Cover => f.write_str("Received::Cover"),
+        }
+    }
 }
 
 impl Received {

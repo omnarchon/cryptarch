@@ -11,6 +11,7 @@
 //! * Chains of the two newest epochs are kept [DR §5.7]; skipped keys are
 //!   kept for late messages, capped like the Double Ratchet's.
 
+extern crate std;
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
@@ -169,7 +170,14 @@ impl Spqr {
                 return Err(Error::DuplicateMessage);
             }
             let gap = n - chain.n - 1;
-            if gap > config.max_skip {
+            // This counter runs across Diffie-Hellman steps (it is per SCKA
+            // epoch, not per DH chain), so one gap can span the end of the old
+            // DH chain and the start of the new one: up to 2 x max_skip, the
+            // most the Double Ratchet itself accepts across one DH step
+            // (`max_skip` for each chain). With `max_skip` alone, losing more
+            // than `max_skip` messages in total across a DH step killed the
+            // session in that direction for good.
+            if gap > config.max_skip.saturating_mul(2) {
                 return Err(Error::TooManySkippedMessages);
             }
             delta.added = Vec::with_capacity(usize::try_from(gap).map_err(|_| Error::TooManySkippedMessages)?);

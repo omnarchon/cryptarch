@@ -92,9 +92,10 @@ pub struct RatchetConfig {
     /// (SPEC §20); [`Session::skipped_key_count`](crate::Session::skipped_key_count)
     /// counts both.
     pub max_skipped_keys: usize,
-    /// Skipped keys from a receiving chain are deleted once this many newer
-    /// receiving chains have started (that is, after this many changes of
-    /// direction by the other side).
+    /// Skipped keys from a receiving chain are kept while at most this many
+    /// newer receiving chains have started, and deleted when one more starts
+    /// (a chain that is `max_chain_age` changes of direction by the other side
+    /// old still has its keys; at `max_chain_age + 1` they are gone).
     pub max_chain_age: u32,
 }
 
@@ -439,11 +440,15 @@ impl DoubleRatchet {
             _ => None,
         };
 
+        // The chain count must not overflow (a saved state can carry any
+        // value): refuse before anything is committed, never wrap or panic.
+        let next_epoch = self.epoch.checked_add(1).ok_or(Error::CounterExhausted)?;
+
         // Commit. Every replaced secret is wiped as it drops.
         if let Some((old_dh, keys)) = old_chain {
             self.store_skipped(old_dh, self.epoch, keys);
         }
-        self.epoch += 1;
+        self.epoch = next_epoch;
         self.store_skipped(header.dh, self.epoch, skipped_new);
         self.pn = self.ns;
         self.ns = 0;
