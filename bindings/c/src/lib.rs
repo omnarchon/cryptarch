@@ -46,9 +46,19 @@ pub struct PqBytes {
 }
 
 impl PqBytes {
-    /// Bytes from a secret: moved, so no copy is left behind.
-    fn from_secret(mut v: Zeroizing<Vec<u8>>) -> Self {
-        Self::from_vec(std::mem::take(&mut *v))
+    /// Bytes from a secret, copied into a block of exactly the right size
+    /// while the original wipes itself on drop. (Moving the `Vec` into a boxed
+    /// slice looks cheaper, but `into_boxed_slice` reallocates when the `Vec`
+    /// has spare capacity, and an allocator that moves memory on a shrinking
+    /// `realloc` leaves the old block, with the secret in it, freed but not
+    /// wiped.)
+    fn from_secret(v: Zeroizing<Vec<u8>>) -> Self {
+        if v.is_empty() {
+            return PqBytes { ptr: std::ptr::null_mut(), len: 0 };
+        }
+        let b: Box<[u8]> = Box::from(v.as_slice());
+        let len = b.len();
+        PqBytes { ptr: Box::into_raw(b).cast::<u8>(), len }
     }
 
     fn from_vec(v: Vec<u8>) -> Self {
@@ -868,6 +878,20 @@ mod tests {
         }
         o.sign_initiator = 1;
         assert!(unsafe { options(&o) }.expect("canonical").sign_initiator);
+    }
+
+    /// Secrets are copied into an exact-size block (never reallocated from a
+    /// `Vec` with spare capacity) and read back unchanged.
+    #[test]
+    fn secret_bytes_are_copied_exactly() {
+        let mut v = Vec::with_capacity(4096);
+        v.extend_from_slice(b"the first plaintext");
+        let b = PqBytes::from_secret(Zeroizing::new(v));
+        assert_eq!(b.len, 19);
+        assert_eq!(unsafe { std::slice::from_raw_parts(b.ptr, b.len) }, b"the first plaintext");
+        let empty = PqBytes::from_secret(Zeroizing::new(Vec::new()));
+        assert!(empty.ptr.is_null() && empty.len == 0);
+        drop(unsafe { Vec::from_raw_parts(b.ptr, b.len, b.len) });
     }
 
     #[test]
