@@ -55,6 +55,7 @@ fn check_state(r: &DoubleRatchet) {
 }
 
 /// Deliver `m` to `b`; a failure must leave the state byte-identical.
+#[allow(clippy::panic_in_result_fn)] // a test helper: it checks invariants, then passes the result through
 fn deliver(b: &mut DoubleRatchet, m: &Message, r: &mut TestRng) -> Result<Vec<u8>> {
     let before = b.to_state_bytes().expect("export");
     let res = b.decrypt(m, r);

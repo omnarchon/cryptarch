@@ -113,7 +113,7 @@ fn scka_survives_arbitrary_messages_in_every_state() {
         let mut p = Pick(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let (mut a, mut b) = (Scka::init_alice(&mut r), Scka::init_bob());
         let mut stream: Option<Stream> = None;
-        let mut states = std::collections::BTreeSet::new();
+        let mut states = alloc::collections::BTreeSet::new();
         for _ in 0..260 {
             let to_a = p.below(2) == 0;
             let (target, other) = if to_a { (&mut a, &mut b) } else { (&mut b, &mut a) };
@@ -203,6 +203,7 @@ fn check_state(t: &TripleRatchet) {
     assert!(t.skipped_key_count() <= 2 * t.config().max_skipped_keys, "skipped-key caps (one per ratchet)");
 }
 
+#[allow(clippy::panic_in_result_fn)] // a test helper: it checks invariants, then passes the result through
 fn deliver(b: &mut TripleRatchet, m: &TripleMessage, r: &mut TestRng) -> Result<Vec<u8>> {
     let before = b.to_state_bytes().expect("export");
     let epoch = b.pq_epoch();
@@ -258,7 +259,8 @@ fn malicious_peer_with_lying_pq_headers_cannot_corrupt_or_brick() {
                     }
                     forge(&mut a, b"lie", |h| {
                         h.scka.kind = kind;
-                        h.scka.chunk = if kind == SckaKind::None { None } else { Some(if coherent { next } else { wild }) };
+                        h.scka.chunk =
+                            if kind == SckaKind::None { None } else { Some(if coherent { next } else { wild }) };
                     })
                     .ok()
                 }
