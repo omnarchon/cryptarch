@@ -21,8 +21,72 @@ All notable changes are listed here. The format follows
   60 s limit for a connection that never delivers a decryptable message (it
   could hold the single chat slot forever), and a cap of 64 unused one-time
   prekeys (each unauthenticated connection used to add one and grow
-  `prekeys.bin` without limit). Not a fix for denial of service: HELLO is
-  still unauthenticated.
+  `prekeys.bin` without limit). Then **HELLO is authenticated**: the listener
+  sends a fresh challenge and the connector must sign it (`Purpose::
+  ConnectionChallenge`) before the listener creates or saves anything, so a
+  claimed identity is proven, unauthenticated connections no longer touch
+  `prekeys.bin` at all (178 bytes after 200 attempts, was 43 KB and growing),
+  and an unproven connection is dropped after 3 s instead of holding the chat
+  slot. A stranger with a key of their own can still connect (the demo is
+  first-contact), so this is still not hardening against a determined
+  denial of service.
+- **Core: `SessionOptions::require_post_quantum_ratchet`.** `accept` refuses a
+  classic-ratchet session with `Error::Downgrade` before any one-time prekey
+  is touched; `initiate` refuses to start one. Replaces having to remember
+  `has_pq_ratchet` after `accept`. Opt-in (default unchanged). New test
+  `requiring_the_pq_ratchet_refuses_classic_sessions`.
+- **Core: `Purpose::ConnectionChallenge` and
+  `IdentityKeyPair::sign_connection_challenge`** (SPEC §26.7a): a
+  domain-separated proof of key possession for transports. Hybrid identities
+  only. New test `connection_challenge_signature_is_domain_separated`.
+- **C ABI: out-of-range flag bytes are refused (found by the FFI attack
+  pass).** `PqSessionOptions` flags were Rust `bool` fields read straight
+  from caller memory, which is undefined behaviour for any byte other than 0
+  or 1; in practice the low bit won, so `require_initiator_signature = 2`
+  silently read as off and Bob accepted an unsigned initiation. The fields
+  are now `uint8_t` (same size and layout) and anything other than 0 or 1
+  fails with `PQ_ERROR_INVALID_ARGUMENT`. Callers that pass `true`/`false`
+  are unaffected. New test `out_of_range_flag_bytes_are_refused`.
+- **Key transparency: total-size caps on every network decoder.** `TreeHead`, `KeyTransition`,
+  `GossipHead` and `AuditorTreeHead` (`MAX_HEAD_LEN`, 1 MiB), `MonitorRequest` and
+  `ContactRequest` (`MAX_REQUEST_LEN`, 2 MiB), `AuditResponse` (`MAX_AUDIT_LEN`, 8 MiB) and
+  `SearchResponse`, `MonitorResponse` and `ContactResponse` (`MAX_MESSAGE_LEN`, 64 MiB) refuse
+  longer input with `Error::Decode` before parsing. Found by the attack pass: a 541 MB answer was
+  accepted (137 ms, about 500 MB). The caps are new public constants; honest answers are 50 to
+  1,000 times smaller. New tests `kt/tests/message_size.rs`.
+- **Key transparency: backdating check.** New `LogConfig::max_head_lag_ms` (default one hour,
+  `DEFAULT_MAX_HEAD_LAG_MS`): an answer that shows a larger tree is refused with
+  `BadTimestamp` if its newest entry is stamped earlier than the client's last accepted answer
+  less this slack. A log can no longer hold its stamps up to `max_age_ms` in the past to delay the
+  owner's detection (39 h measured, now refused; the strongest remaining attack: 17 h against 16 h
+  honest). New `Verifier::observed_ms` and `Verifier::resume_observed` to persist the
+  observation across restarts; `Verifier::resume` still works and starts without one. **API:**
+  `LogConfig` has a new public field (no struct-literal use in the workspace); set
+  `max_head_lag_ms = u64::MAX` for the old behaviour. `BadTimestamp` can now also mean a replica
+  lagging by more than the slack: raise the slack to the real lag. New tests
+  `kt/tests/backdating.rs`.
+- **Groups: leave, admins-only policy, limits, vetted Welcomes, forget (from the groups attack
+  pass).** New `Group::leave`, `Group::forget`, `Group::create_with(GroupConfig)`,
+  `GroupConfig` / `GroupPolicy::{AnyMember, AdminsOnly}` / `GroupLimits`, `Group::limits`,
+  `Group::is_admins_only`, `Group::may_change_members`, `RULES_EXTENSION_TYPE`,
+  `delivery::welcome_is_for`, and errors `NotAuthorized`, `LimitExceeded`, `InvalidConfig`.
+  A non-default config is a required group-context extension (`0xF0A1`), enforced by every receiver
+  on every commit and proposal however it was built, so plain OpenMLS members cannot skip it. Default
+  limits: 2,048 members, 1,024 adds per commit, 256 pending proposals (16 per member). The default
+  policy and a default-config group are unchanged. `MemoryDeliveryService` now delivers a Welcome
+  only for unused key packages it published, addressed to exactly their owners; key packages exchanged
+  outside the service must be published through it first (**behaviour change for tests and apps that
+  add key packages made out of band**). All key packages advertise the extension type. See SPEC §28.9.
+  Not fixed: the impostor-add freeze (§28.4, §28.8 item 1) and one-time key package draining (item 12).
+- **Groups: a refused Welcome no longer burns the joiner's key package
+  (found by the groups attack pass).** OpenMLS deletes the key package as soon
+  as it finds the Welcome's `new_member` reference, before anything is
+  decrypted or checked, so any corrupted or hostile Welcome naming it made the
+  genuine one fail with `NoMatchingKeyPackage`. `Group::join` now restores
+  what a failed attempt deleted. New test
+  `refused_welcome_does_not_burn_the_key_package`. Documented remaining group
+  limits (no roles or `leave`, no resource caps, delivery-service duties) in
+  SPEC §28.8 items 10 to 13.
 - **New adversarial tests** (`src/ratchet/attack_tests.rs`,
   `src/pq_ratchet/attack_tests.rs`): a malicious peer with valid keys lies in
   headers and post-quantum chunks; checks no panic, no state change on

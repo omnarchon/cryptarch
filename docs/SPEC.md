@@ -590,9 +590,12 @@ Open questions for review, beyond §19's KDF choices and D6–D8:
 * **Two kept epochs.** A message held back across two completed exchanges
   cannot be read (DR §5.7 keeps two). With ~71 messages per exchange this
   is rare, but busy group-like traffic patterns could hit it.
-* **Policy.** `Session::accept` takes either kind of session;
-  applications that require post-quantum sessions should check
-  `Session::has_pq_ratchet`. Review whether a built-in policy is better.
+* **Policy.** `Session::accept` takes either kind of session by default.
+  `SessionOptions::require_post_quantum_ratchet` makes `accept` refuse a
+  classic-ratchet prekey message with `Error::Downgrade` (checked before
+  any one-time prekey is used, so a refusal changes nothing) and makes
+  `initiate` refuse to start a classic session; without it, check
+  `Session::has_pq_ratchet`.
 * **Interoperability.** None with Signal (different encodings, D6, D7).
 
 
@@ -971,6 +974,19 @@ place of the 32-byte key, with the same 5,200 iterations:
 `h_{i+1} = SHA-512(h_i || Enc(IK))`. The digits cover both halves, so
 swapping either half changes them. Cost: about 10 MB of SHA-512 per
 hybrid key, about 15–25 ms on a phone; apps should cache the result.
+
+### 26.7a Connection-challenge purpose
+
+`Purpose::ConnectionChallenge` (context `pqratchet_v2_ConnectionChallenge`,
+hybrid identities only) lets a transport make a peer prove it holds the
+identity it claims: the verifier sends a fresh random challenge, the prover
+signs a body that binds it (the demo chat signs `challenge || Enc(IK_verifier)
+|| Enc(IK_prover)`) with `IdentityKeyPair::sign_connection_challenge`, and the
+verifier checks it with `IdentityKey::verify(Purpose::ConnectionChallenge, ..)`.
+It is a separate purpose, and the only public signing entry for it signs
+nothing else, so a verifier that chooses the challenge cannot obtain a
+signature valid as a prekey, upgrade, initiator, group-credential, tree-head
+or sealed-sender signature (tested: `connection_challenge_signature_is_domain_separated`).
 
 ### 26.8 Downgrade protection
 
@@ -1410,6 +1426,60 @@ saw, which is `InconsistentLabel`. Neither monitor can be frozen past
 least once per `rmw_ms`, searchers to contact monitor, and clients to
 gossip heads with auditors or each other; without them, a fork aimed at
 one victim is not detected.
+
+*Timing of detection and the backdating check.* Timestamps are chosen by the log. Checked only for
+monotonicity and against `max_age_ms`, they let a log stamp its newest entries up to `max_age_ms`
+in the past, which delayed the owner's detection of a hidden version by up to about
+`rmw_ms + max_age_ms` (measured with `attack-harness/kt-attack`: 16 h with honest timestamps, 39 h
+with entries trailing real time by 23 h, at the defaults and hourly entries).
+
+The client now keeps the local time at which it last accepted an answer
+(`Verifier::observed_ms`, set by `search`, `Monitor::verify` and `ContactMonitor::verify`, also
+when the tree did not grow). When a later answer shows a larger tree, its newest entry must be
+stamped no earlier than that time less `LogConfig::max_head_lag_ms` (default one hour), or the
+answer is refused with `BadTimestamp` and nothing changes. The argument: at local time `t` the
+log had exactly the entries in the head the client accepted (a replica may lag, and clocks may
+differ, by at most the slack); every entry added afterwards was therefore created, and honestly
+stamped, no earlier than `t` less the slack. The rule needs no trusted time source and no change to
+the wire format or the known-answer vectors. It is relative to the client's own clock, so a client
+that has accepted no answer yet (a new `Verifier`, or one restored with `resume`) is not
+protected until its first accepted answer; restore it with `Verifier::resume_observed` together
+with `Verifier::observed_ms` to keep the protection across a restart. `update_head` (gossip)
+carries no clock and clears the observation until the next answer.
+
+Effect, same experiment with the owner monitoring hourly: a log trailing real time by 23 h is now
+refused (`BadTimestamp`, +2 h); the strongest backdating that still passes trails by exactly the
+slack, which delays detection from 39 h to 17 h against 16 h for an honest log. What remains is
+inherent: a log that stamps each entry up to `max_head_lag_ms` behind the clients' last look, and
+stalls until `max_age_ms` forces a new entry, can still delay detection to about
+`max(rmw_ms, max_age_ms)` plus that slack. A tighter bound needs a time source the log does not
+control (for example an auditor's `checked_through_ms` as a floor, §27.13). Operators who want a
+shorter window lower `max_age_ms` and `rmw_ms` together (the log must then add an entry at least
+that often, and owners must monitor that often) and keep `max_head_lag_ms` at the real replica
+lag, with a margin: a client served a head older than the slack and then the primary's newer
+entries is refused until it asks again, which is a false alarm of kind `Clock`.
+
+*Message size caps (§27.6).* Every decoder of an untrusted network message refuses input over a
+cap, before parsing or allocating (`Error::Decode`): `MAX_HEAD_LEN` (1 MiB) for tree heads, key
+transitions and gossiped heads; `MAX_REQUEST_LEN` (2 MiB) for monitor and contact requests, the
+most the list limits allow (about 1.3 MB); `MAX_AUDIT_LEN` (8 MiB) for audit answers, the most
+`MAX_ENTRIES` entries and `MAX_LOG_KEYS` transitions allow (5.1 MiB); and
+`MAX_MESSAGE_LEN` (64 MiB) for search, monitor and contact answers. Typical answers are about 10
+to 15 KB (§27.9). The worst honest case is a monitor answer carrying many entries: with every entry
+distinguished (`rmw_ms = 0`) and a label of 300 versions, one answer with all 1,730 entries of a
+test log was 12.6 MiB (about 7.5 KB per entry, the 300 version updates included), so an answer
+with `MAX_PROOF_ITEMS` (4,096) entries is about 30 MB and the cap leaves about a twofold margin
+there. (A first cap of 16 MiB was refused by exactly this measurement: it would have rejected an
+honest answer.) The count limits alone (`MAX_PROOF_ITEMS`, `MAX_LIST`) would allow answers of
+gigabytes (a monitor answer with `MAX_LIST` updates is 133 MB, computed), so `MAX_MESSAGE_LEN` is
+the binding limit for those three types and a log must split a larger answer (a monitor already
+accepts partial answers). A 541 MB answer used to be accepted in 137 ms and about 500 MB; it is
+now refused before any parsing (about 40 ns). Saved-state decoders
+(`Monitor`, `ContactMonitor`, `Auditor`) are not network messages and are not capped.
+Applications should still bound how much they read from the network.
+
+**Size limits.** Head, transition and gossip 1 MiB; requests 2 MiB; audit answer 8 MiB; search,
+monitor and contact answers 64 MiB. A message over its limit is `Decode`.
 
 **Error kinds.** `Error::kind()` sorts errors into `Evidence` (`Fork`,
 `UnexpectedValue`, `ConflictingTransition`, `RetiredKeyStillSigning`),
@@ -1933,6 +2003,17 @@ group; apps should mark them.
 roughly how long the text is. Phase 6 may replace this with size buckets. OpenMLS's default sender-ratchet
 window (5 out-of-order messages, 1000 forward) applies within an epoch.
 
+**Welcome vetting.** The server cannot read commits but can read, in the clear, which key packages a Welcome is for
+(each `EncryptedGroupSecrets` names its key package by hash). A delivery service must accept a
+Welcome only together with an accepted commit from an authenticated member, and only if every
+secret names a key package the service itself published that no earlier Welcome has used, whose
+owner is one of the identities the committer addressed, and every addressed identity owns one of
+them (`delivery::welcome_is_for`). The check runs before anything changes, so a refused Welcome does
+not even found a group. This stops a registered device from putting junk in any identity's inbox
+(attack-pass finding E8a). Combined with `Group::join` no longer burning a key package on a refused
+Welcome (above), a hostile inbox can no longer cost an invitation. Key packages that were not
+published through the service (for example exchanged out of band) get no Welcome delivered by it.
+
 ### 28.6 Sizes and cost
 
 Measured with `cargo run --release --example sizes -- 2 10 100 1000`
@@ -2031,6 +2112,76 @@ joins across the tree, a message, removal of 100, an update, convergence.
    Receivers refuse new leaves whose credentials expired more than 7 days
    ago, a loose local-clock check; whether 7 days is the right margin
    (against members offline longer than that) is still open.
+10. **Roles, consent and leaving: done (opt-in).** `Group::leave` sends a Remove proposal for the
+    member's own leaf (anyone may leave, whatever the policy; another member commits it).
+    `GroupPolicy::AdminsOnly` (§28.9) restricts who may add and remove members and protects the
+    creator. The default stays `GroupPolicy::AnyMember`: any member may add and remove any other,
+    including the creator, exactly as before, because changing it would break existing groups and
+    apps. Apps that need a hierarchy should create groups with `Group::create_with`. The rules
+    cannot change after creation (group-context changes are refused, §28.4); changing them means a
+    new group. An admin is an *identity*, so all of an admin's devices have the rights.
+11. **Limits: done, with generous defaults.** `GroupLimits` (§28.9) caps members, adds per commit,
+    pending proposals and pending proposals per member, on the sender and on every receiver. The
+    defaults only bound the damage (a full 1,024-add commit is about 0.4 s of work for each honest
+    member, measured at about 0.4 ms per add); the real protection against sybil adds is the
+    admins-only policy, or tighter limits in `GroupConfig`.
+12. **Delivery service duties: done in the reference service.** `submit_commit` must vet the
+    Welcome that comes with a commit (§28.5): see `welcome_is_for`. `MemoryDeliveryService` does.
+    A real server must do the same. Any authenticated device can still drain a user's one-time key
+    packages, and there is no last-resort key package yet (item 5): not addressed here.
+13. **Forgetting a group: done.** `Group::forget` deletes a group's state from the client's key
+    store; without it a removed member cannot be added to the same group again from the same
+    client (`GroupAlreadyExists`).
+
+A refused Welcome no longer uses up the joiner's key package. OpenMLS
+deletes the key package as soon as it finds the Welcome's `new_member`
+reference, a plaintext field, before the Welcome is decrypted or checked;
+`Group::join` now puts back anything a failed attempt deleted, as the 1:1
+protocol does with one-time prekeys (§8). Regression test
+`refused_welcome_does_not_burn_the_key_package`.
+
+### 28.9 Group rules, policy and limits
+
+**Configuration.** `Group::create_with(client, &GroupConfig { policy, limits })`.
+`Group::create` is `create_with(GroupConfig::default())`, and a group made with the default config
+carries no extension and is byte for byte what it always was.
+
+**Where the rules live.** A non-default config is written into the group context as a private-use
+MLS extension of type `0xF0A1` (`RULES_EXTENSION_TYPE`, RFC 9420 §17.3) and listed in the group's
+`RequiredCapabilities`, so (a) every member agrees on it (it is part of the confirmed group state,
+RFC 9420 §8.1), (b) it reaches joiners through the Welcome, and (c) every key package must advertise
+the extension type. Every key package made by `GroupClient` does; a plain OpenMLS client must list
+`ExtensionType::Unknown(0xF0A1)` in its capabilities to be added to such a group.
+
+**Encoding** (big-endian): `version u8 = 1 | mode u8 (0 any member, 1 admins only) | n u8 |
+n * SHA-256(identity bytes) | max_members u32 | max_adds_per_commit u32 | max_pending_proposals u32 |
+max_pending_per_member u32`. In admins-only mode the first hash is the creator and `n` is at most
+`MAX_ADMINS + 1 = 33`; in any-member mode `n = 0`. Parsing is strict (unknown version or mode, wrong
+length, a zero limit: `GroupError::InvalidConfig`, the join or create is refused).
+
+**Policy `AdminsOnly { admins }`.** The creator and the listed identities are admins. A commit's
+Add and Remove proposals are checked against *who proposed each one* (by value the committer, by
+reference the original proposer), so an admin committing a non-admin's proposal does not launder it.
+Rules: only admins add; only admins remove others; nobody but the creator removes the creator; a
+member removing its own leaf (leaving) is always allowed; updates are only ever of one's own leaf
+(§28.4). A violation is refused by every receiver as
+`GroupError::CommitRefused { reason: NotAuthorized }` (commit) or `GroupError::NotAuthorized`
+(standalone proposal, not stored), with the group unchanged.
+
+**Limits.** Defaults (`GroupLimits::default`): 2,048 members; 1,024 adds per commit; 256 pending
+proposals in total; 16 pending per member. Why: 1,024 adds lets the 999-member batched add of §28.6
+through; 2,048 members is twice the size tested (Welcome about 25 MB); 256 stored proposals is a few
+hundred KB (the unbounded store reached 46 MB for 600 proposals in the attack pass); 16 per member
+stops one member filling the store and blocking everyone else's proposals. A commit that would exceed
+`max_adds_per_commit` or leave more than `max_members` members (members now, plus adds, minus
+distinct removals) is refused by every receiver (`CommitRefused { reason: LimitExceeded }`), and
+`add` refuses before doing any key work. These defaults are part of the protocol: members of one
+group must run versions that agree on them, or a commit one accepts and another refuses splits the
+group (as with any refused commit, §28.4).
+
+**One judge.** `Group::vet` checks credentials, authorization and limits and is called both on
+received commits and on the commit this member has just staged, so a member never sends a commit
+that honest members would refuse for these reasons.
 
 ## 29. Less metadata: padding, cover messages, sealed sender (v2, roadmap Phase 6)
 

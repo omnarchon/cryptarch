@@ -51,8 +51,11 @@ protect against, and what the code delivers as of 0.1.0-alpha (M0 to M5).
   after the next ML-KEM exchange completes (about 71 messages), and the
   M4 code is newer and less reviewed than the rest (SPEC §19–§23,
   deviations D6–D8).
-* Downgrade: Bob's side accepts classic and post-quantum sessions alike.
-  An application that requires post-quantum sessions must check
+* Downgrade: by default Bob's side accepts classic and post-quantum
+  sessions alike. An application that requires post-quantum sessions sets
+  `SessionOptions::require_post_quantum_ratchet`: `accept` then refuses a
+  classic session with `Error::Downgrade` before any one-time prekey is
+  touched (and `initiate` refuses to start one). Without the option, check
   `Session::has_pq_ratchet` after `accept`.
 * Initial messages that use no one-time prekey can be replayed to Bob
   unless the application keeps a set of accepted `handshake_id`s
