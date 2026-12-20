@@ -320,14 +320,15 @@ impl Monitor {
             // The view itself verified: keep the head, record the incident.
             o.check_order()?;
             self.incident = Some(i);
-            verifier.set_head(head.clone());
+            verifier.accept_head(head.clone(), now_ms);
             return Err(Error::UnexpectedValue);
         }
         o.finish()?;
         let newest = o.timestamp(n - 1)?;
         verifier.config().check_future(newest, now_ms)?;
+        verifier.check_not_backdated(newest, n)?;
         *self = next;
-        verifier.set_head(head.clone());
+        verifier.accept_head(head.clone(), now_ms);
         let max_age = verifier.config().max_age_ms;
         if caught_up {
             // Cleared before the age check below, so a caught-up `Stale`

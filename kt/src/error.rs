@@ -26,8 +26,10 @@ pub enum Error {
     /// The newest log entry is older than the client allows, or the owner's
     /// monitor has not seen a fresh entry within that time.
     Stale,
-    /// A log entry's timestamp is further in the future than allowed, or
-    /// timestamps go backwards.
+    /// A log entry's timestamp is further in the future than allowed,
+    /// timestamps go backwards, or an entry added since this client last
+    /// looked is stamped earlier than [`crate::LogConfig::max_head_lag_ms`]
+    /// allows (a backdating log, or a replica that lags more than that).
     BadTimestamp,
     /// A monitoring or audit answer skipped entries, covered the wrong
     /// range, or made no progress.

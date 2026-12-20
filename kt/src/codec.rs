@@ -45,6 +45,11 @@ impl<'a> Reader<'a> {
     pub(crate) fn new(buf: &'a [u8]) -> Self {
         Self { buf }
     }
+    /// A reader for an untrusted network message: input longer than `max`
+    /// bytes is refused before anything is parsed or allocated.
+    pub(crate) fn bounded(buf: &'a [u8], max: usize) -> Result<Self> {
+        if buf.len() > max { Err(Error::Decode) } else { Ok(Self { buf }) }
+    }
     pub(crate) fn take(&mut self, n: usize) -> Result<&'a [u8]> {
         if self.buf.len() < n {
             return Err(Error::Decode);
