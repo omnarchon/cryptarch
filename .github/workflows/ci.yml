@@ -47,8 +47,8 @@ jobs:
         with: { toolchain: stable, components: clippy }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with: { save-if: "${{ github.ref == 'refs/heads/main' }}" }
-      - run: cargo clippy --all-targets --all-features -- -D warnings
-      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - run: cargo clippy --locked --all-targets -- -D warnings
 
   test:
     strategy:
@@ -63,8 +63,8 @@ jobs:
         with: { toolchain: "${{ matrix.toolchain }}" }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with: { save-if: "${{ github.ref == 'refs/heads/main' }}", key: "${{ matrix.toolchain }}" }
-      - run: cargo test --all-features
-      - run: cargo test --no-default-features
+      - run: cargo test --locked --all-features
+      - run: cargo test --locked --no-default-features
 
   docs:
     runs-on: ubuntu-latest
@@ -75,9 +75,9 @@ jobs:
         with: { toolchain: stable }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with: { save-if: "${{ github.ref == 'refs/heads/main' }}" }
-      - run: cargo doc --no-deps --all-features
+      - run: cargo doc --locked --no-deps --all-features
         env: { RUSTDOCFLAGS: -D warnings }
-      - run: cargo doc --no-deps
+      - run: cargo doc --locked --no-deps
         env: { RUSTDOCFLAGS: -D warnings }
 
   bench-and-ct-build:
@@ -90,8 +90,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with: { save-if: "${{ github.ref == 'refs/heads/main' }}", workspaces: ". -> target\nct-checks -> target" }
       # Compile only: timings on shared CI runners are too noisy to gate on.
-      - run: cargo bench --all-features --no-run
-      - run: cd ct-checks && cargo build --release
+      - run: cargo bench --locked --all-features --no-run
+      - run: cd ct-checks && cargo build --locked --release
         # an env RUSTFLAGS overrides ct-checks/.cargo/config.toml, so repeat its cfg here
         env: { RUSTFLAGS: "-D warnings --cfg pqratchet_ct" }
 
@@ -105,7 +105,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with: { save-if: "${{ github.ref == 'refs/heads/main' }}", workspaces: leak-checks }
       # Single-threaded: the freed-memory allocator is global.
-      - run: cd leak-checks && cargo test --release -- --test-threads=1
+      - run: cd leak-checks && cargo test --locked --release -- --test-threads=1
 
   key-transparency:
     runs-on: ubuntu-latest
@@ -117,12 +117,12 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with: { save-if: "${{ github.ref == 'refs/heads/main' }}", workspaces: kt }
       - run: cd kt && cargo fmt --check
-      - run: cd kt && cargo clippy --all-targets --all-features -- -D warnings
-      - run: cd kt && cargo test --all-features
+      - run: cd kt && cargo clippy --locked --all-targets --all-features -- -D warnings
+      - run: cd kt && cargo test --locked --all-features
       - run: python3 kt/vectors/check_vectors.py  # exits non-zero on a mismatch
-      - run: cd kt && cargo doc --no-deps --all-features
+      - run: cd kt && cargo doc --locked --no-deps --all-features
         env: { RUSTDOCFLAGS: -D warnings }
-      - run: cd kt && cargo build --target thumbv7em-none-eabihf
+      - run: cd kt && cargo build --locked --target thumbv7em-none-eabihf
 
   no_std-and-wasm:
     runs-on: ubuntu-latest
@@ -133,9 +133,9 @@ jobs:
         with: { toolchain: stable, targets: "wasm32-unknown-unknown,thumbv7em-none-eabihf" }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with: { save-if: "${{ github.ref == 'refs/heads/main' }}" }
-      - run: cargo build --target wasm32-unknown-unknown --all-features
-      - run: cargo build --target thumbv7em-none-eabihf
-      - run: cargo build --target thumbv7em-none-eabihf --features experimental-spqr
+      - run: cargo build --locked --target wasm32-unknown-unknown --all-features
+      - run: cargo build --locked --target thumbv7em-none-eabihf
+      - run: cargo build --locked --target thumbv7em-none-eabihf --features experimental-spqr
 
   # The full Miri run (about 65 minutes) is in deep.yml. Per change, Miri
   # checks the parsers and framing code, where undefined behaviour would hide
@@ -150,7 +150,7 @@ jobs:
         with: { toolchain: nightly, components: miri }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with: { save-if: "${{ github.ref == 'refs/heads/main' }}" }
-      - run: "cargo miri test --lib -- padding:: wire::tests"
+      - run: "cargo miri test --locked --lib -- padding:: wire::tests"
 
   # Per change: short smoke runs of every target. Long runs are in deep.yml.
   fuzz-smoke:
@@ -190,8 +190,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with: { save-if: "${{ github.ref == 'refs/heads/main' }}", workspaces: groups, key: "${{ matrix.toolchain }}" }
       - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
 
   supply-chain:
     runs-on: ubuntu-latest
