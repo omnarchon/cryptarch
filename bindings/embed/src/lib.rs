@@ -491,7 +491,9 @@ impl PreKeyState {
             return Err(PqError::Malformed);
         }
         Ok(rest
-            .chunks_exact(8)
+            .as_chunks::<8>()
+            .0
+            .iter()
             .map(|c| {
                 let id = |b: &[u8]| u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
                 (id(&c[..4]), id(&c[4..]))

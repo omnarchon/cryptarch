@@ -288,20 +288,27 @@ typedef struct PqBytes {
 /**
  * Options for [`pq_session_initiate`] and [`pq_session_accept`]. Pass NULL
  * for the defaults (everything off, no pinned identity).
+ *
+ * The flags are bytes that must be exactly 0 or 1; any other value is
+ * refused with `PQ_ERROR_INVALID_ARGUMENT`. (They are not `bool`: a Rust
+ * `bool` holding any other byte is undefined behaviour, and a flag such as
+ * `require_initiator_signature` must never be silently read as off, for
+ * example from an uninitialised struct or a binding that does not write
+ * canonical C booleans.)
  */
 typedef struct PqSessionOptions {
   /**
-   * Initiator only, EXPERIMENTAL: run the post-quantum (SPQR) ratchet.
+   * Initiator only, EXPERIMENTAL: run the post-quantum (SPQR) ratchet (0 or 1).
    */
-  bool post_quantum_ratchet;
+  uint8_t post_quantum_ratchet;
   /**
-   * Initiator only: sign the handshake with the hybrid identity.
+   * Initiator only: sign the handshake with the hybrid identity (0 or 1).
    */
-  bool sign_initiator;
+  uint8_t sign_initiator;
   /**
-   * Responder only: refuse unsigned prekey messages.
+   * Responder only: refuse unsigned prekey messages (0 or 1).
    */
-  bool require_initiator_signature;
+  uint8_t require_initiator_signature;
   /**
    * The contact's pinned public identity key, or NULL.
    */
@@ -311,9 +318,9 @@ typedef struct PqSessionOptions {
    */
   size_t pinned_peer_len;
   /**
-   * Refuse an unpadded session (`PQ_ERROR_NOT_PADDED`).
+   * Refuse an unpadded session (`PQ_ERROR_NOT_PADDED`) (0 or 1).
    */
-  bool require_padding;
+  uint8_t require_padding;
 } PqSessionOptions;
 
 #ifdef __cplusplus
