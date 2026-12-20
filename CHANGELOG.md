@@ -6,6 +6,26 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Documentation and demo hardening (from an adversarial test pass)
+- **`RatchetConfig::max_skipped_keys` docs now match the behaviour.** It caps
+  each ratchet's cache; a post-quantum session has two, so it holds at most
+  twice the limit (as SPEC §20 already said). `Session::skipped_key_count`
+  documents that it counts both. New test
+  `skipped_keys_are_capped_per_ratchet_so_twice_in_total`.
+- **`Error::DuplicateMessage` docs now match the behaviour.** A repeat on the
+  current receiving chain is `DuplicateMessage`; a message from a chain that
+  has been replaced (including one whose skipped key expired) cannot be told
+  from a forgery and fails as `Decrypt` (as SPEC §10 already said). New test
+  `late_and_repeated_messages_get_the_documented_error`. No behaviour change.
+- **`examples/chat` listener (demo only):** a 3 s HELLO timeout (was 10 s), a
+  60 s limit for a connection that never delivers a decryptable message (it
+  could hold the single chat slot forever), and a cap of 64 unused one-time
+  prekeys (each unauthenticated connection used to add one and grow
+  `prekeys.bin` without limit). Not a fix for denial of service: HELLO is
+  still unauthenticated.
+- `attack-harness/`: mutation harness, targeted attack scenarios and a
+  man-in-the-middle proxy used for the pass above. Not built by the main crate.
+
 ### Security: pre-release fixes (issues #27, #28, #29, #30, #33)
 - **Sealed sender expiry is enforced at every step (#30).** `seal` and
   `seal_cover` refuse a cached `SealingKey` once `now > not_after`, and

@@ -83,8 +83,14 @@ pub struct RatchetConfig {
     /// (`MAX_SKIP` in the spec). A message over the limit is rejected with
     /// [`Error::TooManySkippedMessages`] and nothing is changed.
     pub max_skip: u32,
-    /// Most skipped keys stored in total. When the cache is full, the
+    /// Most skipped keys stored by one ratchet. When the cache is full, the
     /// oldest keys are deleted first.
+    ///
+    /// The Triple Ratchet (feature `experimental-spqr`) keeps a second cache
+    /// for its post-quantum chains under the same limit, so a post-quantum
+    /// [`Session`](crate::Session) holds at most **twice** this many keys
+    /// (SPEC §20); [`Session::skipped_key_count`](crate::Session::skipped_key_count)
+    /// counts both.
     pub max_skipped_keys: usize,
     /// Skipped keys from a receiving chain are deleted once this many newer
     /// receiving chains have started (that is, after this many changes of
@@ -322,9 +328,15 @@ impl DoubleRatchet {
     /// # Errors
     ///
     /// [`Error::Decrypt`] if the message does not authenticate (tampered, or not for this session),
-    /// [`Error::DuplicateMessage`] if it was already decrypted or its key has expired,
+    /// [`Error::DuplicateMessage`] if it is a repeat of, or older than, a message already decrypted
+    /// on the *current* receiving chain (this includes a skipped key already used),
     /// [`Error::TooManySkippedMessages`] if it would skip more than `max_skip` messages, and
     /// [`Error::Malformed`] for an inconsistent header. The state is unchanged on any error.
+    ///
+    /// A message from a receiving chain that has since been replaced (its skipped key was used,
+    /// or it expired by `max_chain_age` or the cache cap) carries a ratchet key we no longer know,
+    /// so it is indistinguishable from a forgery and fails as [`Error::Decrypt`], not
+    /// [`Error::DuplicateMessage`] (SPEC §10).
     pub fn decrypt<R: CryptoRng + ?Sized>(&mut self, message: &Message, rng: &mut R) -> Result<Vec<u8>> {
         let salt = message.salt.as_ref();
         self.decrypt_with(&message.header, salt, |mk, ad| open(mk, ad, &message.header, salt, &message.ciphertext), rng)

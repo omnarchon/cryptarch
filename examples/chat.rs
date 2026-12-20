@@ -25,7 +25,11 @@
 //! connection a prekey bundle with fresh one-time prekeys. Everything that
 //! crosses the socket is in the versioned `pqratchet::wire` format.
 //!
-//! **Demo only.** The storage key is kept in a plain file next to the data,
+//! **Demo only.** The HELLO that opens a connection is not authenticated, so
+//! the listener limits what an unproven connection can do (a short HELLO
+//! timeout, a 60 s limit before the first decryptable message, and a cap on
+//! unused one-time prekeys); it is still not hardened against a determined
+//! denial of service. The storage key is kept in a plain file next to the data,
 //! there is no account system, and nothing checks who is on the other end
 //! except the safety number you compare yourself. Experimental, unaudited:
 //! do not use to protect real people.
@@ -36,6 +40,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
+use std::time::Instant;
 
 use pqratchet::handshake::{PreKeyBundle, PreKeyOptions, PreKeySecrets};
 use pqratchet::wire;
@@ -55,8 +60,21 @@ const BUNDLE: u8 = 2; // payload: wire-encoded prekey bundle
 const MSG: u8 = 3; // payload: wire-encoded message
 // v2 prekey messages add up to ~7 KB of handshake data (SPEC §26.5).
 const MAX_FRAME: usize = wire::MAX_CIPHERTEXT_LEN + 16384;
-/// How long the listener waits for a new connection's HELLO.
-const HELLO_TIMEOUT: core::time::Duration = core::time::Duration::from_secs(10);
+/// How long the listener waits for a new connection's HELLO. Connections are
+/// greeted one at a time, so this is also how long one silent connection can
+/// delay everyone behind it.
+const HELLO_TIMEOUT: core::time::Duration = core::time::Duration::from_secs(3);
+/// How long the listener keeps a connection that has not yet delivered one
+/// message it could decrypt. HELLO proves nothing (it is just a public key),
+/// so without this limit anyone who can open a socket could hold the single
+/// chat slot forever and lock the real contact out.
+const UNPROVEN_CONN_LIMIT: core::time::Duration = core::time::Duration::from_secs(60);
+/// Most unused one-time prekeys the listener keeps. Each new connection is
+/// handed a fresh one and a copy of the secrets is saved to disk, so without
+/// a cap anyone could make that file grow without limit. Past the cap new
+/// connections get the base bundle (signed prekey and last-resort KEM key,
+/// no one-time prekey).
+const MAX_UNUSED_ONE_TIME_PREKEYS: usize = 64;
 
 fn send_frame(s: &mut TcpStream, kind: u8, payload: &[u8]) -> io::Result<()> {
     let mut buf = Vec::with_capacity(5 + payload.len());
@@ -167,6 +185,11 @@ impl Prekeys {
 
     /// A bundle with a fresh X25519 and a fresh ML-KEM one-time prekey.
     fn fresh_bundle(&mut self, store: &Store, id: &IdentityKeyPair) -> BoxResult<Vec<u8>> {
+        if self.secrets.one_time_prekey_count() >= MAX_UNUSED_ONE_TIME_PREKEYS
+            || self.secrets.kem_one_time_prekey_count() >= MAX_UNUSED_ONE_TIME_PREKEYS
+        {
+            return Ok(wire::encode_bundle(&self.base));
+        }
         let mut b = self.base.clone();
         b.one_time_prekey = self.secrets.add_one_time_prekeys(1, &mut rng()).pop();
         if let Some(k) = self.secrets.add_kem_one_time_prekeys(id, 1, &mut rng()).pop() {
@@ -199,6 +222,9 @@ struct Chat<'a> {
     prekeys: Option<&'a mut Prekeys>,
     /// Connector only: start new sessions with the post-quantum ratchet.
     pq: bool,
+    /// Whether the peer has delivered a message we could decrypt on this
+    /// connection (the only proof of who is on the other end).
+    proven: bool,
 }
 
 fn describe(s: &Session) -> &'static str {
@@ -301,6 +327,7 @@ impl Chat<'_> {
         if let Some(s) = &self.session {
             self.store.save_session(s)?;
         }
+        self.proven = true;
         println!("{}> {}", short(&self.peer), String::from_utf8_lossy(&text));
         Ok(())
     }
@@ -332,7 +359,25 @@ fn run(
     });
     println!("* connected to {} — type to chat, /safety, /info, /quit", short(&chat.peer));
     chat.announce_safety();
-    while let Ok(ev) = lines.recv() {
+    let started = Instant::now();
+    loop {
+        // The listener drops a connection that never proves itself (see
+        // UNPROVEN_CONN_LIMIT); the connector, and proven peers, may idle.
+        let ev = if chat.prekeys.is_some() && !chat.proven {
+            match lines.recv_timeout(UNPROVEN_CONN_LIMIT.saturating_sub(started.elapsed())) {
+                Ok(ev) => ev,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    println!("* dropped a connection that sent no valid message within {}s", UNPROVEN_CONN_LIMIT.as_secs());
+                    return Ok(false);
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match lines.recv() {
+                Ok(ev) => ev,
+                Err(_) => break,
+            }
+        };
         match ev {
             Event::Line(l) if l == "/quit" => return Ok(true),
             Event::Line(l) if l == "/safety" => {
@@ -414,7 +459,7 @@ fn listen(store: &Store, addr: &str) -> BoxResult<()> {
             }
         };
         let session = store.load_session(&peer)?;
-        let chat = Chat { store, me: &me, peer, session, bundle: None, prekeys: Some(&mut prekeys), pq: false };
+        let chat = Chat { store, me: &me, peer, session, bundle: None, prekeys: Some(&mut prekeys), pq: false, proven: false };
         conn += 1;
         match run(conn, stream, chat, &rx, tx.clone()) {
             Ok(true) => break,
@@ -489,7 +534,7 @@ fn connect(store: &Store, addr: &str, pq: bool) -> BoxResult<()> {
     }
     let (tx, rx) = mpsc::channel();
     spawn_stdin(tx.clone());
-    let chat = Chat { store, me: &me, peer, session, bundle: Some(bundle), prekeys: None, pq };
+    let chat = Chat { store, me: &me, peer, session, bundle: Some(bundle), prekeys: None, pq, proven: false };
     run(1, stream, chat, &rx, tx).map(|_| ())
 }
 

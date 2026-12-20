@@ -415,6 +415,40 @@ fn skipped_keys_expire_after_max_chain_age() {
     assert!(dec(&mut b, &lost).is_err());
 }
 
+/// Which error a late or repeated message gets (SPEC §10): a repeat on the
+/// *current* receiving chain is `DuplicateMessage`; a message from a chain
+/// that has since been replaced carries an unknown ratchet key, cannot be told
+/// from a forgery, and fails as `Decrypt`, whether its skipped key expired or
+/// was already used. The `Error` docs must say the same.
+#[test]
+fn late_and_repeated_messages_get_the_documented_error() {
+    let cfg = RatchetConfig { max_chain_age: 1, ..RatchetConfig::default() };
+    let (mut a, mut b) = pair_with(cfg);
+    let lost = a.encrypt(b"late").expect("enc");
+    let next = a.encrypt(b"next").expect("enc");
+    dec(&mut b, &next).expect("dec");
+    // Repeat on the current receiving chain.
+    assert_eq!(dec(&mut b, &next), Err(Error::DuplicateMessage));
+    let round = |a: &mut DoubleRatchet, b: &mut DoubleRatchet| {
+        let r = b.encrypt(b"r").expect("enc");
+        dec(a, &r).expect("dec");
+        let m = a.encrypt(b"m").expect("enc");
+        dec(b, &m).expect("dec");
+        m
+    };
+    let last = round(&mut a, &mut b);
+    // Repeat of the newest message: still the current chain.
+    assert_eq!(dec(&mut b, &last), Err(Error::DuplicateMessage));
+    round(&mut a, &mut b);
+    round(&mut a, &mut b);
+    assert_eq!(b.skipped_key_count(), 0, "the late message's key has expired");
+    // Too late: its chain was replaced and its key deleted.
+    assert_eq!(dec(&mut b, &lost), Err(Error::Decrypt));
+    // The failed attempt changed nothing.
+    let m = a.encrypt(b"still works").expect("enc");
+    assert_eq!(dec(&mut b, &m).expect("dec"), b"still works");
+}
+
 // ---------- encoding ----------
 
 #[test]

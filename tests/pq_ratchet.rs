@@ -425,6 +425,32 @@ fn random_conversations() {
     }
 }
 
+/// `max_skipped_keys` applies to each of the two ratchets (SPEC §11, §20),
+/// so a post-quantum session holds at most twice the limit, and can really
+/// reach more than the limit; `skipped_key_count` and the `RatchetConfig`
+/// docs say so. Leapfrogging over runs of lost messages fills both caches.
+#[test]
+fn skipped_keys_are_capped_per_ratchet_so_twice_in_total() {
+    const CAP: usize = 40;
+    let cfg = RatchetConfig { max_skip: 100, max_skipped_keys: CAP, max_chain_age: 1000 };
+    let alice_id = IdentityKeyPair::generate(&mut rng());
+    let mut bb = bob();
+    let bundle = bb.upload.next_bundle();
+    let (mut a, first) = Session::initiate_pq_with_config(&alice_id, &bundle, b"0", cfg, &mut rng()).expect("i");
+    let (mut b, _) = Session::accept_with_config(&bb.id, &mut bb.prekeys, &first, cfg, &mut rng()).expect("a");
+    let reply = b.encrypt(b"r").expect("enc");
+    a.decrypt(&reply, &mut rng()).expect("dec");
+    let msgs: Vec<Vec<u8>> = (0..600).map(|i| a.encrypt(&[i as u8]).expect("enc")).collect();
+    let mut most = 0;
+    for chunk in msgs.chunks(60) {
+        // Deliver only the last of each run of 60: the other 59 are skipped.
+        b.decrypt(chunk.last().expect("chunk"), &mut rng()).expect("dec");
+        most = most.max(b.skipped_key_count());
+    }
+    assert!(most <= 2 * CAP, "held {most} skipped keys, more than twice the limit {CAP}");
+    assert!(most > CAP, "expected both caches to fill (held {most}); if only one does, update the docs");
+}
+
 // ---------- our own regression vector ----------
 
 /// Fixed seeds must always give the same wire bytes. A change here is a

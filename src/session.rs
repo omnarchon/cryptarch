@@ -855,7 +855,9 @@ impl Session {
         }
     }
 
-    /// How many keys for not-yet-arrived messages are held.
+    /// How many keys for not-yet-arrived messages are held. In a post-quantum
+    /// session this counts both ratchets' caches, so it can reach twice
+    /// [`RatchetConfig::max_skipped_keys`].
     pub fn skipped_key_count(&self) -> usize {
         match &self.ratchet {
             Engine::Classic(r) => r.skipped_key_count(),

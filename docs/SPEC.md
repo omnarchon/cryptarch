@@ -225,8 +225,9 @@ like case 3 with an unknown key; it fails as `Decrypt`, not
   message can cause at most `max_skip` chain steps, plus up to `max_skip`
   SPQR steps in post-quantum sessions (security review F3). Lowering
   `max_skip` lowers this cost proportionally.
-* `max_skipped_keys` [2000]: total stored. When over, the oldest keys are
-  deleted first.
+* `max_skipped_keys` [2000]: most stored by one ratchet. When over, the
+  oldest keys are deleted first. A post-quantum session has a second cache
+  under the same limit (§20), so it holds at most twice this many.
 * `max_chain_age` [5]: keys from a receiving chain are deleted once that
   many newer receiving chains exist (one per change of direction by the
   other side). Event-based, not time-based, as the spec prefers.
