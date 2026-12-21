@@ -157,3 +157,22 @@ fn jump_limit_is_exact_for_authentic_messages() {
     assert_eq!(deliver(&mut b, &edge, &mut r).expect("accepted"), b"x");
     assert_eq!(b.skipped_key_count(), 20);
 }
+
+#[test]
+fn restored_limits_are_capped_not_trusted() {
+    // A blob that claims enormous limits (an old build, a backup, a bug) must
+    // not let one forged message demand billions of key derivations later.
+    let huge = RatchetConfig { max_skip: u32::MAX, max_skipped_keys: usize::MAX >> 1, max_chain_age: 7 };
+    let (a, _b, _r) = pair(huge, 9);
+    let bytes = a.to_state_bytes().expect("export");
+    let back = DoubleRatchet::from_state(&mut codec::Reader::new(&bytes)).expect("import");
+    assert_eq!(back.config().max_skip, MAX_RESTORED_SKIP);
+    assert_eq!(back.config().max_skipped_keys, MAX_RESTORED_SKIPPED_KEYS);
+    assert_eq!(back.config().max_chain_age, 7, "other fields are untouched");
+    // Limits at or under the ceiling survive unchanged.
+    let ok = RatchetConfig { max_skip: MAX_RESTORED_SKIP, max_skipped_keys: 5, max_chain_age: 1 };
+    let (a, _b, _r) = pair(ok, 9);
+    let bytes = a.to_state_bytes().expect("export");
+    let back = DoubleRatchet::from_state(&mut codec::Reader::new(&bytes)).expect("import");
+    assert_eq!(*back.config(), ok);
+}

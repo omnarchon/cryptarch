@@ -99,6 +99,8 @@ pub struct RatchetConfig {
     pub max_chain_age: u32,
 }
 
+// Saved state lowers `max_skip` and `max_skipped_keys` to 2^20 on import (SPEC §20).
+
 impl Default for RatchetConfig {
     fn default() -> Self {
         Self { max_skip: 1000, max_skipped_keys: 2000, max_chain_age: 5 }
@@ -597,8 +599,14 @@ impl DoubleRatchet {
 
     /// Strict inverse of [`Self::to_state_bytes`], reading from `r`.
     pub(crate) fn from_state(r: &mut codec::Reader<'_>) -> Result<Self> {
-        let max_skip = r.u32()?;
-        let max_skipped_keys = usize::try_from(r.u64()?).map_err(|_| Error::Malformed)?;
+        // The blob is authenticated, but it may come from a build with other
+        // limits, from a backup, or from a bug. Limits above these ceilings
+        // are lowered, not trusted: `max_skip` is the work one forged message
+        // can demand (about 0.25 s at the ceiling) and `max_skipped_keys` the
+        // memory a cache may reach. Lowering is the safe direction: later
+        // messages that need more are refused, nothing else changes.
+        let max_skip = r.u32()?.min(MAX_RESTORED_SKIP);
+        let max_skipped_keys = usize::try_from(r.u64()?).map_err(|_| Error::Malformed)?.min(MAX_RESTORED_SKIPPED_KEYS);
         let max_chain_age = r.u32()?;
         let config = RatchetConfig { max_skip, max_skipped_keys, max_chain_age };
         let ad = r.bytes_u32(MAX_AD_LEN)?.to_vec();
@@ -651,6 +659,10 @@ impl DoubleRatchet {
 
 /// Upper bound on the associated data accepted from saved state.
 const MAX_AD_LEN: usize = 4096;
+/// Ceiling for `max_skip` read from saved state (1000 times the default).
+const MAX_RESTORED_SKIP: u32 = 1 << 20;
+/// Ceiling for `max_skipped_keys` read from saved state.
+const MAX_RESTORED_SKIPPED_KEYS: usize = 1 << 20;
 
 fn put_opt(out: &mut Vec<u8>, v: Option<&[u8; 32]>) {
     match v {
