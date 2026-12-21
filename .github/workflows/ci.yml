@@ -168,8 +168,8 @@ jobs:
         with: { save-if: "${{ github.ref == 'refs/heads/main' }}", workspaces: fuzz }
       - run: |
           cd fuzz
-          mkdir -p corpus/pq_session_decrypt corpus/kt_decode corpus/sealed_open
-          for t in wire_decode session_decrypt session_accept storage_import pq_session_decrypt kt_decode sealed_open; do
+          mkdir -p corpus/pq_session_decrypt corpus/kt_decode corpus/sealed_open corpus/erasure_decode corpus/embed_inputs corpus/groups_inputs
+          for t in wire_decode session_decrypt session_accept storage_import pq_session_decrypt kt_decode sealed_open erasure_decode embed_inputs groups_inputs; do
             cargo +nightly fuzz run --target x86_64-unknown-linux-gnu "$t" "corpus/$t" -- -max_total_time=30 -max_len=16384
           done
 

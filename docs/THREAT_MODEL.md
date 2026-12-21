@@ -65,8 +65,8 @@ protect against, and what the code delivers as of 0.1.0-alpha (M0 to M5).
   (SPEC §8, §15). One captured message has one `handshake_id`: the parser
   accepts exactly one canonical, prime-order-subgroup encoding of Alice's
   ephemeral key (SPEC §7; before this check, v1 messages had eight). The
-  language bindings do not yet expose `handshake_id` or a replay store, so
-  binding users cannot apply this defence themselves yet.
+  language bindings export `handshake_id` (`pq_handshake_id`,
+  `handshakeId`) but keep no replay store: the application keeps the set.
 * Message headers (ratchet public key, counters) are not encrypted. A
   server can see how many messages each side sent per turn, unless the
   app wraps messages in sealed-sender envelopes (`docs/METADATA.md`).

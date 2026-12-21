@@ -6,6 +6,24 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Hardening from the AI pre-audit: items first left for later
+- **Identity keys have one encoding.** `VerifyingKey::from_bytes` now also
+  refuses non-canonical encodings and keys with a small-order component (an
+  Ed25519 key had seven torsion aliases and about 20 non-canonical forms, each
+  giving a different `Enc(IK)`, safety number and pin). Honest keys pass.
+- **Restored limits are capped.** Saved state's `max_skip` and
+  `max_skipped_keys` are lowered to 2^20 on import (a forged blob could carry
+  `u32::MAX`; the storage key is still needed to make one).
+- **Bindings export `handshake_id`** (`pq_handshake_id` in C, `handshakeId`
+  in JavaScript, `handshake_id` in the shared facade for Kotlin and Swift), so
+  an application using a binding can keep the replay cache SPEC §8 asks for.
+  The C header also says output parameters must not overlap.
+- **`GroupClient` wipes its key store on drop** (everything still held; what
+  OpenMLS freed earlier is not reached, see SPEC §28.8 item 14).
+- **Three new fuzz targets**: `erasure_decode`, `embed_inputs`,
+  `groups_inputs`; each ran 60 s with no finding. A randomized unit test
+  drives the chunk decoder in the ordinary test run.
+
 ### Documentation and demo hardening (from an adversarial test pass)
 - **`RatchetConfig::max_skipped_keys` docs now match the behaviour.** It caps
   each ratchet's cache; a post-quantum session has two, so it holds at most

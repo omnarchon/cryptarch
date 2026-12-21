@@ -60,6 +60,9 @@ pub(crate) mod kdf;
 mod spqr;
 
 pub use braid::{SckaKind, SckaMessage};
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub use chunk::fuzz_decoder;
 pub use chunk::{CHUNK_LEN, CHUNK_TAG_LEN, Chunk};
 pub use spqr::PqHeader;
 

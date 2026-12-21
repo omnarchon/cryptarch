@@ -80,7 +80,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [wire_decode, session_decrypt, session_accept, storage_import, pq_session_decrypt, kt_decode, sealed_open]
+        target: [wire_decode, session_decrypt, session_accept, storage_import, pq_session_decrypt, kt_decode, sealed_open, erasure_decode, embed_inputs, groups_inputs]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master

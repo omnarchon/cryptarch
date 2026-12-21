@@ -62,6 +62,35 @@ pub struct GroupClient {
     min_key_package_remaining: u64,
 }
 
+/// Overwrite every stored value with zeros, in place. The in-memory store
+/// keeps each group secret (epoch secrets, HPKE and signature private keys)
+/// as plain bytes in a map and frees them unwiped when OpenMLS deletes or
+/// replaces them; this reaches whatever is still held. Keys (labels and
+/// public identifiers) are left alone.
+fn zero_values(values: &mut std::collections::HashMap<Vec<u8>, Vec<u8>>) {
+    use zeroize::Zeroize as _;
+    for v in values.values_mut() {
+        // The slice, not the `Vec`: `Vec::zeroize` also clears it. Capacity beyond the length held nothing.
+        v.as_mut_slice().zeroize();
+    }
+}
+
+impl Drop for GroupClient {
+    /// Wipes whatever the key store still holds: every group secret and
+    /// private key of every group this client was in. What OpenMLS already
+    /// deleted or replaced earlier (past epochs' secrets) was freed by the
+    /// store without wiping; see SPEC §28.8.
+    fn drop(&mut self) {
+        // A poisoned lock still guards the data: wipe it anyway.
+        let mut values = match self.provider.storage().values.write() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        zero_values(&mut values);
+        values.clear();
+    }
+}
+
 impl fmt::Debug for GroupClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("GroupClient")
@@ -231,5 +260,29 @@ impl GroupClient {
             .map_err(mls)?;
         let msg = MlsMessageOut::from(bundle.key_package().clone());
         msg.tls_serialize_detached().map_err(mls)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_values_wipes_in_place() {
+        let mut m = std::collections::HashMap::new();
+        m.insert(b"epoch secret".to_vec(), vec![0xAB; 48]);
+        m.insert(b"private key".to_vec(), vec![0xCD; 32]);
+        zero_values(&mut m);
+        assert!(m.values().all(|v| v.iter().all(|&b| b == 0)));
+        assert_eq!(m.values().map(Vec::len).sum::<usize>(), 80, "lengths are kept: wiped, not removed");
+    }
+
+    #[test]
+    fn a_live_client_holds_secrets_and_drop_runs() {
+        let mut r = rand_core::UnwrapErr(getrandom::SysRng);
+        let id = pqratchet::IdentityKeyPair::generate(&mut r);
+        let client = GroupClient::new(id, GroupSuite::default()).expect("client");
+        assert!(!client.provider.storage().values.read().expect("lock").is_empty(), "the signer is stored");
+        drop(client); // must not panic
     }
 }

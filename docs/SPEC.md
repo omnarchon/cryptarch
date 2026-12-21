@@ -395,8 +395,10 @@ XOR of the states leaks and a blob can be forged). Pass the operating
 system's RNG (the bindings do); never a seeded or restored RNG. The same
 assumption holds for every ephemeral key and restore salt in the protocol.
 A blob is not bound to a contact or slot (it decrypts wherever the storage
-key and format match), and import trusts the limits inside it (`max_skip`,
-epoch); the storage key is the only authentication. State buffers are
+key and format match), and import takes the limits from it, lowered to at most 2^20 for `max_skip`
+and for `max_skipped_keys` (about 0.25 s of key derivation for one forged
+message at the ceiling; a limit above it is lowered, never trusted); the
+storage key is the only authentication. State buffers are
 sized exactly and wiped after use. Decrypted state is parsed strictly
 (counts checked against remaining bytes, duplicate ids rejected,
 `skipped.len() ≤ max_skipped_keys`).
@@ -415,11 +417,17 @@ copies. The bindings add a save marker that the app keeps outside backups
 
 ## 18. Fuzzing (M3)
 
-`fuzz/` holds four `cargo-fuzz` targets: `wire_decode` (every parser, plus
+`fuzz/` holds `cargo-fuzz` targets: `wire_decode` (every parser, plus
 parse → encode round trip must be byte-identical), `session_decrypt`
 (failure must leave the session usable), `session_accept` (failure must not
-consume prekeys) and `storage_import` (also feeds arbitrary decrypted state
-to the state parsers). The plan's exit criterion is 24 hours per target
+consume prekeys), `storage_import` (also feeds arbitrary decrypted state
+to the state parsers), `pq_session_decrypt`, `kt_decode`, `sealed_open`, and
+three that reach code the others cannot: `erasure_decode` (the chunk decoder
+and `reed-solomon-simd` under it, which sees chunks only after message
+authentication, so fuzzing `decrypt` never gets there), `embed_inputs` (every
+function of the bindings' facade that takes wire bytes or a saved blob) and
+`groups_inputs` (processing a message, joining from a Welcome and adding a
+key package, in OpenMLS-based groups). The plan's exit criterion is 24 hours per target
 without a crash; so far they have run for 20 minutes each (see CHANGELOG).
 
 
@@ -804,12 +812,15 @@ Enc(IK)          = 0x01 || pk_ed                      (classic, 33 bytes)
                  | 0x02 || pk_ml || pk_ed             (hybrid, 1985 bytes)
 ```
 
-* Encodings are not unique per secret: an Ed25519 public key has seven
-  small-order aliases and about 20 non-canonical low-y encodings that are
-  accepted (only `is_weak` is checked). They give different `Enc(IK)`, safety
-  numbers and pins, but cannot be used to impersonate: swapping `IK_A` for an
-  alias gives `Decrypt`, and signatures cover the key bytes. Treat the encoded
-  identity, not the secret, as the identity.
+* Encodings are unique per key: `VerifyingKey::from_bytes` accepts exactly
+  one encoding of each key in the prime-order subgroup (canonical y, on the
+  curve, no small-order component, not weak). Earlier versions accepted seven
+  small-order aliases and about 20 non-canonical low-y encodings of every
+  key; they gave different `Enc(IK)`, safety numbers and pins for one person
+  (not exploitable: swapping `IK_A` for an alias gave `Decrypt`, and
+  signatures cover the key bytes). An identity blob or bundle that carries
+  such an encoding is now refused with `InvalidKey`; honest keys are
+  unaffected.
 * The X25519 key used in PQXDH's DH1 / DH2 is still derived from the
   Ed25519 half (D1, §2). The ML-DSA half is used only for signing; it is
   never converted or used for key agreement.
@@ -2275,12 +2286,16 @@ joins across the tree, a message, removal of 100, an update, convergence.
     store; without it a removed member cannot be added to the same group again from the same
     client (`GroupAlreadyExists`).
 
-14. **The key store never wipes secrets.** OpenMLS's in-memory store keeps leaf signing keys,
-    key-package private keys and epoch secrets as plain bytes in a hash map. Overwriting or deleting
-    an entry, and `Group::forget`, drop them unwiped. A later reader of the process's memory can
-    recover old epoch secrets, which defeats MLS forward secrecy for that device. The 1:1 types wipe
-    on drop; groups do not. Fixing it needs a storage provider whose values are `Zeroizing`
-    (the `StorageProvider` trait has about 60 methods). Not done.
+14. **The key store wipes only at the end.** OpenMLS's in-memory store keeps leaf signing keys,
+    key-package private keys and epoch secrets as plain bytes in a hash map. Dropping a
+    `GroupClient` now overwrites every value still held with zeros before freeing it. What OpenMLS
+    deletes or replaces earlier (past epochs' secrets, a forgotten group's state, `Group::forget`)
+    is still freed unwiped, so a later reader of the process's memory can recover old epoch
+    secrets, which defeats MLS forward secrecy for that device until the client is dropped. The 1:1
+    types wipe on drop at every step. Closing the rest needs a storage provider whose values are
+    `Zeroizing` and that wipes what it replaces (the `StorageProvider` trait has about 60 methods,
+    and the upstream store copies each value on write); that is a fork or an upstream change, not
+    done.
 15. **Group randomness is a userspace generator seeded once.** OpenMLS's RustCrypto provider draws
     group keys, HPKE ephemerals and ids from a ChaCha20 generator seeded from the operating system when
     the `GroupClient` is created and never reseeded, so a `fork()` or a restored virtual-machine
