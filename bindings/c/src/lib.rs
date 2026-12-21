@@ -28,6 +28,8 @@ pub const PQ_OK: u32 = 0;
 
 /// Length of a storage key.
 pub const PQ_STORAGE_KEY_LEN: usize = 32;
+/// Length of a handshake id, in bytes.
+pub const PQ_HANDSHAKE_ID_LEN: usize = 32;
 
 /// Length of a safety number in digits, without the terminating NUL.
 pub const PQ_SAFETY_NUMBER_LEN: usize = 60;
@@ -299,6 +301,30 @@ pub unsafe extern "C" fn pq_message_kind(bytes: *const u8, len: usize, out_kind:
         // SAFETY: documented in the header preamble.
         let k = embed::message_kind(unsafe { input(bytes, len) }?)?;
         *unsafe { out(out_kind) }? = k as u32;
+        Ok(())
+    })
+}
+
+/// Write the replay-cache id of a prekey message to `out_id`, a buffer of
+/// `out_id_len` bytes that must be at least `PQ_HANDSHAKE_ID_LEN`. Keep the
+/// ids of the handshakes you accepted and refuse a repeat before calling
+/// `pq_session_accept`: the library keeps no history of its own.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_handshake_id(bytes: *const u8, len: usize, out_id: *mut u8, out_id_len: usize) -> u32 {
+    guard(|| {
+        if out_id.is_null() {
+            return Err(PqError::InvalidArgument);
+        }
+        if out_id_len < PQ_HANDSHAKE_ID_LEN {
+            return Err(PqError::InvalidLength);
+        }
+        // SAFETY: documented in the header preamble.
+        let id = embed::handshake_id(unsafe { input(bytes, len) }?)?;
+        if id.len() != PQ_HANDSHAKE_ID_LEN {
+            return Err(PqError::InvalidLength);
+        }
+        // SAFETY: the caller provides `out_id_len` (checked above) writable bytes.
+        unsafe { std::ptr::copy_nonoverlapping(id.as_ptr(), out_id, PQ_HANDSHAKE_ID_LEN) };
         Ok(())
     })
 }
@@ -898,6 +924,7 @@ mod tests {
     fn constants_match_the_facade() {
         assert_eq!(PQ_SAVE_MARKER_LEN, embed::SAVE_MARKER_LEN);
         assert_eq!(PQ_STORAGE_KEY_LEN, embed::STORAGE_KEY_LEN);
+        assert_eq!(PQ_HANDSHAKE_ID_LEN, embed::HANDSHAKE_ID_LEN);
     }
 
     #[test]

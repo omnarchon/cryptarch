@@ -348,6 +348,29 @@ pub fn message_kind(bytes: Vec<u8>) -> Result<MessageKind> {
     })
 }
 
+/// Length of a [`handshake_id`], in bytes.
+pub const HANDSHAKE_ID_LEN: usize = 32;
+
+/// The replay-cache id of a prekey message: a 32-byte hash of everything in
+/// it that selects the handshake (not the first ratchet message riding along,
+/// and not the initiator's signature). Both sides compute the same value.
+///
+/// A first message that used no one-time prekey can be replayed to a
+/// recipient that still holds the signed prekey, and the library cannot tell:
+/// it keeps no history. Keep the ids of the handshakes you accepted, compare
+/// before calling accept, and refuse a repeat (SPEC section 8 and 15).
+///
+/// # Errors
+///
+/// [`PqError::Malformed`] or [`PqError::UnsupportedVersion`] if `bytes` do not
+/// parse, [`PqError::InvalidArgument`] if they are not a prekey message.
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn handshake_id(bytes: Vec<u8>) -> Result<Vec<u8>> {
+    let incoming = wire::decode_incoming(&bytes)?;
+    let initial = incoming.initial().ok_or(PqError::InvalidArgument)?;
+    Ok(wire::handshake_id(initial)?.to_vec())
+}
+
 /// The 60-digit safety number for two public identity keys (as returned by
 /// [`Identity::public_key`] or [`Session::remote_identity`]). Equal on both
 /// sides; people compare it to rule out a man-in-the-middle.

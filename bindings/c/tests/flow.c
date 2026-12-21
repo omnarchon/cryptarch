@@ -48,6 +48,13 @@ int main(void) {
     OK(pq_session_initiate(alice, bundle, bundle_len, (const uint8_t *)hello, strlen(hello), NULL, &a, &msg));
     OK(pq_message_kind(msg.ptr, msg.len, &kind));
     CHECK(kind == PQ_MESSAGE_KIND_PRE_KEY_MESSAGE);
+    /* The replay-cache id: 32 bytes, stable, refused for non-prekey input. */
+    uint8_t id1[PQ_HANDSHAKE_ID_LEN], id2[PQ_HANDSHAKE_ID_LEN], tiny[PQ_HANDSHAKE_ID_LEN - 1];
+    OK(pq_handshake_id(msg.ptr, msg.len, id1, sizeof id1));
+    OK(pq_handshake_id(msg.ptr, msg.len, id2, sizeof id2));
+    CHECK(memcmp(id1, id2, sizeof id1) == 0);
+    CHECK(pq_handshake_id(msg.ptr, msg.len, tiny, sizeof tiny) == PQ_ERROR_INVALID_LENGTH);
+    CHECK(pq_handshake_id(bundle, bundle_len, id2, sizeof id2) != PQ_OK);
     OK(pq_session_accept(bob, prekeys, msg.ptr, msg.len, NULL, &b, &pt, &cover));
     CHECK(!cover && bytes_eq(&pt, hello));
     pq_bytes_free(&pt);
