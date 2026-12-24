@@ -294,8 +294,8 @@ fn a_whole_conversation_through_sealed_envelopes() {
     assert!(wire::decode_incoming(&env).is_err(), "not a session message");
 
     let m = open_message(&r.keys, &env);
-    assert_eq!(m.sender, SenderId::of(alice_id.public()));
-    assert!(m.sender.matches(alice_id.public()));
+    assert_eq!(m.sender(), SenderId::of(alice_id.public()));
+    assert!(m.sender().matches(alice_id.public()));
     let (mut b, t) =
         Session::accept_sealed(&r.bob.id, &mut r.bob.prekeys, &m, &SessionOptions::default(), &mut rng()).expect("acc");
     assert_eq!(t, Received::Message(b"hi".to_vec()));
@@ -337,9 +337,9 @@ fn a_false_sender_claim_is_refused() {
         Some(Error::SenderMismatch)
     );
     // The lower-level option does the same check.
-    let opts = SessionOptions { expected_sender: Some(m.sender), ..SessionOptions::default() };
+    let opts = SessionOptions { expected_sender: Some(m.sender()), ..SessionOptions::default() };
     assert_eq!(
-        Session::accept_with_options(&r.bob.id, &mut r.bob.prekeys, &m.message, &opts, &mut rng()).err(),
+        Session::accept_with_options(&r.bob.id, &mut r.bob.prekeys, m.unverified_message(), &opts, &mut rng()).err(),
         Some(Error::SenderMismatch)
     );
 
@@ -396,7 +396,7 @@ fn envelopes_open_only_for_their_recipient_and_unmodified() {
     let other = recipient(5);
     let to_bob = sealing_key(&r);
     let env = sealed::seal(&to_bob, alice_id.public(), b"secret", Padding::default(), NOW, &mut rng()).expect("seal");
-    assert_eq!(open_message(&r.keys, &env).message, b"secret");
+    assert_eq!(open_message(&r.keys, &env).unverified_message(), b"secret");
 
     // Same key id, different recipient.
     assert_eq!(sealed::open(&other.keys, &env, NOW), Err(Error::Decrypt));
@@ -458,7 +458,7 @@ fn recipient_keys_save_and_restore() {
     assert_eq!(restored.not_after(), NOT_AFTER);
     let env =
         sealed::seal(&sealing_key(&r), hybrid().public(), b"x", Padding::default(), NOW, &mut rng()).expect("seal");
-    assert_eq!(open_message(&restored, &env).message, b"x");
+    assert_eq!(open_message(&restored, &env).unverified_message(), b"x");
     assert_eq!(
         RecipientKeyPair::import_encrypted(&StorageKey::generate(&mut rng()), &blob).err(),
         Some(Error::Decrypt)

@@ -153,6 +153,27 @@ impl Default for PreKeyOptions {
     }
 }
 
+/// The ids of the private prekeys a [`PreKeySecrets::resign_rotated`] left in
+/// the store for the grace period; give it back to
+/// [`PreKeySecrets::remove_retired`] to delete them. Not secret, but it is
+/// state worth saving until the grace period ends.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RetiredPreKeys {
+    ids: Vec<PreKeyId>,
+}
+
+impl RetiredPreKeys {
+    /// The retired prekey ids.
+    pub fn ids(&self) -> &[PreKeyId] {
+        &self.ids
+    }
+
+    /// Rebuild from saved ids ([`Self::ids`]).
+    pub fn from_ids(ids: Vec<PreKeyId>) -> Self {
+        Self { ids }
+    }
+}
+
 /// Bob's private prekeys. Keep these on Bob's device only.
 ///
 /// One-time keys are removed by [`crate::handshake::accept`] after use, which
@@ -300,9 +321,11 @@ impl PreKeySecrets {
             .collect()
     }
 
-    /// Re-sign every prekey held with `identity` and return a full upload:
-    /// after [`IdentityKeyPair::upgrade`], so the server hands out bundles
-    /// signed by the hybrid identity (SPEC §26.6). The newest signed and
+    /// Re-sign every prekey held with `identity` and return a full upload.
+    /// This signs the **same** keys again, which is right for an ordinary
+    /// re-upload but not for an identity upgrade: use
+    /// [`Self::resign_rotated`] then, or a classic bundle signed earlier stays
+    /// valid (SPEC §26.6). The newest signed and
     /// last-resort prekeys become the current ones. Replace everything the
     /// server holds for this user with the result.
     ///
@@ -330,6 +353,75 @@ impl PreKeySecrets {
             one_time_prekeys,
             kem_one_time_prekeys,
         })
+    }
+
+    /// Like [`Self::resign`], but with **new** signed, last-resort and ML-KEM
+    /// one-time prekeys, so the upload shares no signed key with any bundle
+    /// signed by the old (classic) identity. Use it, not `resign`, when
+    /// upgrading to a hybrid identity ([`IdentityKeyPair::upgrade`], SPEC
+    /// §26.6): `resign` signs the *same* keys again, so a classic bundle the
+    /// server still holds keeps working and a server can serve it to
+    /// contacts who have not seen the upgrade, who then authenticate Bob
+    /// with Ed25519 alone. Once the old private prekeys are gone, those
+    /// bundles are dead.
+    ///
+    /// The old private prekeys stay in this store, so contacts who already
+    /// fetched the old bundle can still reach Bob during the grace period
+    /// (accept with [`IdentityKeyPair::to_classic`], SPEC §26.6). The second
+    /// return value names them: pass it to [`Self::remove_retired`] when the
+    /// grace period ends. Until then, a plain [`Self::resign`] would sign
+    /// the old ML-KEM one-time prekeys again, so keep the value and remove
+    /// them promptly. X25519 one-time prekeys are unsigned and carry over.
+    /// Replace everything the server holds for this user with the upload.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownPreKey`] if there is no signed or no last-resort KEM
+    /// prekey (nothing is changed).
+    pub fn resign_rotated<R: CryptoRng + ?Sized>(
+        &mut self,
+        identity: &IdentityKeyPair,
+        rng: &mut R,
+    ) -> Result<(PreKeyUpload, RetiredPreKeys)> {
+        if self.signed.is_empty() || self.kem_last_resort.is_empty() {
+            return Err(Error::UnknownPreKey);
+        }
+        let retired = RetiredPreKeys {
+            ids: self
+                .signed
+                .keys()
+                .chain(self.kem_last_resort.keys())
+                .chain(self.kem_one_time.keys())
+                .copied()
+                .collect(),
+        };
+        let kem_count = self.kem_one_time.len();
+        let signed_prekey = self.rotate_signed_prekey(identity, rng);
+        let last_resort_kem_prekey = self.rotate_last_resort_kem_prekey(identity, rng);
+        let kem_one_time_prekeys = self.add_kem_one_time_prekeys(identity, kem_count, rng);
+        let one_time_prekeys =
+            self.one_time.iter().map(|(&id, k)| OneTimePreKey { id, public: k.public_key() }).collect();
+        let upload = PreKeyUpload {
+            identity: identity.public().clone(),
+            signed_prekey,
+            last_resort_kem_prekey,
+            one_time_prekeys,
+            kem_one_time_prekeys,
+        };
+        Ok((upload, retired))
+    }
+
+    /// Delete the private prekeys a [`Self::resign_rotated`] retired (those
+    /// still present), ending their grace period. Returns how many were
+    /// deleted. Forward secrecy for sessions begun with them starts here.
+    pub fn remove_retired(&mut self, retired: &RetiredPreKeys) -> usize {
+        let mut n = 0;
+        for id in &retired.ids {
+            n += usize::from(self.signed.remove(id).is_some());
+            n += usize::from(self.kem_last_resort.remove(id).is_some());
+            n += usize::from(self.kem_one_time.remove(id).is_some());
+        }
+        n
     }
 
     /// How many X25519 one-time prekeys are left (so the app knows when to top up).

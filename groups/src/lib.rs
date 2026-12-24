@@ -42,11 +42,11 @@
 //! ds.connect(&bob_login)?.publish_key_package(bob.identity(), bob.key_package()?)?;
 //!
 //! // Alice starts a group and adds Bob. The key package comes from the
-//! // server, which is the adversary: `add_expecting` refuses it unless it
-//! // really belongs to Bob (plain `add` would add whoever it names).
+//! // server, which is the adversary: `add` refuses it unless it
+//! // really belongs to Bob (`add_unchecked` would add whoever it names).
 //! let mut a = Group::create(&alice)?;
 //! let kp = ds.connect(&alice_login)?.fetch_key_package(bob.identity())?;
-//! let commit = a.add_expecting(&alice, &[kp], &[bob.identity().clone()])?;
+//! let commit = a.add(&alice, &[kp], &[bob.identity().clone()])?;
 //! a.publish_commit(&alice, &mut ds.connect(&alice_login)?, &commit)?;
 //!
 //! // Bob joins from the Welcome (a connection serves only its own

@@ -29,7 +29,7 @@ fn refused_welcome_does_not_burn_the_key_package() {
         bob.publish(&mut ds);
         alice.create(&ds);
         let kp = ds.fetch_key_package(bob.client.identity()).unwrap();
-        let out = alice.op(|g, c| g.add(c, std::slice::from_ref(&kp))).unwrap();
+        let out = alice.op(|g, c| g.add_unchecked(c, std::slice::from_ref(&kp))).unwrap();
         let welcome = out.welcome.expect("welcome");
         let step = (welcome.len() / 150).max(1);
         let mut refused = 0;
@@ -226,7 +226,7 @@ fn key_package_of_other_suite_is_refused() {
     let mut ms = group_of(1, GroupSuite::XWingMlDsa44, &mut ds);
     let other = Member::new(GroupSuite::MlKem768MlDsa65);
     let kp = other.client.key_package().unwrap();
-    assert_eq!(ms[0].op(|g, c| g.add(c, &[kp])).unwrap_err(), GroupError::WrongCipherSuite);
+    assert_eq!(ms[0].op(|g, c| g.add_unchecked(c, &[kp])).unwrap_err(), GroupError::WrongCipherSuite);
 }
 
 #[test]
@@ -275,7 +275,7 @@ fn late_message_is_attributed_to_its_real_sender_after_leaf_reuse() {
     let dave = Member::new(GroupSuite::default());
     dave.publish(&mut ds);
     let kp = ds.fetch_key_package(dave.client.identity()).unwrap();
-    let out = ms[0].op(|g, c| g.add(c, &[kp])).unwrap();
+    let out = ms[0].op(|g, c| g.add_unchecked(c, &[kp])).unwrap();
     ms[0].commit(&mut ds, &out);
     ms[1].sync(&ds).into_iter().for_each(|e| {
         e.unwrap();
@@ -382,7 +382,7 @@ fn expired_member_must_rotate_before_committing() {
     bob.publish(&mut ds);
     alice.create(&ds);
     let kp = ds.fetch_key_package(bob.client.identity()).unwrap();
-    let out = alice.op(|g, c| g.add(c, &[kp])).unwrap();
+    let out = alice.op(|g, c| g.add_unchecked(c, &[kp])).unwrap();
     alice.commit(&mut ds, &out);
     bob.join(&mut ds);
 
@@ -415,7 +415,7 @@ fn late_member_accepts_an_add_made_while_the_credential_was_valid() {
     // The service only delivers a Welcome for key packages it published.
     carol.publish(&mut ds);
     let kp = ds.fetch_key_package(carol.client.identity()).unwrap();
-    let out = ms[0].op(|g, c| g.add(c, &[kp])).unwrap();
+    let out = ms[0].op(|g, c| g.add_unchecked(c, &[kp])).unwrap();
     assert_eq!(ms[0].commit(&mut ds, &out), CommitDecision::Accepted);
     wait_past_expiry(); // Bob was offline (or his clock runs ahead).
     match ms[1].sync(&ds).pop().unwrap().unwrap() {

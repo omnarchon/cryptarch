@@ -130,7 +130,7 @@ pub fn group_of(n: usize, suite: GroupSuite, ds: &mut MemoryDeliveryService) -> 
     if n > 1 {
         let kps: Vec<Vec<u8>> = ms[1..].iter().map(|m| ds.fetch_key_package(m.client.identity()).unwrap()).collect();
         let (first, rest) = ms.split_at_mut(1);
-        let out = first[0].op(|g, c| g.add(c, &kps)).unwrap();
+        let out = first[0].op(|g, c| g.add_unchecked(c, &kps)).unwrap();
         assert_eq!(first[0].commit(ds, &out), CommitDecision::Accepted);
         for m in rest {
             m.join(ds);

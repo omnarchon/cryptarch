@@ -13,7 +13,8 @@
 mod bundle;
 
 pub use bundle::{
-    OneTimePreKey, PreKeyBundle, PreKeyId, PreKeyOptions, PreKeySecrets, PreKeyUpload, SignedKemPreKey, SignedPreKey,
+    OneTimePreKey, PreKeyBundle, PreKeyId, PreKeyOptions, PreKeySecrets, PreKeyUpload, RetiredPreKeys, SignedKemPreKey,
+    SignedPreKey,
 };
 
 use alloc::vec::Vec;

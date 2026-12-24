@@ -33,7 +33,7 @@ fn fixture() -> &'static Fixture {
 fuzz_target!(|data: &[u8]| {
     let f = fixture();
     if let Ok(Opened::Message(m)) = sealed::open(&f.keys, data, NOW) {
-        assert!(m.message.len() <= sealed::MAX_MESSAGE_LEN);
+        assert!(m.unverified_message().len() <= sealed::MAX_MESSAGE_LEN);
     }
     assert!(matches!(sealed::open(&f.keys, &f.envelope, NOW), Ok(Opened::Message(_))));
 });

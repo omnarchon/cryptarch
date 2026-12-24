@@ -149,7 +149,7 @@ fn found(m: &mut Member, ds: &MemoryDeliveryService, config: &GroupConfig) {
 fn invite(ds: &mut MemoryDeliveryService, ms: &mut Vec<Member>, by: usize, new: Member) {
     new.publish(ds);
     let kp = ds.fetch_key_package(new.client.identity()).unwrap();
-    let out = ms[by].op(|g, c| g.add(c, &[kp])).unwrap();
+    let out = ms[by].op(|g, c| g.add_unchecked(c, &[kp])).unwrap();
     assert_eq!(ms[by].commit(ds, &out), CommitDecision::Accepted);
     for (i, m) in ms.iter_mut().enumerate() {
         if i != by {
@@ -171,7 +171,7 @@ fn alice_and_pat(config: &GroupConfig) -> (MemoryDeliveryService, Vec<Member>, P
     found(&mut alice, &ds, config);
     let mut pat = Plain::new();
     let kp = foreign(&mut ds, pat.identity(), pat.key_package(caps_with_rules()));
-    let out = alice.op(|g, c| g.add(c, &[kp])).unwrap();
+    let out = alice.op(|g, c| g.add_unchecked(c, &[kp])).unwrap();
     assert_eq!(alice.commit(&mut ds, &out), CommitDecision::Accepted);
     pat.join(out.welcome.as_ref().unwrap());
     (ds, vec![alice], pat)
@@ -307,7 +307,7 @@ fn members_without_rights_cannot_add_or_remove_through_the_api() {
     let (alice, dave) = (ms[0].client.identity().clone(), ms[3].client.identity().clone());
     let (_eve, kp) = fresh_kp(&mut ds);
     // Carol is an ordinary member.
-    assert_eq!(ms[2].op(|g, c| g.add(c, &[kp])).unwrap_err(), GroupError::NotAuthorized);
+    assert_eq!(ms[2].op(|g, c| g.add_unchecked(c, &[kp])).unwrap_err(), GroupError::NotAuthorized);
     assert_eq!(ms[2].op(|g, c| g.remove(c, std::slice::from_ref(&dave))).unwrap_err(), GroupError::NotAuthorized);
     assert_eq!(ms[2].op(|g, c| g.remove(c, std::slice::from_ref(&alice))).unwrap_err(), GroupError::NotAuthorized);
     // Nothing was left pending, so she can still send.
@@ -392,7 +392,7 @@ fn a_plain_member_must_advertise_the_rules_extension_to_join_a_policy_group() {
     found(&mut alice, &ds, &admins_only(vec![]));
     let pat = Plain::new();
     let kp = foreign(&mut ds, pat.identity(), pat.key_package(caps_plain()));
-    assert!(matches!(alice.op(|g, c| g.add(c, &[kp])), Err(GroupError::Mls(_))));
+    assert!(matches!(alice.op(|g, c| g.add_unchecked(c, &[kp])), Err(GroupError::Mls(_))));
 }
 
 #[test]
@@ -431,14 +431,14 @@ fn limits_are_enforced_when_sending() {
     let mut alice = Member::new(SUITE);
     found(&mut alice, &ds, &tight());
     let kps: Vec<Vec<u8>> = (0..3).map(|_| fresh_kp(&mut ds).1).collect();
-    assert_eq!(alice.op(|g, c| g.add(c, &kps)).unwrap_err(), GroupError::LimitExceeded("adds per commit"));
+    assert_eq!(alice.op(|g, c| g.add_unchecked(c, &kps)).unwrap_err(), GroupError::LimitExceeded("adds per commit"));
     let mut ms = vec![alice];
     for _ in 0..3 {
         invite(&mut ds, &mut ms, 0, Member::new(SUITE)); // 2, 3, 4 members
     }
     assert_eq!(ms[0].g().members().unwrap().len(), 4);
     let (_x, kp) = fresh_kp(&mut ds);
-    assert_eq!(ms[0].op(|g, c| g.add(c, &[kp])).unwrap_err(), GroupError::LimitExceeded("members"));
+    assert_eq!(ms[0].op(|g, c| g.add_unchecked(c, &[kp])).unwrap_err(), GroupError::LimitExceeded("members"));
     // A refused add left nothing pending.
     ms[0].send(&mut ds, b"hi");
 }
@@ -502,7 +502,7 @@ fn one_member_cannot_fill_the_proposal_store_for_everyone() {
     let mut plains = Vec::new();
     for p in [&mut pat, &mut quinn] {
         let kp = foreign(&mut ds, p.identity(), p.key_package(caps_with_rules()));
-        let out = alice.op(|g, c| g.add(c, &[kp])).unwrap();
+        let out = alice.op(|g, c| g.add_unchecked(c, &[kp])).unwrap();
         alice.commit(&mut ds, &out);
         p.join(out.welcome.as_ref().unwrap());
         plains.push(out.commit);
@@ -534,7 +534,7 @@ fn delivery_service_refuses_welcomes_that_are_not_for_published_key_packages() {
     mallory.signup(&mut ds);
     mallory.create(&ds);
     let (accomplice, kp) = fresh_kp(&mut ds);
-    let out = mallory.op(|g, c| g.add(c, &[kp])).unwrap();
+    let out = mallory.op(|g, c| g.add_unchecked(c, &[kp])).unwrap();
     let welcome = out.welcome.clone().unwrap();
     let gid = mallory.g().group_id().to_vec();
     let v = victim.client.identity().clone();
@@ -567,11 +567,11 @@ fn delivery_service_will_not_deliver_a_welcome_for_a_used_key_package_again() {
     mallory.create(&ds);
     let (bob, kp) = fresh_kp(&mut ds);
     let b = bob.client.identity().clone();
-    let out = mallory.op(|g, c| g.add(c, &[kp])).unwrap();
+    let out = mallory.op(|g, c| g.add_unchecked(c, &[kp])).unwrap();
     assert_eq!(mallory.commit(&mut ds, &out), CommitDecision::Accepted);
     // Replaying that Welcome with a later commit would re-address a used key package.
     let (_dave, kp2) = fresh_kp(&mut ds);
-    let out2 = mallory.op(|g, c| g.add(c, &[kp2])).unwrap();
+    let out2 = mallory.op(|g, c| g.add_unchecked(c, &[kp2])).unwrap();
     let gid = mallory.g().group_id().to_vec();
     let welcome = out.welcome.clone().unwrap();
     let r =
@@ -601,7 +601,7 @@ fn a_removed_member_can_rejoin_after_forgetting_the_group() {
     // Added again with a fresh key package.
     ms[2].publish(&mut ds);
     let kp = ds.fetch_key_package(&carol).unwrap();
-    let out = ms[0].op(|g, c| g.add(c, &[kp])).unwrap();
+    let out = ms[0].op(|g, c| g.add_unchecked(c, &[kp])).unwrap();
     assert_eq!(ms[0].commit(&mut ds, &out), CommitDecision::Accepted);
     let welcome = ds.fetch_welcome(&carol).expect("welcome");
     // Without forgetting, the old state is still in the key store.
@@ -655,26 +655,30 @@ fn add_refuses_a_key_package_without_enough_lifetime_left() {
     // Four seconds, an hour: valid now, but receivers who are late would refuse it.
     for secs in [4, 3600] {
         let (_, kp) = key_package_with(Lifetime::new(secs));
-        assert_eq!(ms[0].op(|g, c| g.add(c, &[kp])).unwrap_err(), GroupError::KeyPackageLifetime, "{secs} s");
+        assert_eq!(ms[0].op(|g, c| g.add_unchecked(c, &[kp])).unwrap_err(), GroupError::KeyPackageLifetime, "{secs} s");
     }
     // Already expired, and not yet valid.
     let (_, kp) = key_package_with(Lifetime::init(now - 7200, now - 3600));
-    assert_eq!(ms[0].op(|g, c| g.add(c, &[kp])).unwrap_err(), GroupError::KeyPackageLifetime);
+    assert_eq!(ms[0].op(|g, c| g.add_unchecked(c, &[kp])).unwrap_err(), GroupError::KeyPackageLifetime);
     let (_, kp) = key_package_with(Lifetime::init(now + 3600, now + 30 * 86_400));
-    assert_eq!(ms[0].op(|g, c| g.add(c, &[kp])).unwrap_err(), GroupError::KeyPackageLifetime);
+    assert_eq!(ms[0].op(|g, c| g.add_unchecked(c, &[kp])).unwrap_err(), GroupError::KeyPackageLifetime);
     // Nothing was staged by any of the refusals.
     assert!(ms[0].g().epoch() == ms[1].g().epoch());
     // Control: a month is plenty (the group is not stuck on a pending commit either).
     let (_, kp) = key_package_with(Lifetime::new(30 * 86_400));
-    ms[0].op(|g, c| g.add(c, &[kp])).unwrap();
+    ms[0].op(|g, c| g.add_unchecked(c, &[kp])).unwrap();
     discard(&mut ms[0]);
     // The margin is configurable: 0 accepts anything not yet expired.
     ms[0].client.set_min_key_package_remaining_secs(0);
     let (_, kp) = key_package_with(Lifetime::new(3600));
-    ms[0].op(|g, c| g.add(c, &[kp])).unwrap();
+    ms[0].op(|g, c| g.add_unchecked(c, &[kp])).unwrap();
     discard(&mut ms[0]);
     let (_, kp) = key_package_with(Lifetime::init(now - 7200, now - 3600));
-    assert_eq!(ms[0].op(|g, c| g.add(c, &[kp])).unwrap_err(), GroupError::KeyPackageLifetime, "expired stays refused");
+    assert_eq!(
+        ms[0].op(|g, c| g.add_unchecked(c, &[kp])).unwrap_err(),
+        GroupError::KeyPackageLifetime,
+        "expired stays refused"
+    );
 }
 
 /// With the margin switched off (as a plain-OpenMLS member could), a key
@@ -689,7 +693,7 @@ fn an_idle_leaf_whose_lifetime_ran_out_blocks_neither_joins_nor_blames_the_commi
     let (mallory, kp) = key_package_with(Lifetime::new(2));
     foreign(&mut ds, mallory.public(), kp);
     let kp = ds.fetch_key_package(mallory.public()).unwrap();
-    let out = ms[0].op(|g, c| g.add(c, &[kp])).unwrap();
+    let out = ms[0].op(|g, c| g.add_unchecked(c, &[kp])).unwrap();
     assert_eq!(ms[0].commit(&mut ds, &out), CommitDecision::Accepted);
     assert!(ms[1].sync(&ds)[0].is_ok(), "bob is online in time");
     std::thread::sleep(std::time::Duration::from_secs(3));
@@ -704,7 +708,7 @@ fn an_idle_leaf_whose_lifetime_ran_out_blocks_neither_joins_nor_blames_the_commi
     let dave = Member::new(SUITE);
     dave.publish(&mut ds);
     let kp = ds.fetch_key_package(dave.client.identity()).unwrap();
-    let out = ms[0].op(|g, c| g.add(c, &[kp])).unwrap();
+    let out = ms[0].op(|g, c| g.add_unchecked(c, &[kp])).unwrap();
     assert_eq!(ms[0].commit(&mut ds, &out), CommitDecision::Accepted);
     assert!(ms[1].sync(&ds)[0].is_ok());
     let w = ds.fetch_welcome(dave.client.identity()).unwrap();
@@ -774,7 +778,7 @@ fn the_receive_side_over_a_connection_serves_only_its_own_identity() {
     eve.signup(&mut ds);
     alice.create(&ds);
     let kp = ds.fetch_key_package(bob.client.identity()).unwrap();
-    let out = alice.op(|g, c| g.add_expecting(c, &[kp], &[bob.client.identity().clone()])).unwrap();
+    let out = alice.op(|g, c| g.add(c, &[kp], &[bob.client.identity().clone()])).unwrap();
     assert_eq!(alice.commit(&mut ds, &out), CommitDecision::Accepted);
     let gid = alice.g().group_id().to_vec();
     // Eve, an authenticated device of another identity, cannot take Bob's Welcome or read the log.
@@ -796,10 +800,10 @@ fn the_receive_side_over_a_connection_serves_only_its_own_identity() {
     assert!(bob.conn(&mut ds).fetch_messages(&gid, &mut cursor).unwrap().is_empty());
 }
 
-// ---- add_expecting
+// ---- add (identity-checked)
 
 #[test]
-fn add_expecting_refuses_a_key_package_the_server_swapped() {
+fn add_refuses_a_key_package_the_server_swapped() {
     let mut ds = MemoryDeliveryService::new();
     let mut alice = Member::new(SUITE);
     let bob = Member::new(SUITE);
@@ -811,23 +815,23 @@ fn add_expecting_refuses_a_key_package_the_server_swapped() {
     // The hostile server answers "give me Bob's key package" with Eve's.
     let swapped = ds.fetch_key_package(eve.client.identity()).unwrap();
     assert_eq!(
-        alice.op(|g, c| g.add_expecting(c, std::slice::from_ref(&swapped), std::slice::from_ref(&wanted))).unwrap_err(),
+        alice.op(|g, c| g.add(c, std::slice::from_ref(&swapped), std::slice::from_ref(&wanted))).unwrap_err(),
         GroupError::UnexpectedIdentity
     );
-    // Nothing is staged: the next add works (no PendingCommit), and plain `add` still adds whoever it is given.
+    // Nothing is staged: the next add works (no PendingCommit), and `add_unchecked` still adds whoever it is given.
     let honest = ds.fetch_key_package(&wanted).unwrap();
     // The lists must have the same length, and the order matters.
     assert_eq!(
-        alice.op(|g, c| g.add_expecting(c, std::slice::from_ref(&honest), &[])).unwrap_err(),
+        alice.op(|g, c| g.add(c, std::slice::from_ref(&honest), &[])).unwrap_err(),
         GroupError::UnexpectedIdentity
     );
     let out = alice
-        .op(|g, c| g.add_expecting(c, std::slice::from_ref(&honest), std::slice::from_ref(&wanted)))
+        .op(|g, c| g.add(c, std::slice::from_ref(&honest), std::slice::from_ref(&wanted)))
         .expect("the right key package for the right identity is added");
     assert_eq!(out.added, vec![wanted.clone()]);
     discard(&mut alice);
-    // Control: plain `add` takes the swapped key package without a word.
-    let out = alice.op(|g, c| g.add(c, &[swapped])).unwrap();
+    // Control: `add_unchecked` takes the swapped key package without a word.
+    let out = alice.op(|g, c| g.add_unchecked(c, &[swapped])).unwrap();
     assert_eq!(out.added, vec![eve.client.identity().clone()]);
 }
 

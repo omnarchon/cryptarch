@@ -78,7 +78,7 @@ pub enum GroupError {
     /// (SPEC §28.3).
     KeyPackageLifetime,
     /// A key package belongs to a different identity than the one the caller
-    /// expected ([`crate::Group::add_expecting`]): the delivery service, or
+    /// expected ([`crate::Group::add`]): the delivery service, or
     /// whoever supplied it, handed out someone else's.
     UnexpectedIdentity,
     /// The delivery service refused the operation.

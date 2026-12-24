@@ -14,7 +14,7 @@ fn trio() -> (MemoryDeliveryService, Vec<Member>, Plain) {
     let mut ms = group_of(2, SUITE, &mut ds);
     let mut m = Plain::honest();
     let kp = m.published(&mut ds, m.key_package(caps()));
-    let out = ms[0].op(|g, c| g.add(c, &[kp])).unwrap();
+    let out = ms[0].op(|g, c| g.add_unchecked(c, &[kp])).unwrap();
     ms[0].commit(&mut ds, &out);
     ms[1].sync(&ds).into_iter().for_each(|e| {
         e.unwrap();
@@ -144,7 +144,7 @@ fn e4_authorisation_and_freeze() {
         v.publish(&mut ds);
         b.publish(&mut ds);
         let kps: Vec<Vec<u8>> = [&v, &b].iter().map(|m| ds.fetch_key_package(m.client.identity()).unwrap()).collect();
-        let out = alice.op(|g, c| g.add(c, &kps)).unwrap();
+        let out = alice.op(|g, c| g.add_unchecked(c, &kps)).unwrap();
         alice.commit(&mut ds, &out);
         let (mut v, mut b) = (v, b);
         v.join(&mut ds);
@@ -157,7 +157,7 @@ fn e4_authorisation_and_freeze() {
             let kp = ds.fetch_key_package(x.client.identity()).unwrap();
             (x, kp)
         };
-        let r_add = v.op(|g, c| g.add(c, &[kp]));
+        let r_add = v.op(|g, c| g.add_unchecked(c, &[kp]));
         if matches!(r_remove, Err(GroupError::NotAuthorized)) && matches!(r_add, Err(GroupError::NotAuthorized)) {
             held("E4a.admins-only", "in an admins-only group a non-admin can neither remove the creator nor add anyone (NotAuthorized)");
         } else {
@@ -535,7 +535,7 @@ fn e7_resources() {
             nm.publish(&mut ds);
             let kp = ds.fetch_key_package(nm.client.identity()).unwrap();
             let t = Instant::now();
-            let out = ms[0].op(|g, c| g.add(c, &[kp])).unwrap();
+            let out = ms[0].op(|g, c| g.add_unchecked(c, &[kp])).unwrap();
             let tm = t.elapsed();
             ms[0].commit(&mut ds, &out);
             let t = Instant::now();
@@ -569,7 +569,7 @@ fn e8_welcome_attacks() {
         let friend = Member::new(SUITE);
         friend.publish(&mut ds);
         let fkp = ds.fetch_key_package(friend.client.identity()).unwrap();
-        let out = ag.add(&ac, &[fkp]).unwrap();
+        let out = ag.add_unchecked(&ac, &[fkp]).unwrap();
         let alogin = DeviceLogin::new(ac.device_id(), ac.identity()).unwrap();
         ds.register_device(&alogin).unwrap();
         let garbage = vec![0xA5u8; 4096];
@@ -596,7 +596,7 @@ fn e8_welcome_attacks() {
         // C is re-invited with a fresh key package
         ms[2].publish(&mut ds);
         let kp = ds.fetch_key_package(&c_id).unwrap();
-        let add = ms[0].op(|g, c| g.add(c, &[kp])).unwrap();
+        let add = ms[0].op(|g, c| g.add_unchecked(c, &[kp])).unwrap();
         ms[0].commit(&mut ds, &add);
         let w = add.welcome.clone().unwrap();
         let r = Group::join(&ms[2].client, &w);
@@ -621,7 +621,7 @@ fn e8_welcome_attacks() {
         let alice = GroupClient::new(IdentityKeyPair::generate(&mut rng()), SUITE).unwrap();
         let bob = GroupClient::new(IdentityKeyPair::generate(&mut rng()), SUITE).unwrap();
         let mut g = Group::create(&alice).unwrap();
-        let out = g.add(&alice, &[bob.key_package().unwrap()]).unwrap();
+        let out = g.add_unchecked(&alice, &[bob.key_package().unwrap()]).unwrap();
         let w = out.welcome.unwrap();
         let first = Group::join(&bob, &w);
         let second = Group::join(&bob, &w);
@@ -637,7 +637,7 @@ fn e8_welcome_attacks() {
         let bob = GroupClient::new(IdentityKeyPair::generate(&mut rng()), SUITE).unwrap();
         let eve = GroupClient::new(IdentityKeyPair::generate(&mut rng()), SUITE).unwrap();
         let mut g = Group::create(&alice).unwrap();
-        let out = g.add(&alice, &[bob.key_package().unwrap()]).unwrap();
+        let out = g.add_unchecked(&alice, &[bob.key_package().unwrap()]).unwrap();
         let r = Group::join(&eve, &out.welcome.unwrap());
         match r {
             Err(e) => held("E8d", &format!("a Welcome for Bob cannot be joined by Eve: {e:?}")),
@@ -650,7 +650,7 @@ fn e8_welcome_attacks() {
         let bob = GroupClient::new(IdentityKeyPair::generate(&mut rng()), SUITE).unwrap();
         let mut g = Group::create(&alice).unwrap();
         let kp = bob.key_package().unwrap();
-        let r = g.add(&alice, &[kp]);
+        let r = g.add_unchecked(&alice, &[kp]);
         match r {
             Err(e) => held("E8e", &format!("adding a key package of another suite is refused: {e:?}")),
             Ok(_) => finding("E8e", "High", "cross-suite add accepted"),
@@ -670,7 +670,7 @@ fn e2b_welcome_key_package_burn() {
         let alice = GroupClient::new(IdentityKeyPair::generate(&mut rng()), SUITE).unwrap();
         let newbie = GroupClient::new(IdentityKeyPair::generate(&mut rng()), SUITE).unwrap();
         let mut g = Group::create(&alice).unwrap();
-        let out = g.add(&alice, &[newbie.key_package().unwrap()]).unwrap();
+        let out = g.add_unchecked(&alice, &[newbie.key_package().unwrap()]).unwrap();
         let w = out.welcome.clone().unwrap();
         welcome_len = w.len();
         let pos = if i < n / 2 { (i * 160 / (n / 2)).min(w.len() - 1) } else { p.below(w.len()) };
@@ -736,7 +736,7 @@ fn e2c_credential_mutation() {
             Ok(k) => MlsMessageOut::from(k.key_package().clone()).tls_serialize_detached().unwrap(),
             Err(_) => continue,
         };
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ms[0].op(|g, c| g.add(c, &[kp.clone()]))));
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ms[0].op(|g, c| g.add_unchecked(c, &[kp.clone()]))));
         match r {
             Err(_) => panics += 1,
             Ok(Ok(_)) => {
@@ -767,7 +767,7 @@ fn e2c_credential_mutation() {
     for (label, na) in [("not_after = 0 (expired at the epoch)", 0u64), ("not_after = u64::MAX", u64::MAX), ("not_after = u64::MAX - 1", u64::MAX - 1)] {
         let a = Plain::issued(na);
         let kp = a.key_package(caps());
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ms[0].op(|g, c| g.add(c, &[kp]))));
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ms[0].op(|g, c| g.add_unchecked(c, &[kp]))));
         match r {
             Err(_) => finding("E2c.extreme", "High", &format!("PANIC adding a credential with {label}")),
             Ok(Ok(_)) => {

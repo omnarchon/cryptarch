@@ -49,9 +49,9 @@ pub trait DeliveryService {
     /// **The caller must not trust the answer to be `owner`'s.** The
     /// service is the adversary the rest of this crate defends against, and
     /// it can answer with a key package of an identity it controls.
-    /// [`crate::Group::add`] adds whoever the key package belongs to; when you
-    /// asked for a particular person, add with
-    /// [`crate::Group::add_expecting`], which refuses anyone else.
+    /// [`crate::Group::add_unchecked`] adds whoever the key package belongs
+    /// to; add with [`crate::Group::add`] and the identity you asked for,
+    /// which refuses anyone else.
     ///
     /// # Errors
     ///

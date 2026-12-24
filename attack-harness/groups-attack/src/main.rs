@@ -61,7 +61,7 @@ fn e1_group_id_collision() {
     // V sits at leaf 1 and G's epoch is 1.
     let mut ms = group_of(2, SUITE, &mut ds); // ms[0] = A, ms[1] = V
     let mut mallory = Plain::honest();
-    let out = ms[0].op(|g, c| g.add(c, &[mallory.key_package(caps())])).unwrap();
+    let out = ms[0].op(|g, c| g.add_unchecked(c, &[mallory.key_package(caps())])).unwrap();
     ms[0].commit(&mut ds, &out);
     ms[1].sync(&ds).into_iter().for_each(|e| {
         e.unwrap();
@@ -184,7 +184,7 @@ fn e2_mutation_fuzz() {
     newbie.publish(&mut ds);
     let kp = ds.fetch_key_package(newbie.client.identity()).unwrap();
     let kp_copy = kp.clone();
-    let add = ms[1].op(|g, c| g.add(c, &[kp])).unwrap();
+    let add = ms[1].op(|g, c| g.add_unchecked(c, &[kp])).unwrap();
     let welcome = add.welcome.clone().unwrap();
     // fuzz the Welcome on the joining side: a failed join must not consume the key package
     let mut newbie = newbie;
@@ -211,7 +211,7 @@ fn e2_mutation_fuzz() {
 
     // --- key package bytes handed to Group::add ---
     stats.push(fuzz_target("key package (Group::add)", &kp_copy, iters / 2, &mut p, |bytes| {
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ms[0].op(|g, c| g.add(c, &[bytes.to_vec()]))));
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ms[0].op(|g, c| g.add_unchecked(c, &[bytes.to_vec()]))));
         match r {
             Ok(Ok(_)) => {
                 // clean up the pending commit so the next iteration is independent
@@ -230,7 +230,7 @@ fn e2_mutation_fuzz() {
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _ = ms[0].op(|g, c| g.process(c, j));
             let _ = Group::join(&ms[0].client, j);
-            let _ = ms[0].op(|g, c| g.add(c, &[j.clone()]));
+            let _ = ms[0].op(|g, c| g.add_unchecked(c, &[j.clone()]));
         }));
         if r.is_err() {
             bad += 1;

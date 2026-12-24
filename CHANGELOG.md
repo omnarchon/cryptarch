@@ -6,6 +6,22 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Breaking changes decided from the AI pre-audit
+- **`Group::add` now takes the identities you meant** (`add(client, key_packages, expected)`); it is
+  what `add_expecting` was, and `add_expecting` is gone. The old behaviour (add whoever the key
+  package names) is `Group::add_unchecked`, for key packages you made yourself. **Migration:**
+  rename `add(c, kps)` to `add_unchecked(c, kps)`, or pass the identities you expect.
+- **`SealedMessage` fields are no longer public.** Use `sender()` and `unverified_message()`; the
+  checked paths (`Session::decrypt_sealed`, `Session::accept_sealed`) are unchanged. Values can only
+  come from `sealed::open`. The accessor's name says that the bytes are not tied to the sender;
+  anyone routing them by hand must compare the sender with the peer first.
+- **New `PreKeySecrets::resign_rotated` and `RetiredPreKeys` (not a change to `resign`).** After an
+  identity upgrade it signs *new* signed, last-resort and ML-KEM one-time prekeys, so a classic
+  bundle the server still holds can no longer be used once `remove_retired` ends the grace period
+  (SPEC §26.6). `resign` itself keeps its behaviour: the bindings call it for every ordinary
+  re-upload, where rotating all keys each time would be wrong. Its docs now say to use
+  `resign_rotated` after an upgrade. Test `rotated_resign_ends_the_old_classic_bundle`.
+
 ### Hardening from the AI pre-audit: items first left for later
 - **Identity keys have one encoding.** `VerifyingKey::from_bytes` now also
   refuses non-canonical encodings and keys with a small-order component (an

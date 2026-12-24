@@ -997,15 +997,21 @@ Ed25519 key equals the new key's Ed25519 half, and the signature.
   (same Ed25519 key) and his existing prekeys, for as long as such
   messages may still arrive. An app should retry on either error, not
   only on `Malformed`. The result is a v1 or v2 session respectively.
-* The app re-signs its prekeys with the hybrid identity
-  (`PreKeySecrets::resign`) and uploads the new bundle and the upgrade.
-  `resign` signs the **same** signed prekey and KEM prekeys again, so a
-  classic bundle uploaded earlier still verifies for the keys in use, and a
-  server can keep serving it to contacts who have not seen the upgrade (Bob's
-  `to_classic` retry accepts those sessions). What is lost for them is
-  post-quantum authentication of Bob. To close that window, rotate the signed
-  prekey and the last-resort KEM prekey when upgrading and keep the old ones
-  only for the grace period.
+* The app uploads the new bundle and the upgrade with
+  `PreKeySecrets::resign_rotated`, which makes a **new** signed prekey, a
+  new last-resort KEM prekey and new ML-KEM one-time prekeys, signs them
+  with the hybrid identity, and returns the ids of the old ones
+  (`RetiredPreKeys`). The old private prekeys stay in the store for the grace
+  period so that contacts who already fetched the classic bundle still get
+  in (Bob's `to_classic` retry accepts those sessions); the app deletes them
+  with `remove_retired` when it ends, and from then on a classic bundle a
+  server kept is dead. Plain `PreKeySecrets::resign` signs the **same** keys
+  again (right for an ordinary re-upload, wrong after an upgrade): a classic
+  bundle uploaded earlier would still verify for the keys in use, and a
+  server could keep serving it to contacts who have not seen the upgrade,
+  who then authenticate Bob with Ed25519 alone. X25519 one-time prekeys are
+  unsigned and carry over. `RetiredPreKeys` is in memory only: save its ids
+  (`ids`, `from_ids`) until the grace period ends.
 * A contact who had pinned the classic key and sees a valid upgrade
   updates its pin silently (`IdentityCheck::Upgraded`). The safety number
   changes (§26.7), but the app should show it as an upgrade of a verified
@@ -2160,9 +2166,10 @@ starts at epoch 0, so the reference service refuses a founding commit that names
 
 **Key packages are not the requested person's until checked.** `DeliveryService::fetch_key_package`
 returns what the service chose to answer. A hostile service can answer with a key package of an
-identity it controls, and `Group::add` adds whoever the key package names. `Group::add_expecting`
+identity it controls, and `Group::add_unchecked` adds whoever the key package names. `Group::add`
 takes the identities the caller meant to add and refuses (`UnexpectedIdentity`, nothing staged) a key
-package that names anyone else. Use it whenever the key packages came from a service.
+package that names anyone else; it is the default call, and `add_unchecked` is for key packages the
+caller made itself.
 
 ### 28.6 Sizes and cost
 

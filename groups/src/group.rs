@@ -440,43 +440,28 @@ impl Group {
         members.into_iter().map(|m| self.check_leaf(&m.credential, &m.signature_key, Use::Existing)).collect()
     }
 
-    /// Add the devices whose key packages are given. Each key package must
-    /// verify (MLS signature), use the group's suite, carry a valid,
-    /// unexpired group credential, and have at least
+    /// Add the devices whose key packages are given, **only if each belongs
+    /// to the identity you meant**: `expected[i]` is the identity key
+    /// package `i` must carry ([`GroupError::UnexpectedIdentity`] if the
+    /// lists differ in length or a key package belongs to someone else;
+    /// nothing is staged). Key packages usually come from a delivery
+    /// service, which is the adversary here: without this check it could hand
+    /// you one for an identity it controls and so join the group.
+    ///
+    /// Each key package must also verify (MLS signature), use the group's
+    /// suite, carry a valid, unexpired group credential, and have at least
     /// [`GroupClient::min_key_package_remaining_secs`] of MLS lifetime left.
     /// Pending proposals from other members are **not** included; see
-    /// [`Group::commit_pending_proposals`].
-    ///
-    /// **This adds whoever the key packages belong to.** If a key package
-    /// came from a delivery service (or anyone else you do not fully trust to
-    /// hand out the right one), a hostile source can answer with a key package
-    /// of an identity it controls and so join the group. When you know whom
-    /// you mean to add, use [`Group::add_expecting`], which refuses anyone
-    /// else; otherwise compare [`CommitOutput::added`] with what you asked for
-    /// before you publish the commit.
+    /// [`Group::commit_pending_proposals`]. To add whoever the key packages
+    /// name, see [`Group::add_unchecked`].
     ///
     /// # Errors
     ///
-    /// [`GroupError::Malformed`], [`GroupError::WrongCipherSuite`],
-    /// [`GroupError::InvalidCredential`], [`GroupError::CredentialExpired`],
-    /// [`GroupError::KeyPackageLifetime`], [`GroupError::PendingCommit`], or
-    /// [`GroupError::Mls`].
-    pub fn add(&mut self, client: &GroupClient, key_packages: &[Vec<u8>]) -> Result<CommitOutput> {
-        self.add_checked(client, key_packages, None)
-    }
-
-    /// [`Group::add`], but only if the key packages belong to exactly the
-    /// identities you meant: `expected[i]` is the identity key package `i`
-    /// must carry. Use it whenever you fetched the key packages for known
-    /// people from a delivery service, so a service that swaps one for its
-    /// own cannot join the group.
-    ///
-    /// # Errors
-    ///
-    /// [`GroupError::UnexpectedIdentity`] if the lists differ in length or a
-    /// key package belongs to someone else (nothing is staged), otherwise as
-    /// [`Group::add`].
-    pub fn add_expecting(
+    /// [`GroupError::UnexpectedIdentity`], [`GroupError::Malformed`],
+    /// [`GroupError::WrongCipherSuite`], [`GroupError::InvalidCredential`],
+    /// [`GroupError::CredentialExpired`], [`GroupError::KeyPackageLifetime`],
+    /// [`GroupError::PendingCommit`], or [`GroupError::Mls`].
+    pub fn add(
         &mut self,
         client: &GroupClient,
         key_packages: &[Vec<u8>],
@@ -486,6 +471,22 @@ impl Group {
             return Err(GroupError::UnexpectedIdentity);
         }
         self.add_checked(client, key_packages, Some(expected))
+    }
+
+    /// [`Group::add`] without the identity check: **this adds whoever the
+    /// key packages belong to.** If a key package came from a delivery
+    /// service (or anyone else you do not fully trust to hand out the right
+    /// one), a hostile source can answer with a key package of an identity
+    /// it controls and so join the group. Use it only when you made the key
+    /// packages yourself or will compare [`CommitOutput::added`] with what
+    /// you asked for before you publish the commit; otherwise use
+    /// [`Group::add`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Group::add`], except [`GroupError::UnexpectedIdentity`].
+    pub fn add_unchecked(&mut self, client: &GroupClient, key_packages: &[Vec<u8>]) -> Result<CommitOutput> {
+        self.add_checked(client, key_packages, None)
     }
 
     fn add_checked(

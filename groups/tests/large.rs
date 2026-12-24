@@ -26,7 +26,7 @@ fn thousand_members() {
     let t = Instant::now();
     ms[0].create(&ds);
     let kps: Vec<Vec<u8>> = ms[1..].iter().map(|m| ds.fetch_key_package(m.client.identity()).unwrap()).collect();
-    let out = ms[0].op(|g, c| g.add(c, &kps)).unwrap();
+    let out = ms[0].op(|g, c| g.add_unchecked(c, &kps)).unwrap();
     assert_eq!(ms[0].commit(&mut ds, &out), CommitDecision::Accepted);
     eprintln!(
         "add 999: {:?}, commit {} B, Welcome {} B",
