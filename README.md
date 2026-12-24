@@ -131,13 +131,190 @@ redacted `Debug`.
 * [`CHANGELOG.md`](CHANGELOG.md): what changed in each release.
 * [`SECURITY.md`](SECURITY.md): how to report a vulnerability.
 
-## Install
+## Use it from your language
+
+**Nothing is published yet** (not crates.io, npm, Maven Central or Swift Package Manager), so every route below builds from
+this repository. It is experimental and unaudited: do not use it to protect real people yet.
+
+| Language | What you get | How |
+|---|---|---|
+| Rust | the full library: sessions, sealed sender, padding, storage | a git dependency (below) |
+| Swift (iOS, macOS) | `Cryptarch.swift` and `CryptarchFFI.xcframework` | `bindings/swift/build-xcframework.sh` |
+| Kotlin (Android, JVM) | generated Kotlin plus a native library per ABI | `cargo ndk` and the UniFFI generator |
+| C | `cryptarch.h` and `libcryptarch.a` | `cargo build -p cryptarch-c --release` |
+| JavaScript (browser, Node) | an npm package with TypeScript types | `bindings/wasm/build.sh` |
+
+The Swift, Kotlin, C and JavaScript bindings share one API, so a session, a prekey bundle or a saved blob means the
+same thing in every language. Their first-time setup, the full API table and **the rules every app must follow**
+(save after every encrypt and decrypt, never let an older blob come back, pin identities) are in
+[`bindings/README.md`](bindings/README.md). Read the rules before you ship anything.
+
+Every example below does the same thing: Bob makes prekeys, Alice starts a session with his first bundle, Bob accepts
+it, and Bob replies. A message that decrypts to nothing is a cover message: show nothing.
+
+### Rust
 
 ```toml
 [dependencies]
-cryptarch = "=0.1.0-alpha"            # pin exactly: pre-1.0 releases may break
-# cryptarch = { version = "=0.1.0-alpha", features = ["experimental-spqr"] }
+cryptarch = { git = "https://github.com/omnarchon/cryptarch", rev = "<a commit of main>" }
+# add features = ["experimental-spqr"] for the post-quantum Triple Ratchet
+rand_core = "0.10"                                        # the examples need an RNG
+getrandom = { version = "0.4", features = ["sys_rng"] }
 ```
+
+Pin a commit with `rev`: before 1.0 any release may break. The code is in [Example](#example) above.
+
+### Swift
+
+```sh
+cd bindings && ./swift/build-xcframework.sh   # on a Mac with Xcode
+```
+
+This writes `bindings/target/xcframework/`: add `CryptarchFFI.xcframework` and `Cryptarch.swift` to your app target.
+To try the API without Xcode, `./swift/run.sh` builds and runs [`bindings/swift/main.swift`](bindings/swift/main.swift).
+
+```swift
+import Foundation
+
+let alice = Identity.generate(), bob = Identity.generate()
+
+// Bob makes prekeys; the upload goes to your server.
+let bobPrekeys = try PreKeyStore(identity: bob, oneTimePrekeys: 5)
+let upload = try bobPrekeys.upload(identity: bob)
+
+// Alice takes one bundle and starts a session; Bob accepts it.
+let started = try initiateSession(identity: alice, bundle: upload.bundles[0],
+                                  firstMessage: Data("hi Bob".utf8), options: SessionOptions())
+let accepted = try acceptSession(identity: bob, prekeys: bobPrekeys,
+                                 message: started.message, options: SessionOptions())
+
+// Bob replies. decrypt returns nil for a cover message.
+let reply = try accepted.session.encrypt(plaintext: Data("hi Alice".utf8))
+if let text = try started.session.decrypt(message: reply) { print(String(decoding: text, as: UTF8.self)) }
+```
+
+### Kotlin (Android and JVM)
+
+```sh
+cd bindings
+# Android: one library per ABI, then the Kotlin source (needs the NDK and cargo-ndk)
+cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o app/src/main/jniLibs build -p cryptarch-uniffi --release
+cargo run -p cryptarch-uniffi --features cli --bin uniffi-bindgen -- \
+  generate --library <one of the built libraries> --language kotlin --out-dir app/src/main/java
+```
+
+Add `net.java.dev.jna:jna:5.17.0@aar` to the app's dependencies. The generated package is `dev.cryptarch`. Android
+builds are not in CI yet. For the JVM on a desktop, `KOTLINC=... JNA_JAR=... ./kotlin/run.sh` builds and runs
+[`bindings/kotlin/Example.kt`](bindings/kotlin/Example.kt).
+
+```kotlin
+import dev.cryptarch.*
+
+val alice = Identity.generate()
+val bob = Identity.generate()
+
+// Bob makes prekeys; the upload goes to your server.
+val bobPrekeys = PreKeyStore(bob, 5u)
+val upload = bobPrekeys.upload(bob)
+
+// Alice takes one bundle and starts a session; Bob accepts it.
+val started = initiateSession(alice, upload.bundles[0], "hi Bob".toByteArray(), SessionOptions())
+val accepted = acceptSession(bob, bobPrekeys, started.message, SessionOptions())
+
+// Bob replies. decrypt returns null for a cover message.
+val reply = accepted.session.encrypt("hi Alice".toByteArray())
+started.session.decrypt(reply)?.let { println(String(it)) }
+```
+
+### C
+
+```sh
+cd bindings && cargo build -p cryptarch-c --release
+cc -std=c11 -Ic/include quickstart.c target/release/libcryptarch.a -lpthread -ldl -lm -o quickstart
+```
+
+The header is `bindings/c/include/cryptarch.h`. Every function returns a `PQ_OK` or an error code (`pq_error_message`
+turns one into text). Free each object once with its `*_free` function, and free output bytes with `pq_bytes_free`,
+which wipes them first. `./c/run-test.sh` runs the full test under AddressSanitizer.
+
+```c
+#include <stdio.h>
+#include "cryptarch.h"
+
+#define OK(call) do { uint32_t rc = (call); if (rc != PQ_OK) { \
+    fprintf(stderr, "%s failed: %s\n", #call, pq_error_message(rc)); return 1; } } while (0)
+
+int main(void) {
+    PqIdentity *alice = NULL, *bob = NULL;
+    OK(pq_identity_generate(&alice));
+    OK(pq_identity_generate(&bob));
+
+    /* Bob makes prekeys; the upload goes to your server. */
+    PqPreKeyStore *prekeys = NULL;
+    PqUpload *upload = NULL;
+    OK(pq_prekeys_new(bob, 5, &prekeys));
+    OK(pq_prekeys_upload(prekeys, bob, &upload));
+    const uint8_t *bundle; size_t bundle_len;
+    OK(pq_upload_bundle(upload, 0, &bundle, &bundle_len));
+
+    /* Alice takes one bundle and starts a session; Bob accepts it. */
+    PqSession *a = NULL, *b = NULL;
+    PqBytes msg = {0}, pt = {0};
+    bool cover = false;
+    OK(pq_session_initiate(alice, bundle, bundle_len, (const uint8_t *)"hi Bob", 6, NULL, &a, &msg));
+    OK(pq_session_accept(bob, prekeys, msg.ptr, msg.len, NULL, &b, &pt, &cover));
+    if (!cover) printf("Bob got: %.*s\n", (int)pt.len, pt.ptr);
+    pq_bytes_free(&msg);
+    pq_bytes_free(&pt);
+
+    /* Bob replies. A cover message decrypts to nothing: show nothing. */
+    OK(pq_session_encrypt(b, (const uint8_t *)"hi Alice", 8, &msg));
+    OK(pq_session_decrypt(a, msg.ptr, msg.len, &pt, &cover));
+    if (!cover) printf("Alice got: %.*s\n", (int)pt.len, pt.ptr);
+    pq_bytes_free(&msg);
+    pq_bytes_free(&pt);
+
+    pq_session_free(a); pq_session_free(b);
+    pq_upload_free(upload); pq_prekeys_free(prekeys);
+    pq_identity_free(alice); pq_identity_free(bob);
+    return 0;
+}
+```
+
+### JavaScript (browser and Node)
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install --locked wasm-bindgen-cli@0.2.130     # the exact version pinned in Cargo.toml
+cd bindings && ./wasm/build.sh
+```
+
+This writes the browser package to `bindings/wasm/pkg` (an ES module with TypeScript types; call its default `init()`
+once first) and a Node build to `bindings/wasm/pkg-node`. The browser package also has an IndexedDB storage adapter
+and a demo: see [`bindings/wasm/npm/README.md`](bindings/wasm/npm/README.md). The quickest try is Node:
+
+```js
+const { Identity, PreKeyStore, Session } = require("./wasm/pkg-node/cryptarch.js");
+const enc = (s) => new TextEncoder().encode(s), dec = (b) => new TextDecoder().decode(b);
+
+const alice = Identity.generate(), bob = Identity.generate();
+
+// Bob makes prekeys; the upload goes to your server.
+const prekeys = new PreKeyStore(bob, 5);
+const upload = prekeys.upload(bob);
+
+// Alice takes one bundle and starts a session; Bob accepts it.
+const { session: a, message } = Session.initiate(alice, upload.bundles[0], enc("hi Bob"));
+const { session: b, plaintext } = Session.accept(bob, prekeys, message);
+
+// Bob replies. decrypt returns undefined for a cover message.
+const text = a.decrypt(b.encrypt(enc("hi Alice")));
+if (text !== undefined) console.log(dec(text));
+```
+
+The examples leave out saving state, which every real app needs: sessions and prekey stores are saved as encrypted
+blobs, after every change, with a save marker that stops an older copy from coming back. That is the part most
+likely to go wrong, and it is described in [`bindings/README.md`](bindings/README.md#the-api-same-shape-in-every-language).
 
 ## Performance
 
