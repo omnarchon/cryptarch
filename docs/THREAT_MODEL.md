@@ -20,6 +20,7 @@ protect against, and what the code delivers as of 0.1.0-alpha (M0 to M5).
 | Active network attacker | Tamper with bytes | Forge or alter messages | AEAD (M2); low-order key checks (M1) |
 | Device thief, later | Steal current keys | Read past messages | Forward secrecy: deleted prekeys and ratchet keys (M1 partly, M2) |
 | Device thief, earlier | Steal keys once | Read future messages | Post-compromise security via ratchets (M2, M4) |
+| Quantum attacker forging a key-transparency head | Break Ed25519 (and only Ed25519) | Make the log show a key the owner never published | Log and auditor signatures are hybrid ML-DSA-65 + Ed25519 (both must verify; a classic log key is refused with `Error::ClassicLogKey`); tree hashes are SHA-256. A user's own classic (v1) identity is still classical (see Out of scope) |
 
 ## Out of scope
 
