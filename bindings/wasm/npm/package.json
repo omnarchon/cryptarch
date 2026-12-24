@@ -11,7 +11,7 @@
     ".": { "types": "./cryptarch.d.ts", "default": "./cryptarch.js" },
     "./indexeddb-store": { "types": "./indexeddb-store.d.ts", "default": "./indexeddb-store.js" }
   },
-  "files": ["cryptarch.js", "cryptarch.d.ts", "cryptarch_bg.wasm", "cryptarch_bg.wasm.d.ts", "indexeddb-store.js", "indexeddb-store.d.ts", "README.md"],
+  "files": ["cryptarch.js", "cryptarch.d.ts", "cryptarch_bg.wasm", "cryptarch_bg.wasm.d.ts", "indexeddb-store.js", "indexeddb-store.d.ts", "README.md", "LICENSE-APACHE", "LICENSE-MIT"],
   "publishConfig": { "access": "public" },
   "sideEffects": false,
   "keywords": ["e2ee", "post-quantum", "pqxdh", "double-ratchet", "ml-kem", "wasm"]

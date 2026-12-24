@@ -6,12 +6,19 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0-alpha] - 2026-12-25
+
+First release. **Experimental, not audited: do not use to protect real
+people yet.** Wire and storage formats may change before 1.0.
+
 ### Release preparation
 - **npm package renamed to `@omnarchon/cryptarch`.** The plain name `cryptarch` on npm belongs
   to an unrelated package. Imports change to `from "@omnarchon/cryptarch"` and
   `"@omnarchon/cryptarch/indexeddb-store"`. Nothing was published under the old name.
 - The crates.io package no longer contains `attack-harness/`, `formal/` or `interop/`
   (317 KB instead of 384 KB).
+- The npm package now contains `LICENSE-APACHE` and `LICENSE-MIT` (it had neither), and CI
+  checks that `npm pack` lists both.
 - New `Release` workflow: for a version tag it builds the source package, the npm package
   and the Linux C library, adds `SHA256SUMS` and a build attestation, and creates a draft
   pre-release. It publishes to no registry. `RELEASING.md` is now a step-by-step runbook.
@@ -685,11 +692,6 @@ All notable changes are listed here. The format follows
   message in classic sessions), and the Triple Ratchet no longer copies the
   SPQR skipped-key cache for every message.
 - Regression tests: `tests/security_review.rs`, `leak-checks/`.
-
-## [0.1.0-alpha] - not yet tagged (prepared 2026-12-09)
-
-First release. **Experimental, not audited: do not use to protect real
-people yet.** Wire and storage formats may change before 1.0.
 
 ### Added (M5 — hardening)
 - Constant-time audit of every comparison in `src/` (SPEC §24) and a

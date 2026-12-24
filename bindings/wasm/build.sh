@@ -17,4 +17,6 @@ if command -v wasm-opt >/dev/null 2>&1; then
 fi
 cp wasm/js/indexeddb-store.js wasm/js/indexeddb-store.d.ts wasm/pkg/
 cp wasm/npm/package.json wasm/npm/README.md wasm/pkg/
+# Both licence texts travel with the package (the licence is Apache-2.0 OR MIT).
+cp ../LICENSE-APACHE ../LICENSE-MIT wasm/pkg/
 echo "pkg/cryptarch_bg.wasm: $(wc -c < wasm/pkg/cryptarch_bg.wasm) bytes"
