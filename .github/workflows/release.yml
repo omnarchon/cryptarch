@@ -158,16 +158,32 @@ jobs:
       - name: Release notes
         run: |
           set -eu
+          # The whole section for this version, then its "Highlights" block (the short summary).
+          awk -v v="$VERSION" '
+            index($0, "## [" v "]") == 1 { on = 1; next }
+            on && /^## \[/ { exit }
+            on { print }
+          ' CHANGELOG.md > section.md
+          awk '
+            /^### Highlights/ { on = 1; next }
+            on && /^### / { exit }
+            on { print }
+          ' section.md > highlights.md
+          if [ "$(wc -l < highlights.md)" -gt 3 ]; then
+            body=highlights.md
+            link="Everything that changed: [CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/CHANGELOG.md)."
+          else
+            body=section.md   # no Highlights block: use the whole section
+            link=""
+          fi
           {
             echo "> **Experimental and unaudited. Do not use to protect real people yet.**"
             echo
-            awk -v v="$VERSION" '
-              $0 ~ "^## \\[" v "\\]" { on = 1; next }
-              on && /^## \[/ { exit }
-              on { print }
-            ' CHANGELOG.md
+            cat "$body"
+            [ -z "$link" ] || { echo; echo "$link"; }
           } > notes.md
           [ "$(wc -l < notes.md)" -gt 3 ] || { echo "::error::no release notes found"; exit 1; }
+          wc -c notes.md
       - name: Draft pre-release
         run: |
           gh release create "$TAG" dist/* \

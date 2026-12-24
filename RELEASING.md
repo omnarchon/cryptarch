@@ -43,7 +43,9 @@ cargo bench --all-features                           # update docs/BENCHMARKS.md
   pre-releases are `0.y.z-alpha` or `-alpha.N`.
 * In `CHANGELOG.md`, move the `[Unreleased]` entries into the section for the version, with
   the real date: `## [0.1.0-alpha] - 2026-MM-DD`. The workflow takes the release notes from
-  that section and refuses to run for a tag whose version has none.
+  that section and refuses to run for a tag whose version has none. Keep the short `### Highlights`
+  block at the top of the section up to date: the release page shows it, with a link to the full
+  CHANGELOG, instead of the whole history.
 * Check the README status table and the experimental banner.
 
 ## 3. Package dry run
