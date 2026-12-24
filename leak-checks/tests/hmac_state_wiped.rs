@@ -12,7 +12,7 @@
 
 use core::mem::{MaybeUninit, size_of};
 use hkdf::Hkdf;
-use hmac::{Hmac, KeyInit, Mac};
+use hmac::{Hmac, KeyInit};
 use sha2::Sha256;
 
 fn bytes_of<T>(p: *const T) -> Vec<u8> {

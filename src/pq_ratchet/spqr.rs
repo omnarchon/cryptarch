@@ -11,7 +11,6 @@
 //! * Chains of the two newest epochs are kept [DR §5.7]; skipped keys are
 //!   kept for late messages, capped like the Double Ratchet's.
 
-extern crate std;
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
