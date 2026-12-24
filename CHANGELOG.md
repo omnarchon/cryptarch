@@ -6,6 +6,16 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Release preparation
+- **npm package renamed to `@omnarchon/cryptarch`.** The plain name `cryptarch` on npm belongs
+  to an unrelated package. Imports change to `from "@omnarchon/cryptarch"` and
+  `"@omnarchon/cryptarch/indexeddb-store"`. Nothing was published under the old name.
+- The crates.io package no longer contains `attack-harness/`, `formal/` or `interop/`
+  (317 KB instead of 384 KB).
+- New `Release` workflow: for a version tag it builds the source package, the npm package
+  and the Linux C library, adds `SHA256SUMS` and a build attestation, and creates a draft
+  pre-release. It publishes to no registry. `RELEASING.md` is now a step-by-step runbook.
+
 ### Renamed: pqratchet is now Cryptarch (breaking, alpha)
 - The project, every crate (`cryptarch`, `cryptarch-kt`, `cryptarch-groups`,
   `cryptarch-embed`, `cryptarch-uniffi`, `cryptarch-c`, `cryptarch-wasm`), the C
