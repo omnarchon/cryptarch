@@ -24,7 +24,7 @@ use crate::error::{Error, Result};
 use crate::hash::{Hash, log_node, sha256};
 use crate::log_key::{KeyTransition, LogKeys};
 use crate::log_tree;
-use crate::types::{AuditResponse, CIPHERSUITE, LogEntry, TreeHead, WIRE_VERSION, read_version};
+use crate::types::{AuditResponse, CIPHERSUITE, LogEntry, MAX_HEAD_LEN, TreeHead, WIRE_VERSION, read_version};
 use crate::verifier::{LogConfig, add_transition};
 
 /// An auditor key's id: `SHA-256("pqratchet_kt_v3_AuditorKeyId" || Enc(auditor key))`.
@@ -224,7 +224,7 @@ impl AuditorTreeHead {
     ///
     /// [`Error::Decode`].
     pub fn from_bytes(bytes: &[u8], keys: &LogKeys, auditor: &AuditorPublicKey) -> Result<Self> {
-        let mut r = Reader::new(bytes);
+        let mut r = Reader::bounded(bytes, MAX_HEAD_LEN)?;
         read_version(&mut r)?;
         let head = TreeHead::read(&mut r, keys)?;
         let checked_through_ms = r.u64()?;
@@ -486,6 +486,12 @@ impl Auditor {
     /// [`Auditor::vouch_gossip`], with the answer signed: `Some` with an
     /// [`AuditorTreeHead`] for `head` if it belongs to the log the
     /// auditor saw, `None` if it is newer than anything the auditor has.
+    ///
+    /// The answer carries the auditor's *current* newest checked timestamp,
+    /// whatever the age of `head`: `checked_through_ms` says how current the
+    /// auditor is, not how recent the vouched head is. A client therefore
+    /// accepts it as vouching for its own log only when the vouched head is
+    /// at least as large as the client's ([`crate::AuditorCoverage`]).
     /// Pass an empty `transitions` for a client that sent none.
     ///
     /// # Errors
@@ -584,10 +590,8 @@ impl Auditor {
         let raw = r.take(want)?;
         r.finish()?;
         let mut tree = Subtrees::default();
-        for chunk in raw.chunks_exact(32) {
-            let mut h = [0u8; 32];
-            h.copy_from_slice(chunk);
-            tree.push(h);
+        for h in raw.as_chunks::<32>().0 {
+            tree.push(*h);
         }
         match &head {
             None if n != 0 || last_ts != 0 => return Err(Error::Decode),

@@ -1,5 +1,9 @@
 /target
 /chat-data/
+/attack-harness/harness/target/
+/attack-harness/out/
+/attack-harness/*/target/
+/attack-harness/*/*/target/
 /fuzz/target/
 /fuzz/artifacts/
 /fuzz/coverage/

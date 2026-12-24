@@ -190,7 +190,7 @@ impl TreeHead {
     ///
     /// [`Error::Decode`].
     pub fn from_bytes(bytes: &[u8], keys: &LogKeys) -> Result<Self> {
-        let mut r = Reader::new(bytes);
+        let mut r = Reader::bounded(bytes, MAX_HEAD_LEN)?;
         read_version(&mut r)?;
         let h = Self::read(&mut r, keys)?;
         r.finish()?;
@@ -352,7 +352,7 @@ impl SearchResponse {
     ///
     /// [`Error::Decode`].
     pub fn from_bytes(bytes: &[u8], keys: &LogKeys) -> Result<Self> {
-        let mut r = Reader::new(bytes);
+        let mut r = Reader::bounded(bytes, MAX_MESSAGE_LEN)?;
         read_version(&mut r)?;
         let update = HeadUpdate::read(&mut r, keys)?;
         let proof = CombinedProof::read(&mut r)?;
@@ -403,6 +403,43 @@ pub const MAX_LIST: usize = 1 << 16;
 /// batches (each audit batch ends at a historical head).
 pub const MAX_ENTRIES: u32 = 1 << 16;
 
+/// Longest accepted encoding of a tree head, a key transition or a gossiped
+/// head, in bytes (1 MiB). An honest hybrid tree head is 3.4 KB, a
+/// transition about 8.8 KB, and a [`crate::GossipHead`] with the most
+/// transitions it may carry ([`crate::MAX_GOSSIP_TRANSITIONS`]) about
+/// 545 KiB. Longer input is [`Error::Decode`] before any parsing (SPEC §27.6).
+pub const MAX_HEAD_LEN: usize = 1 << 20;
+
+/// Longest accepted [`MonitorRequest`] or [`ContactRequest`], in bytes
+/// (2 MiB): the largest one the list limits allow ([`MAX_LIST`] positions
+/// and [`MAX_LIST`] pairs, about 1.3 MB). Longer input is
+/// [`Error::Decode`] before any parsing.
+pub const MAX_REQUEST_LEN: usize = 2 << 20;
+
+/// Longest accepted [`AuditResponse`], in bytes (8 MiB): the largest one
+/// the limits allow ([`MAX_ENTRIES`] entries and [`crate::MAX_LOG_KEYS`]
+/// transitions, about 5.1 MiB). Longer input is [`Error::Decode`] before any
+/// parsing.
+pub const MAX_AUDIT_LEN: usize = 8 << 20;
+
+/// Longest accepted [`SearchResponse`], [`MonitorResponse`] or
+/// [`ContactResponse`], in bytes (64 MiB). Typical answers are about 10 to
+/// 15 KB (10,000 users, a day's window, SPEC §27.9). The worst honest case
+/// is a monitor answer that carries many entries: with every entry
+/// distinguished (`rmw_ms = 0`) and a label of 300 versions, an answer with
+/// all 1,730 entries of a test log is 12.6 MiB, about 7.5 KB per entry, so
+/// one with [`MAX_PROOF_ITEMS`](crate::MAX_PROOF_ITEMS) items is about
+/// 30 MB: this cap leaves about a twofold margin there. The count limits
+/// ([`MAX_PROOF_ITEMS`](crate::MAX_PROOF_ITEMS), [`MAX_LIST`]) alone would
+/// allow answers of gigabytes (a monitor answer with [`MAX_LIST`] updates is
+/// 133 MB); this is the binding limit, and a log must split a larger
+/// answer, as monitoring answers already can be (`Monitor` accepts partial
+/// answers). Longer input is [`Error::Decode`] before any parsing: a 541 MB
+/// answer, which used to be parsed in 137 ms into about 500 MB, is refused
+/// at once. Applications should also bound how much they read from the
+/// network before calling `from_bytes`.
+pub const MAX_MESSAGE_LEN: usize = 64 << 20;
+
 impl MonitorRequest {
     /// Encode (SPEC §27.6).
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -424,7 +461,7 @@ impl MonitorRequest {
     ///
     /// [`Error::Decode`].
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        let mut r = Reader::new(bytes);
+        let mut r = Reader::bounded(bytes, MAX_REQUEST_LEN)?;
         read_version(&mut r)?;
         let label = r.bytes16()?.to_vec();
         check_label(&label).map_err(|_| Error::Decode)?;
@@ -464,7 +501,7 @@ impl MonitorResponse {
     ///
     /// [`Error::Decode`].
     pub fn from_bytes(bytes: &[u8], keys: &LogKeys) -> Result<Self> {
-        let mut r = Reader::new(bytes);
+        let mut r = Reader::bounded(bytes, MAX_MESSAGE_LEN)?;
         read_version(&mut r)?;
         let update = HeadUpdate::read(&mut r, keys)?;
         let n = r.u32()? as usize;
@@ -494,7 +531,7 @@ impl ContactRequest {
     ///
     /// [`Error::Decode`].
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        let mut r = Reader::new(bytes);
+        let mut r = Reader::bounded(bytes, MAX_REQUEST_LEN)?;
         read_version(&mut r)?;
         let label = r.bytes16()?.to_vec();
         check_label(&label).map_err(|_| Error::Decode)?;
@@ -518,7 +555,7 @@ impl ContactResponse {
     ///
     /// [`Error::Decode`].
     pub fn from_bytes(bytes: &[u8], keys: &LogKeys) -> Result<Self> {
-        let mut r = Reader::new(bytes);
+        let mut r = Reader::bounded(bytes, MAX_MESSAGE_LEN)?;
         read_version(&mut r)?;
         let update = HeadUpdate::read(&mut r, keys)?;
         let proof = CombinedProof::read(&mut r)?;
@@ -549,7 +586,7 @@ impl AuditResponse {
     ///
     /// [`Error::Decode`].
     pub fn from_bytes(bytes: &[u8], keys: &LogKeys) -> Result<Self> {
-        let mut r = Reader::new(bytes);
+        let mut r = Reader::bounded(bytes, MAX_AUDIT_LEN)?;
         read_version(&mut r)?;
         let head = TreeHead::read(&mut r, keys)?;
         let start = r.u64()?;

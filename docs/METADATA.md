@@ -33,6 +33,11 @@ app does not also use TLS; with TLS it is the server alone.
 
 ## 1. Padding (on by default for hybrid identities)
 
+*A session restored from saved state sends messages of kind `0x08`/`0x09`
+carrying a 32-byte restore salt until its next ratchet step (SPEC §30.4), so
+such a message is 32 bytes longer (350 instead of 318) and distinguishable
+from the others; an observer can tell that a device restarted from a save.*
+
 `SessionOptions::padding`, module `padding`, SPEC §29.
 
 Every message of a padded session is framed (`type || content || 0x80 ||
@@ -87,7 +92,11 @@ survive (measured):
 * A sealed first (prekey) message is about 3.2 KB from a classic sender,
   5.1 KB from a hybrid sender and 8.6 KB with an initiator signature: the
   size reveals the sender's identity type and whether they signed.
-  Whether a one-time prekey was used is hidden.
+  Whether a one-time prekey was used is hidden **in default padded
+  sessions** (both padding layers round to at least 16 bytes); with
+  `Padding::Off` or a small block size the 4-byte difference can show for some
+  message lengths (measured: 60 of 2,000 lengths with `Padme` under
+  `Padding::Off`, 9 with `Block(1024)`).
 * With the Triple Ratchet, the same short message seals to 1,514 or 1,546
   bytes depending on whether it carries an ML-KEM chunk.
 * The 256-byte Padmé floor never matters for envelopes: the smallest

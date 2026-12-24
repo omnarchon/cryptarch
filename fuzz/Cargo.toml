@@ -12,6 +12,10 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 pqratchet = { path = "..", features = ["experimental-spqr"] }
 pqratchet-kt = { path = "../kt" }
+pqratchet-embed = { path = "../bindings/embed" }
+pqratchet-groups = { path = "../groups" }
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
+getrandom = { version = "0.4.4", features = ["sys_rng"] }
 chacha20 = { version = "0.10.2", default-features = false, features = ["rng"] }
 rand_core = { version = "0.10.1", default-features = false }
 
@@ -63,6 +67,27 @@ bench = false
 [[bin]]
 name = "sealed_open"
 path = "fuzz_targets/sealed_open.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "erasure_decode"
+path = "fuzz_targets/erasure_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "embed_inputs"
+path = "fuzz_targets/embed_inputs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "groups_inputs"
+path = "fuzz_targets/groups_inputs.rs"
 test = false
 doc = false
 bench = false

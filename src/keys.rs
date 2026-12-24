@@ -53,6 +53,13 @@ pub enum Purpose {
     /// A sealed-sender recipient key (§29.5). Body: `id || EncodeEC(X) ||
     /// EncodeKEM(K)`. Hybrid identities only.
     SealedSenderKey,
+    /// A transport's proof that the peer holds the identity it claims: a
+    /// signature over a fresh challenge from the other side. Body: whatever
+    /// the transport binds (the demo chat signs `challenge || Enc(IK_verifier)
+    /// || Enc(IK_prover)`). Hybrid identities only. Its own purpose, so a
+    /// verifier who picks the challenge can never obtain a signature that is
+    /// valid for any other purpose (for example a handshake transcript).
+    ConnectionChallenge,
 }
 
 impl Purpose {
@@ -66,6 +73,7 @@ impl Purpose {
             Purpose::GroupCredential => b"pqratchet_v2_GroupCredential",
             Purpose::TransparencyTreeHead => b"pqratchet_v2_TransparencyTreeHead",
             Purpose::SealedSenderKey => b"pqratchet_v2_SealedSenderKey",
+            Purpose::ConnectionChallenge => b"pqratchet_v2_ConnectionChallenge",
         }
     }
 
@@ -321,6 +329,25 @@ impl IdentityKeyPair {
     /// hybrid one.
     pub fn sign_group_credential<R: CryptoRng + ?Sized>(&self, body: &[u8], rng: &mut R) -> Result<IdentitySignature> {
         self.sign_for(Purpose::GroupCredential, body, rng)
+    }
+
+    /// Prove to a verifier that this side holds its identity key, by signing
+    /// a transport's challenge (`Purpose::ConnectionChallenge`). The verifier
+    /// checks it with `IdentityKey::verify(Purpose::ConnectionChallenge, ..)`.
+    /// Only that purpose can be signed this way, so the result can never pass
+    /// as a prekey, upgrade, initiator or group-credential signature, even
+    /// when the verifier chose the body.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidKey`] for a classic identity: this purpose is hybrid
+    /// only.
+    pub fn sign_connection_challenge<R: CryptoRng + ?Sized>(
+        &self,
+        body: &[u8],
+        rng: &mut R,
+    ) -> Result<IdentitySignature> {
+        self.sign_for(Purpose::ConnectionChallenge, body, rng)
     }
 
     /// The identity key as an X25519 private key, for PQXDH's DH1.

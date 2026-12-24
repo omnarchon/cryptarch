@@ -35,6 +35,7 @@ func run() throws {
     let started = try initiateSession(identity: alice, bundle: upload.bundles[0],
                                       firstMessage: Data("hi Bob".utf8), options: SessionOptions())
     check(try messageKind(bytes: started.message) == .preKeyMessage, "prekey message")
+    check(try handshakeId(bytes: started.message).count == 32, "handshake id")
     let accepted = try acceptSession(identity: bob, prekeys: bobPrekeys, message: started.message,
                                      options: SessionOptions())
     check(text(accepted.plaintext) == "hi Bob", "first message")

@@ -1,0 +1,17 @@
+[package]
+name = "kt-attack"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+pqratchet = { path = "../.." }
+pqratchet-kt = { path = "../../kt", features = ["test-util"] }
+chacha20 = { version = "0.10.2", default-features = false, features = ["rng"] }
+rand_core = { version = "0.10.1", default-features = false }
+
+[workspace]
+
+[profile.release]
+debug = 1
+overflow-checks = true

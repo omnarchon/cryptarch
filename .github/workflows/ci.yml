@@ -1,13 +1,25 @@
 name: CI
 
-# CI is paused until next month (GitHub Actions budget). Jobs run only when
-# started by hand from the Actions tab. To re-enable, delete the
-# workflow_dispatch line below and uncomment the original triggers.
+# The repository is public, so GitHub-hosted runners are free and the goal here
+# is fast feedback and hardening, not minutes: every third-party action is pinned
+# to an exact commit (the tag is kept as a comment), the token is read-only, and
+# the slow checks (full Miri, Kani, long fuzzing, large groups) live in
+# deep.yml, which runs weekly and on demand. Advisories are checked daily in
+# advisories.yml. If the repository ever goes private again, the free
+# allowance is 2,000 Linux minutes a month: a typical change here costs about
+# 45 minutes, and macOS counts ten times (see bindings.yml).
 on:
+  pull_request:
+    paths-ignore: ["**/*.md", "docs/**", "attack-harness/**", "LICENSE-*"]
+  push:
+    branches: [main]
+    paths-ignore: ["**/*.md", "docs/**", "attack-harness/**", "LICENSE-*"]
   workflow_dispatch:
-  # push:
-  #   branches: [main]
-  # pull_request:
+
+# A newer push to the same pull request cancels the older run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -19,165 +31,179 @@ env:
 jobs:
   fmt:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with: { components: rustfmt }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with: { toolchain: stable, components: rustfmt }
       - run: cargo fmt --all --check
 
   clippy:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with: { components: clippy }
-      - run: cargo clippy --all-targets --all-features -- -D warnings
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with: { toolchain: stable, components: clippy }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with: { save-if: "${{ github.ref == 'refs/heads/main' }}" }
+      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - run: cargo clippy --locked --all-targets -- -D warnings
 
   test:
     strategy:
+      fail-fast: false
       matrix:
         toolchain: [stable, "1.88"]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with: { toolchain: "${{ matrix.toolchain }}" }
-      - run: cargo test --all-features
-      - run: cargo test --no-default-features
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with: { save-if: "${{ github.ref == 'refs/heads/main' }}", key: "${{ matrix.toolchain }}" }
+      - run: cargo test --locked --all-features
+      - run: cargo test --locked --no-default-features
 
   docs:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo doc --no-deps --all-features
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with: { toolchain: stable }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with: { save-if: "${{ github.ref == 'refs/heads/main' }}" }
+      - run: cargo doc --locked --no-deps --all-features
         env: { RUSTDOCFLAGS: -D warnings }
-      - run: cargo doc --no-deps
+      - run: cargo doc --locked --no-deps
         env: { RUSTDOCFLAGS: -D warnings }
 
   bench-and-ct-build:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with: { toolchain: stable }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with: { save-if: "${{ github.ref == 'refs/heads/main' }}", workspaces: ". -> target\nct-checks -> target" }
       # Compile only: timings on shared CI runners are too noisy to gate on.
-      - run: cargo bench --all-features --no-run
-      - run: cd ct-checks && cargo build --release
+      - run: cargo bench --locked --all-features --no-run
+      - run: cd ct-checks && cargo build --locked --release
         # an env RUSTFLAGS overrides ct-checks/.cargo/config.toml, so repeat its cfg here
         env: { RUSTFLAGS: "-D warnings --cfg pqratchet_ct" }
 
   leak-checks:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with: { toolchain: stable }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with: { save-if: "${{ github.ref == 'refs/heads/main' }}", workspaces: leak-checks }
       # Single-threaded: the freed-memory allocator is global.
-      - run: cd leak-checks && cargo test --release -- --test-threads=1
+      - run: cd leak-checks && cargo test --locked --release -- --test-threads=1
 
   key-transparency:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with: { components: "clippy,rustfmt", targets: thumbv7em-none-eabihf }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with: { toolchain: stable, components: "clippy,rustfmt", targets: thumbv7em-none-eabihf }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with: { save-if: "${{ github.ref == 'refs/heads/main' }}", workspaces: kt }
       - run: cd kt && cargo fmt --check
-      - run: cd kt && cargo clippy --all-targets --all-features -- -D warnings
-      - run: cd kt && cargo test --all-features
+      - run: cd kt && cargo clippy --locked --all-targets --all-features -- -D warnings
+      - run: cd kt && cargo test --locked --all-features
       - run: python3 kt/vectors/check_vectors.py  # exits non-zero on a mismatch
-      - run: cd kt && cargo doc --no-deps --all-features
+      - run: cd kt && cargo doc --locked --no-deps --all-features
         env: { RUSTDOCFLAGS: -D warnings }
-      - run: cd kt && cargo build --target thumbv7em-none-eabihf
+      - run: cd kt && cargo build --locked --target thumbv7em-none-eabihf
 
   no_std-and-wasm:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with: { targets: "wasm32-unknown-unknown,thumbv7em-none-eabihf" }
-      - run: cargo build --target wasm32-unknown-unknown --all-features
-      - run: cargo build --target thumbv7em-none-eabihf
-      - run: cargo build --target thumbv7em-none-eabihf --features experimental-spqr
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with: { toolchain: stable, targets: "wasm32-unknown-unknown,thumbv7em-none-eabihf" }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with: { save-if: "${{ github.ref == 'refs/heads/main' }}" }
+      - run: cargo build --locked --target wasm32-unknown-unknown --all-features
+      - run: cargo build --locked --target thumbv7em-none-eabihf
+      - run: cargo build --locked --target thumbv7em-none-eabihf --features experimental-spqr
 
-  miri:
+  # The full Miri run (about 65 minutes) is in deep.yml. Per change, Miri
+  # checks the parsers and framing code, where undefined behaviour would hide
+  # (about a minute). Exact module prefixes: a bare "wire" would also match a
+  # handshake test whose name contains it.
+  miri-parsers:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
-        with: { components: miri }
-      # Library unit tests only; the vector suites are too slow under Miri.
-      - run: cargo miri test --lib
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with: { toolchain: nightly, components: miri }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with: { save-if: "${{ github.ref == 'refs/heads/main' }}" }
+      - run: "cargo miri test --locked --lib -- padding:: wire::tests"
 
-  kani:
+  # Per change: short smoke runs of every target. Long runs are in deep.yml.
+  fuzz-smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      # Bounded proofs of the parsing core (src/verification.rs, SPEC §26.9).
-      - run: cargo install --locked kani-verifier --version 0.68.0
-      # Kani passes its own rustc flags; an empty or -D warnings RUSTFLAGS breaks it.
-      - run: env -u RUSTFLAGS cargo kani setup
-      # shell: bash runs with -o pipefail, so a failing proof fails the step
-      # (the default shell would take tee's exit code).
-      - shell: bash
-        run: env -u RUSTFLAGS cargo kani 2>&1 | tee kani.log
-      # Every kani::cover! must be satisfied, so no accepting branch the
-      # assertions rely on becomes unreachable; and no harness may fail.
-      - shell: bash
-        run: |
-          awk '/cover properties satisfied/ && $2 != $4 { bad = 1; print }
-               /^Complete - / && $7 != "0" { bad = 1; print }
-               END { exit bad }' kani.log
-
-  fuzz-short:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
-      - run: cargo install cargo-fuzz --locked
-      # Two minutes per target on every PR; longer runs belong in a nightly job.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with: { toolchain: nightly }
+      # The prebuilt cargo-fuzz is a musl binary and would default to a musl
+      # target that is not installed, so the GNU target is passed explicitly below.
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
+        with: { tool: cargo-fuzz }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with: { save-if: "${{ github.ref == 'refs/heads/main' }}", workspaces: fuzz }
       - run: |
           cd fuzz
-          mkdir -p corpus/pq_session_decrypt corpus/kt_decode corpus/sealed_open
-          for t in wire_decode session_decrypt session_accept storage_import pq_session_decrypt kt_decode sealed_open; do
-            cargo +nightly fuzz run "$t" "corpus/$t" -- -max_total_time=120 -max_len=16384
+          mkdir -p corpus/pq_session_decrypt corpus/kt_decode corpus/sealed_open corpus/erasure_decode corpus/embed_inputs corpus/groups_inputs
+          for t in wire_decode session_decrypt session_accept storage_import pq_session_decrypt kt_decode sealed_open erasure_decode embed_inputs groups_inputs; do
+            cargo +nightly fuzz run --target x86_64-unknown-linux-gnu "$t" "corpus/$t" -- -max_total_time=30 -max_len=16384
           done
 
   # pqratchet-groups (SPEC §28): its own crate, MSRV 1.91 (OpenMLS 0.9).
   groups:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
+      fail-fast: false
       matrix:
         toolchain: [stable, "1.91"]
     defaults:
       run: { working-directory: groups }
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with: { toolchain: "${{ matrix.toolchain }}", components: "clippy, rustfmt" }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with: { save-if: "${{ github.ref == 'refs/heads/main' }}", workspaces: groups, key: "${{ matrix.toolchain }}" }
       - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
-      - run: cargo test --release --test large -- --ignored --nocapture
-      # Its own Cargo.lock; ignores and reasons are in groups/.cargo/audit.toml.
-      - uses: taiki-e/install-action@v2
-        if: matrix.toolchain == 'stable'
-        with: { tool: cargo-audit }
-      - run: cargo audit
-        if: matrix.toolchain == 'stable'
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
 
   supply-chain:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # Default dependency set: every optional feature except the libcrux
       # ML-DSA backend, which needs its own exceptions (SPEC §26.1).
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
         with: { arguments: "--features aes-gcm,experimental-spqr" }
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
         with: { arguments: "--all-features --config deny-libcrux.toml" }
       # pqratchet-kt is its own workspace with its own Cargo.lock.
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
         with: { manifest-path: kt/Cargo.toml, arguments: "--all-features --config kt/deny.toml" }
-      - uses: rustsec/audit-check@v2
-        with: { token: "${{ secrets.GITHUB_TOKEN }}" }

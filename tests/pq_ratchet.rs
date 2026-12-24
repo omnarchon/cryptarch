@@ -280,6 +280,76 @@ fn save_and_restore_mid_exchange() {
 
 /// Flipping the post-quantum flag of a prekey message makes Bob derive
 /// different keys: accept fails and no one-time prekey is used up.
+/// `require_post_quantum_ratchet` makes a responder refuse a classic-ratchet
+/// session itself (no `has_pq_ratchet` check needed), before any one-time
+/// prekey is touched; a post-quantum session is accepted, and an initiator
+/// that asks for it without `triple_ratchet` is refused.
+#[test]
+fn requiring_the_pq_ratchet_refuses_classic_sessions() {
+    let alice = IdentityKeyPair::generate(&mut rng());
+    let mut b = bob();
+    let strict = SessionOptions { require_post_quantum_ratchet: true, ..SessionOptions::default() };
+
+    let (_, classic_first) = Session::initiate(&alice, &b.upload.next_bundle(), b"classic", &mut rng()).expect("init");
+    let counts = (b.prekeys.one_time_prekey_count(), b.prekeys.kem_one_time_prekey_count());
+    assert_eq!(
+        Session::accept_with_options(&b.id, &mut b.prekeys, &classic_first, &strict, &mut rng()).err(),
+        Some(Error::Downgrade)
+    );
+    assert_eq!((b.prekeys.one_time_prekey_count(), b.prekeys.kem_one_time_prekey_count()), counts, "nothing consumed");
+    // The same message is fine for a responder that does not require it.
+    let (s, _) = Session::accept(&b.id, &mut b.prekeys, &classic_first, &mut rng()).expect("accept");
+    assert!(!s.has_pq_ratchet());
+
+    let pq = SessionOptions { triple_ratchet: true, require_post_quantum_ratchet: true, ..SessionOptions::default() };
+    let (_, pq_first) =
+        Session::initiate_with_options(&alice, &b.upload.next_bundle(), b"pq", &pq, &mut rng()).expect("init");
+    let (s, text) =
+        Session::accept_with_options(&b.id, &mut b.prekeys, &pq_first, &strict, &mut rng()).expect("accept");
+    assert!(s.has_pq_ratchet());
+    assert_eq!(text, b"pq");
+
+    let wrong = SessionOptions { require_post_quantum_ratchet: true, ..SessionOptions::default() };
+    assert_eq!(
+        Session::initiate_with_options(&alice, &b.upload.next_bundle(), b"x", &wrong, &mut rng()).err(),
+        Some(Error::Downgrade)
+    );
+}
+
+/// The post-quantum message counter runs across Diffie-Hellman steps, so it
+/// must tolerate the same total gap as the Double Ratchet does (`max_skip` on
+/// the old chain plus `max_skip` on the new one). 600 lost messages, a DH
+/// step (Bob's first reply carries a new ratchet key), then 600 more lost:
+/// the classic ratchet copes, and so must this one.
+#[test]
+fn lost_messages_across_one_dh_step_do_not_kill_the_pq_ratchet() {
+    let alice = IdentityKeyPair::generate(&mut rng());
+    let mut bb = bob();
+    let bundle = bb.upload.next_bundle();
+    let (mut a, first) = Session::initiate_pq(&alice, &bundle, b"first", &mut rng()).expect("initiate");
+    let (mut b, _) = Session::accept(&bb.id, &mut bb.prekeys, &first, &mut rng()).expect("accept");
+    // Bob has not replied yet. 600 messages at the end of Alice's first chain are lost.
+    for _ in 0..600 {
+        a.encrypt(b"lost").expect("enc");
+    }
+    // Bob's reply reaches Alice: she takes a DH step (a new sending chain).
+    let reply = b.encrypt(b"reply").expect("enc");
+    a.decrypt(&reply, &mut rng()).expect("alice reads the reply");
+    // 600 messages at the start of her new chain are lost too.
+    for _ in 0..600 {
+        a.encrypt(b"lost").expect("enc");
+    }
+    let next = a.encrypt(b"after the gap").expect("enc");
+    assert_eq!(b.decrypt(&next, &mut rng()).expect("readable after the gap"), b"after the gap");
+    // And the session keeps working in that direction, post-quantum ratchet included.
+    for _ in 0..50 {
+        let m = a.encrypt(b"again").expect("enc");
+        assert_eq!(b.decrypt(&m, &mut rng()).expect("dec"), b"again");
+        let m = b.encrypt(b"pong").expect("enc");
+        assert_eq!(a.decrypt(&m, &mut rng()).expect("dec"), b"pong");
+    }
+}
+
 #[test]
 fn mode_flag_cannot_be_flipped() {
     let alice_id = IdentityKeyPair::generate(&mut rng());
@@ -423,6 +493,32 @@ fn random_conversations() {
         assert!(a.skipped_key_count() <= 2 * cfg.max_skipped_keys);
         assert!(a.pq_epoch().expect("pq") >= 1, "seed {seed}");
     }
+}
+
+/// `max_skipped_keys` applies to each of the two ratchets (SPEC §11, §20),
+/// so a post-quantum session holds at most twice the limit, and can really
+/// reach more than the limit; `skipped_key_count` and the `RatchetConfig`
+/// docs say so. Leapfrogging over runs of lost messages fills both caches.
+#[test]
+fn skipped_keys_are_capped_per_ratchet_so_twice_in_total() {
+    const CAP: usize = 40;
+    let cfg = RatchetConfig { max_skip: 100, max_skipped_keys: CAP, max_chain_age: 1000 };
+    let alice_id = IdentityKeyPair::generate(&mut rng());
+    let mut bb = bob();
+    let bundle = bb.upload.next_bundle();
+    let (mut a, first) = Session::initiate_pq_with_config(&alice_id, &bundle, b"0", cfg, &mut rng()).expect("i");
+    let (mut b, _) = Session::accept_with_config(&bb.id, &mut bb.prekeys, &first, cfg, &mut rng()).expect("a");
+    let reply = b.encrypt(b"r").expect("enc");
+    a.decrypt(&reply, &mut rng()).expect("dec");
+    let msgs: Vec<Vec<u8>> = (0..600).map(|i| a.encrypt(&[i as u8]).expect("enc")).collect();
+    let mut most = 0;
+    for chunk in msgs.chunks(60) {
+        // Deliver only the last of each run of 60: the other 59 are skipped.
+        b.decrypt(chunk.last().expect("chunk"), &mut rng()).expect("dec");
+        most = most.max(b.skipped_key_count());
+    }
+    assert!(most <= 2 * CAP, "held {most} skipped keys, more than twice the limit {CAP}");
+    assert!(most > CAP, "expected both caches to fill (held {most}); if only one does, update the docs");
 }
 
 // ---------- our own regression vector ----------

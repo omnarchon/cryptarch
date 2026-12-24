@@ -1,15 +1,22 @@
 name: Formal proofs
 
-# CI is paused until next month (GitHub Actions budget). Jobs run only when
-# started by hand from the Actions tab. To re-enable, delete the
-# workflow_dispatch line below and uncomment the original triggers.
+# ProVerif (v1 and v2 handshake, identity models) and Tamarin (v2 handshake)
+# models in formal/. They run when the models, the workflow or the protocol
+# code change, and every week in case a tool or its dependencies drifted.
+# Each is a 30-minute job at most; the repository is public, so the minutes are free.
 on:
+  pull_request:
+    paths: ["formal/**", "src/handshake/**", "src/keys.rs", ".github/workflows/proverif.yml"]
+  push:
+    branches: [main]
+    paths: ["formal/**", "src/handshake/**", "src/keys.rs", ".github/workflows/proverif.yml"]
+  schedule:
+    - cron: "17 5 * * 0"
   workflow_dispatch:
-  # push:
-  #   branches: [main]
-  #   paths: ["formal/**", ".github/workflows/proverif.yml"]
-  # pull_request:
-  #   paths: ["formal/**", ".github/workflows/proverif.yml"]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -19,7 +26,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install ProVerif 2.05 from source
         run: |
           sudo apt-get update -q
@@ -40,7 +47,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install Tamarin 1.12.0 and Maude 3.5.1 (release binaries, pinned)
         run: |
           mkdir -p "$HOME/tools" && cd "$HOME/tools"

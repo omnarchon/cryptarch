@@ -1,0 +1,22 @@
+[package]
+name = "groups-attack"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+pqratchet = { path = "../.." }
+pqratchet-groups = { path = "../../groups" }
+openmls = { version = "0.9.2", default-features = false, features = ["draft-ietf-mls-pq-ciphersuites"] }
+openmls_rust_crypto = { version = "0.6.0", features = ["draft-ietf-mls-pq-ciphersuites"] }
+openmls_basic_credential = { version = "0.6.0", features = ["draft-ietf-mls-pq-ciphersuites"] }
+openmls_traits = { version = "0.6.0", features = ["draft-ietf-mls-pq-ciphersuites"] }
+rand_core = { version = "0.10.1", default-features = false }
+getrandom = { version = "0.4.4", features = ["sys_rng"] }
+
+[workspace]
+
+[profile.release]
+debug = 1
+overflow-checks = true
+debug-assertions = true

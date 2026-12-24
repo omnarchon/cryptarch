@@ -33,8 +33,14 @@ pub enum Error {
     /// A ratchet message would need more skipped message keys than the
     /// configured limit (`RatchetConfig::max_skip`). Nothing was changed.
     TooManySkippedMessages,
-    /// A ratchet message was already decrypted, or its key was deleted
-    /// (it arrived too late). Nothing was changed.
+    /// A ratchet message repeats, or is older than, one already decrypted on
+    /// the current receiving chain (or, in the Triple Ratchet, belongs to a
+    /// retired post-quantum epoch). Nothing was changed.
+    ///
+    /// A message that arrives too late from a chain that has since been
+    /// replaced is *not* reported this way: its ratchet key is no longer
+    /// known, so it cannot be told apart from a forgery and fails as
+    /// [`Error::Decrypt`] (SPEC §10).
     DuplicateMessage,
     /// This side cannot send yet: Bob must receive Alice's first message
     /// before he can reply.
@@ -54,8 +60,10 @@ pub enum Error {
     WrongSession,
     /// A contact pinned with a hybrid (post-quantum) identity presented a
     /// classic-only one, or the old classic key after a known upgrade: a
-    /// possible downgrade attack (SPEC §26.8). Always a hard refusal: never
-    /// let the user accept it or re-pin from it, unlike
+    /// possible downgrade attack (SPEC §26.8). Also returned when
+    /// [`crate::session::SessionOptions::require_post_quantum_ratchet`] is
+    /// set and the session would use the classic Double Ratchet. Always a
+    /// hard refusal: never let the user accept it or re-pin from it, unlike
     /// [`Error::IdentityChanged`].
     Downgrade,
     /// A contact's identity key is not the one pinned, and is not a valid

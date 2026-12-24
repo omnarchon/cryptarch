@@ -18,7 +18,7 @@ Signal and Matrix groups are classical today.
 ```rust
 let alice = GroupClient::new(IdentityKeyPair::generate(&mut rng), GroupSuite::default())?;
 let mut group = Group::create(&alice)?;          // random 32-byte group id
-let commit = group.add(&alice, &[bob_key_package])?;   // checks Bob's credential
+let commit = group.add(&alice, &[bob_key_package], &[bob_identity])?;   // checks Bob's credential and that it is Bob's
 group.publish_commit(&alice, &mut delivery_service, &commit)?;
 let ct = group.encrypt(&alice, b"hello")?;
 // Bob: Group::join(&bob, &welcome)?, then group.process(&bob, &ct)?

@@ -15,6 +15,42 @@ fn classic_identity_is_refused() {
     assert_eq!(GroupClient::new(classic, GroupSuite::default()).unwrap_err(), GroupError::ClassicIdentity);
 }
 
+/// A refused Welcome must not use up the joiner's key package. OpenMLS
+/// deletes the key package as soon as it finds the Welcome's `new_member`
+/// reference (a plaintext field), before anything else is checked, so a
+/// corrupted or hostile Welcome would otherwise burn the invitation and the
+/// genuine Welcome would fail with `NoMatchingKeyPackage`.
+#[test]
+fn refused_welcome_does_not_burn_the_key_package() {
+    for suite in SUITES {
+        let mut ds = MemoryDeliveryService::new();
+        let mut alice = Member::new(suite);
+        let bob = Member::new(suite);
+        bob.publish(&mut ds);
+        alice.create(&ds);
+        let kp = ds.fetch_key_package(bob.client.identity()).unwrap();
+        let out = alice.op(|g, c| g.add_unchecked(c, std::slice::from_ref(&kp))).unwrap();
+        let welcome = out.welcome.expect("welcome");
+        let step = (welcome.len() / 150).max(1);
+        let mut refused = 0;
+        for i in (0..welcome.len()).step_by(step) {
+            let mut bad = welcome.clone();
+            bad[i] ^= 0x01;
+            assert!(Group::join(&bob.client, &bad).is_err(), "a corrupted Welcome (byte {i}) was accepted");
+            refused += 1;
+        }
+        for cut in [0, 1, welcome.len() / 2, welcome.len() - 1] {
+            assert!(Group::join(&bob.client, &welcome[..cut]).is_err());
+            refused += 1;
+        }
+        assert!(refused > 100);
+        let joined = Group::join(&bob.client, &welcome).expect("the genuine Welcome still joins after refused ones");
+        assert_eq!(joined.group_id(), alice.g().group_id());
+        // ... and it is used up once it really joined.
+        assert!(Group::join(&bob.client, &welcome).is_err());
+    }
+}
+
 #[test]
 fn three_members_chat_in_both_suites() {
     for suite in SUITES {
@@ -190,7 +226,7 @@ fn key_package_of_other_suite_is_refused() {
     let mut ms = group_of(1, GroupSuite::XWingMlDsa44, &mut ds);
     let other = Member::new(GroupSuite::MlKem768MlDsa65);
     let kp = other.client.key_package().unwrap();
-    assert_eq!(ms[0].op(|g, c| g.add(c, &[kp])).unwrap_err(), GroupError::WrongCipherSuite);
+    assert_eq!(ms[0].op(|g, c| g.add_unchecked(c, &[kp])).unwrap_err(), GroupError::WrongCipherSuite);
 }
 
 #[test]
@@ -237,7 +273,9 @@ fn late_message_is_attributed_to_its_real_sender_after_leaf_reuse() {
     let out = ms[0].op(|g, c| g.remove(c, std::slice::from_ref(&carol))).unwrap();
     ms[0].commit(&mut ds, &out);
     let dave = Member::new(GroupSuite::default());
-    let out = ms[0].op(|g, c| g.add(c, &[dave.client.key_package().unwrap()])).unwrap();
+    dave.publish(&mut ds);
+    let kp = ds.fetch_key_package(dave.client.identity()).unwrap();
+    let out = ms[0].op(|g, c| g.add_unchecked(c, &[kp])).unwrap();
     ms[0].commit(&mut ds, &out);
     ms[1].sync(&ds).into_iter().for_each(|e| {
         e.unwrap();
@@ -344,7 +382,7 @@ fn expired_member_must_rotate_before_committing() {
     bob.publish(&mut ds);
     alice.create(&ds);
     let kp = ds.fetch_key_package(bob.client.identity()).unwrap();
-    let out = alice.op(|g, c| g.add(c, &[kp])).unwrap();
+    let out = alice.op(|g, c| g.add_unchecked(c, &[kp])).unwrap();
     alice.commit(&mut ds, &out);
     bob.join(&mut ds);
 
@@ -374,7 +412,10 @@ fn late_member_accepts_an_add_made_while_the_credential_was_valid() {
     let mut ds = MemoryDeliveryService::new();
     let mut ms = group_of(2, GroupSuite::default(), &mut ds);
     let carol = short_lived(1);
-    let out = ms[0].op(|g, c| g.add(c, &[carol.client.key_package().unwrap()])).unwrap();
+    // The service only delivers a Welcome for key packages it published.
+    carol.publish(&mut ds);
+    let kp = ds.fetch_key_package(carol.client.identity()).unwrap();
+    let out = ms[0].op(|g, c| g.add_unchecked(c, &[kp])).unwrap();
     assert_eq!(ms[0].commit(&mut ds, &out), CommitDecision::Accepted);
     wait_past_expiry(); // Bob was offline (or his clock runs ahead).
     match ms[1].sync(&ds).pop().unwrap().unwrap() {

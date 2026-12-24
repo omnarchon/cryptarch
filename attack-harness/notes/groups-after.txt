@@ -1,0 +1,36 @@
+
+=== E4  who may do what, and one member freezing the group
+  note: non-creator V removed the creator A with one call; B saw it merge: true
+  FINDING  [E4a] (Low (design gap)) no roles or consent: any member can remove any other member, including the group's creator, and add anyone. Not stated in SPEC §28 or THREAT_MODEL; apps need their own policy layer
+  HELD     [E4a.admins-only] in an admins-only group a non-admin can neither remove the creator nor add anyone (NotAuthorized)
+  note: Group has no leave()/self_remove() method: a member added against their will cannot leave on their own (only others can remove them)
+  note: delivery service decision on the impostor-add commit: Ok(Accepted)
+  note: honest members refused the commit (good) and stay in the old epoch
+  note: A then submits a legitimate update for the same epoch: DS says Rejected
+  note: A tries to remove Mallory: Err(UnknownMember)
+  note: application messages still flow in the frozen epoch: true
+  FINDING  [E4b] (High availability, DOCUMENTED (SPEC §28.4)) one malicious member permanently freezes the group with a single message: the server cannot read commits, accepts it, and every honest commit for that epoch is then Rejected; recovery is re-creating the group without them (CommitRefused names the committer, so blame is attributable)
+
+=== E7  resource exhaustion (release build)
+  note: 50 sybil adds in one commit by one member: commit      75 ms (705 KB), each honest member processes it in      34 ms -> Ok("merged"); welcome 609 KB
+  note: 150 sybil adds in one commit by one member: commit     307 ms (2075 KB), each honest member processes it in      84 ms -> Ok("merged"); welcome 1748 KB
+  FINDING  [E7a] (Medium (DoS amplification, no limit)) any member can add an unlimited number of self-issued identities in one commit; honest members each spend 84 ms and 2075 KB per 150 sybils, and nothing caps group size or adds per commit
+  note: 16/600 Add proposals stored by A in 425 ms (RSS 150 -> 123 MB); commit_pending_proposals: Ok(16) in 11 ms
+  FINDING  [E7c] (Low-Medium (known MLS pattern)) any authenticated device can drain all of a user's one-time key packages (10 of 10 taken), so nobody can add that user until they republish; there is no last-resort key package
+  note: group of 22: add-one commit 7.6 ms to make, 8.8 ms for a member to process
+  note: group of 42: add-one commit 9.7 ms to make, 14.3 ms for a member to process
+  note: group of 62: add-one commit 15.6 ms to make, 27.1 ms for a member to process
+
+=== E8  Welcome handling, the Welcome inbox, and re-joining
+  note: attacker's commit with a garbage Welcome addressed to the victim -> Err(Delivery("welcome is not for key packages published here")); victim's inbox now holds 0 bytes of attacker data
+  note: MemoryDeliveryService::fetch_welcome takes only an identity (no login): second pop returns None
+  HELD     [E8b] a removed member rejoins on the same client after Group::forget (without it: Mls("GroupAlreadyExists"))
+  HELD     [E8c] a Welcome can be used only once per key package: Mls("NoMatchingKeyPackage")
+  HELD     [E8d] a Welcome for Bob cannot be joined by Eve: Mls("NoMatchingKeyPackage")
+  HELD     [E8e] adding a key package of another suite is refused: WrongCipherSuite
+
+==== SUMMARY: 5 held, 4 findings ====
+  [E4a] (Low (design gap)) no roles or consent: any member can remove any other member, including the group's creator, and add anyone. Not stated in SPEC §28 or THREAT_MODEL; apps need their own policy layer
+  [E4b] (High availability, DOCUMENTED (SPEC §28.4)) one malicious member permanently freezes the group with a single message: the server cannot read commits, accepts it, and every honest commit for that epoch is then Rejected; recovery is re-creating the group without them (CommitRefused names the committer, so blame is attributable)
+  [E7a] (Medium (DoS amplification, no limit)) any member can add an unlimited number of self-issued identities in one commit; honest members each spend 84 ms and 2075 KB per 150 sybils, and nothing caps group size or adds per commit
+  [E7c] (Low-Medium (known MLS pattern)) any authenticated device can drain all of a user's one-time key packages (10 of 10 taken), so nobody can add that user until they republish; there is no last-resort key package
