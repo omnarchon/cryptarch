@@ -124,4 +124,12 @@ jobs:
           size=$(wc -c < wasm/pkg/cryptarch_bg.wasm)
           echo "cryptarch_bg.wasm: $size bytes"
           test "$size" -le 480000
+      # The licence is Apache-2.0 OR MIT, so both texts must be in the package.
+      - name: npm package carries both licence files
+        working-directory: bindings/wasm/pkg
+        run: |
+          npm pack --dry-run > /tmp/pack.txt 2>&1
+          cat /tmp/pack.txt
+          grep -q LICENSE-APACHE /tmp/pack.txt
+          grep -q LICENSE-MIT /tmp/pack.txt
       - run: cd wasm/tests && npm ci && node --test

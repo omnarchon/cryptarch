@@ -12,6 +12,8 @@ All notable changes are listed here. The format follows
   `"@omnarchon/cryptarch/indexeddb-store"`. Nothing was published under the old name.
 - The crates.io package no longer contains `attack-harness/`, `formal/` or `interop/`
   (317 KB instead of 384 KB).
+- The npm package now contains `LICENSE-APACHE` and `LICENSE-MIT` (it had neither), and CI
+  checks that `npm pack` lists both.
 - New `Release` workflow: for a version tag it builds the source package, the npm package
   and the Linux C library, adds `SHA256SUMS` and a build attestation, and creates a draft
   pre-release. It publishes to no registry. `RELEASING.md` is now a step-by-step runbook.
