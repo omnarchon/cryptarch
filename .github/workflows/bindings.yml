@@ -95,8 +95,9 @@ jobs:
   # macOS: free here (public repository). On a private repository set
   # `if: github.event_name != 'pull_request'` to keep it off every change.
   swift:
-    # Pinned (not macos-latest): the arm64 pool was out of capacity and the job
-    # was never given a runner. macos-15 is a separate, Intel-free pool.
+    # Pinned (not macos-latest): on 24 Dec 2026 this job was twice cancelled with
+    # "not acquired by Runner of type hosted" (macOS capacity). Pinning may reach a
+    # different pool; if it does not help, go back to macos-latest.
     runs-on: macos-15
     timeout-minutes: 40
     steps:
