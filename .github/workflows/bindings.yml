@@ -95,10 +95,11 @@ jobs:
   # macOS: free here (public repository). On a private repository set
   # `if: github.event_name != 'pull_request'` to keep it off every change.
   swift:
-    # Pinned (not macos-latest): on 24 Dec 2026 this job was twice cancelled with
-    # "not acquired by Runner of type hosted" (macOS capacity). Pinning may reach a
-    # different pool; if it does not help, go back to macos-latest.
-    runs-on: macos-15
+    # Intel pool: on 24 Dec 2026 the macOS arm64 pool (macos-latest and macos-15)
+    # never gave this job a runner, three times ("not acquired by Runner of type
+    # hosted"). swift/run.sh builds and runs natively, so the CPU does not matter.
+    # Go back to macos-latest once arm64 capacity returns.
+    runs-on: macos-15-intel
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
