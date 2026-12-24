@@ -2,7 +2,7 @@
 //!
 //! **Experimental. Not audited. Do not use to protect real people yet.**
 //!
-//! Signal-style end-to-end encryption for two people, with hybrid
+//! End-to-end encryption for two people, with hybrid
 //! post-quantum protection, assembled from vetted RustCrypto and dalek
 //! crates. No new cryptography: this crate is careful glue, a written
 //! specification (`docs/SPEC.md`) and tests.

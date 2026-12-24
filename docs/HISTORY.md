@@ -14,8 +14,8 @@ not use it to protect real people yet.**
 
 ## 1. What pqratchet is, in one paragraph
 
-pqratchet is a Rust library for end-to-end encrypted chat, in the style of
-the Signal app, that is also designed to resist future quantum computers.
+pqratchet is a Rust library for end-to-end encrypted chat that is also designed to
+resist future quantum computers.
 "End-to-end" means only the people talking hold the keys; the server only
 ever sees scrambled bytes. The worry it addresses is **"harvest now, decrypt
 later"**: someone records encrypted traffic today and decrypts it years from
