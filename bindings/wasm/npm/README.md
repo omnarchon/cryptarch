@@ -8,8 +8,8 @@ Ratchet and an optional SPQR post-quantum ratchet, compiled from the Rust
 crate [cryptarch](https://github.com/omnarchon/cryptarch).
 
 ```js
-import init, { Identity, PreKeyStore, Session, generateStorageKey } from "cryptarch";
-import { PqIndexedDbStore } from "cryptarch/indexeddb-store";
+import init, { Identity, PreKeyStore, Session, generateStorageKey } from "@omnarchon/cryptarch";
+import { PqIndexedDbStore } from "@omnarchon/cryptarch/indexeddb-store";
 
 await init();
 const alice = Identity.generate(), bob = Identity.generate();

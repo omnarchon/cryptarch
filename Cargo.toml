@@ -10,7 +10,7 @@ keywords = ["cryptography", "e2ee", "post-quantum", "pqxdh", "double-ratchet"]
 categories = ["cryptography", "no-std"]
 # Test vectors are large and only needed for `cargo test`; the fuzz and
 # timing-check crates and CI files are development-only.
-exclude = ["tests/vectors/**", "groups/**", "fuzz/**", "ct-checks/**", "leak-checks/**", ".github/**"]
+exclude = ["tests/vectors/**", "groups/**", "fuzz/**", "ct-checks/**", "leak-checks/**", "attack-harness/**", "formal/**", "interop/**", ".github/**"]
 repository = "https://github.com/omnarchon/cryptarch"
 
 [package.metadata.docs.rs]

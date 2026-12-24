@@ -1,10 +1,23 @@
 # Releasing
 
-Every release is **experimental** until an outside audit (see README).
-Steps 1–3 can run anywhere; steps 4–7 publish things and need the
-maintainer's explicit go-ahead.
+Every release is **experimental** until an outside audit (see README). Steps 1 to 4 change
+nothing outside this repository. From step 5 on, things become public and some cannot be
+undone, so each of those steps is run by the maintainer, by hand, on purpose.
+
+| Where | Name | State (checked 25 Dec 2026) |
+|---|---|---|
+| crates.io | `cryptarch` | free |
+| npm | `@omnarchon/cryptarch` | free. Plain `cryptarch` belongs to an unrelated package, and the `@omnarchon` scope needs an npm user or organisation of that name owned by the maintainer |
+| GitHub release | `omnarchon/cryptarch` | exists |
+| Swift package, Maven Central | not decided | see steps 8 and 9 |
+
+Publishing is irreversible: crates.io and npm let you yank or deprecate a version, never
+delete it, and a name, once used, stays yours but its history stays public.
 
 ## 1. Checks (all must pass)
+
+CI runs most of these on every change. Run them on the commit you will tag, or check that
+CI is green for exactly that commit.
 
 ```sh
 cargo fmt --all --check
@@ -20,45 +33,111 @@ cargo deny check
 cargo audit
 (cd ct-checks && cargo run --release)                # every |t| < 5, control fails
 cargo bench --all-features                           # update docs/BENCHMARKS.md if it moved
+(cd bindings && ./swift/run.sh)                      # on a Mac: the CI swift job often gets no runner
 ```
 
 ## 2. Version and notes
 
-* Bump `version` in `Cargo.toml` (stay on `0.x`; pre-releases as
-  `0.y.z-alpha` / `-alpha.N`).
-* Move the `[Unreleased]` entries in `CHANGELOG.md` under the new version
-  with today's date.
+* The version is in three places that must agree (the Release workflow checks it):
+  `Cargo.toml`, `bindings/Cargo.toml` and `bindings/wasm/npm/package.json`. Stay on `0.x`;
+  pre-releases are `0.y.z-alpha` or `-alpha.N`.
+* In `CHANGELOG.md`, move the `[Unreleased]` entries into the section for the version, with
+  the real date: `## [0.1.0-alpha] - 2026-MM-DD`. The workflow takes the release notes from
+  that section and refuses to run for a tag whose version has none.
 * Check the README status table and the experimental banner.
 
 ## 3. Package dry run
 
 ```sh
-cargo package --list          # no tests/vectors, fuzz/, ct-checks/, .github/
-cargo publish --dry-run       # builds the packaged crate; uploads nothing
+cargo package --list                 # no tests/vectors, fuzz/, attack-harness/, formal/, .github/
+cargo package                        # builds the packaged crate from the tarball; uploads nothing
+(cd bindings && ./wasm/build.sh && cd wasm/pkg && npm pack --dry-run)   # the npm file list
 ```
 
-## 4. Repository (once)
+The `cargo publish --dry-run` step also contacts crates.io, so run it last, right before step 6.
 
-* Create the GitHub repository (done: omnarchon/cryptarch, public), add `repository = "..."` to
-  `Cargo.toml`, enable private vulnerability reporting (SECURITY.md) and
-  branch protection on `main`.
+## 4. Rehearse the release workflow
 
-## 5. Commit and tag
+On GitHub: Actions, "Release", "Run workflow" on `main`. It builds the source package, the
+npm package and the Linux C library and keeps them as workflow artifacts. It checks no tag
+and creates no release. Fix anything it reports before you tag.
+
+## 5. Tag (this starts the draft release)
+
+Only on a commit where CI is green.
 
 ```sh
-git add -A && git commit -m "Release 0.1.0-alpha"
-git tag -s v0.1.0-alpha -m "cryptarch 0.1.0-alpha (experimental, unaudited)"
-git push origin main v0.1.0-alpha
+git switch main && git pull --ff-only
+git tag -s v0.1.0-alpha -m "cryptarch 0.1.0-alpha (experimental, unaudited)"   # -a if you have no signing key
+git push origin v0.1.0-alpha
 ```
 
-## 6. Publish
+The tag starts the Release workflow, which builds the files, adds `SHA256SUMS` and a build
+attestation, and creates a **draft pre-release** with the notes from the CHANGELOG. It
+publishes nothing. `main` is protected, so the tag is the only thing you push.
+
+## 6. Publish the Rust crate (irreversible)
+
+Needs a crates.io account (log in with GitHub) and an API token that you create yourself.
+Do not paste the token anywhere but your own terminal.
 
 ```sh
-cargo publish                 # irreversible: a version can be yanked, never deleted
+cargo login                    # paste the token when asked
+cargo publish --dry-run
+cargo publish                  # a version can be yanked, never deleted
 ```
 
-## 7. GitHub release
+docs.rs builds the documentation with all features (see `[package.metadata.docs.rs]`).
+Only the core crate goes to crates.io now: `cryptarch-kt` and `cryptarch-groups` are
+`publish = false` until their dependency on the core crate has a version number instead of
+a path.
 
-Create a release from the tag, mark it **pre-release**, paste the
-CHANGELOG section, and repeat the "Experimental. Not audited." warning
-at the top.
+## 7. Publish the npm package (irreversible)
+
+Needs an npm account with two-factor authentication, and the `@omnarchon` scope.
+
+```sh
+npm login
+npm publish omnarchon-cryptarch-0.1.0-alpha.tgz --access public --tag alpha
+```
+
+Take the `.tgz` from the draft release (it is the file the workflow built and attested).
+`--tag alpha` keeps `npm install @omnarchon/cryptarch` from picking up a pre-release by
+default.
+
+## 8. Mac-only files (Swift package, macOS libraries)
+
+CI does not build these (the macOS runners are often unavailable).
+
+```sh
+cd bindings && ./swift/build-xcframework.sh       # needs Xcode; writes target/xcframework/
+cd target/xcframework && zip -r CryptarchFFI.xcframework.zip CryptarchFFI.xcframework
+swift package compute-checksum CryptarchFFI.xcframework.zip
+```
+
+Upload the zip and `Cryptarch.swift` to the draft release. To let people add it with Swift
+Package Manager, add a `Package.swift` at the repository root with a `binaryTarget` whose
+`url` is the zip's release URL and whose `checksum` is the value printed above, in a commit
+that the version tag then points at. This is not set up yet.
+
+## 9. Not set up yet
+
+* Android: the AAR (`cargo ndk` plus the UniFFI Kotlin source) has no CI job. Add one, attach
+  the AAR to the release, and consider Maven Central later (it needs a verified namespace
+  such as `io.github.omnarchon` and a signing key).
+* macOS C libraries, and Windows or Linux ARM builds.
+* crates.io and npm "trusted publishing" from GitHub Actions, which would replace the tokens.
+
+## 10. Publish the GitHub release
+
+Open the draft, read the notes, check the file list and `SHA256SUMS`, keep **pre-release**
+ticked, and publish. The "Experimental. Not audited." warning is already the first line.
+
+## 11. After publishing
+
+* In an empty directory, install each thing from its registry and run the README example:
+  `cargo add cryptarch --version 0.1.0-alpha`, the npm package, the C tarball.
+* If something is wrong: `cargo yank --version 0.1.0-alpha cryptarch` and
+  `npm deprecate "@omnarchon/cryptarch@0.1.0-alpha" "reason"`, then publish a fixed
+  `-alpha.2`. Report security problems through [`SECURITY.md`](SECURITY.md).
+* Start the next `[Unreleased]` section in the CHANGELOG.

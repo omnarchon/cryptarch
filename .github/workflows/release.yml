@@ -1,0 +1,176 @@
+name: Release
+
+# Builds the release files for a version tag and attaches them, with a checksum file
+# and a build attestation, to a DRAFT pre-release that the maintainer reviews and
+# publishes by hand. Nothing is published to a package registry from here: crates.io
+# and npm are published by the maintainer (RELEASING.md), and the macOS and iOS files
+# (the Swift package, macOS libraries) are built on a Mac and added to the draft.
+#
+# Run it by hand (workflow_dispatch) to rehearse: it builds everything and keeps the
+# files as workflow artifacts, but checks no tag and creates no release.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # The tag, Cargo.toml, the npm package and the CHANGELOG must agree.
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - id: v
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -eu
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          bindings=$(sed -n 's/^version = "\(.*\)"/\1/p' bindings/Cargo.toml | head -1)
+          npm=$(python3 -c "import json; print(json.load(open('bindings/wasm/npm/package.json'))['version'])")
+          echo "core $version, bindings $bindings, npm $npm"
+          [ "$bindings" = "$version" ] || { echo "::error::bindings version differs from Cargo.toml"; exit 1; }
+          [ "$npm" = "$version" ] || { echo "::error::npm version differs from Cargo.toml"; exit 1; }
+          if [ "$REF_TYPE" = tag ]; then
+            [ "$REF_NAME" = "v$version" ] || { echo "::error::tag $REF_NAME is not v$version"; exit 1; }
+            grep -q "^## \[$version\]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no section for $version"; exit 1; }
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  # The source package, exactly as `cargo publish` would upload it (built here so
+  # that it can be compared with what the maintainer publishes).
+  crate:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with: { toolchain: stable }
+      - run: cargo package --locked
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: crate
+          path: target/package/cryptarch-*.crate
+          if-no-files-found: error
+
+  # The npm package (@omnarchon/cryptarch), packed but not published.
+  wasm:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with: { toolchain: stable, targets: wasm32-unknown-unknown }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with: { save-if: "false", workspaces: bindings }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: "22" }
+      - run: cargo install --locked wasm-bindgen-cli@0.2.130
+      - run: ./wasm/build.sh
+        working-directory: bindings
+      - name: Pack
+        working-directory: bindings/wasm/pkg
+        run: |
+          npm pack --dry-run
+          npm pack
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: npm
+          path: bindings/wasm/pkg/*.tgz
+          if-no-files-found: error
+
+  # The C library for Linux x86-64: header, static and shared library, licences.
+  c-linux:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with: { toolchain: stable }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with: { save-if: "false", workspaces: bindings }
+      - run: cargo build -p cryptarch-c --release --locked
+        working-directory: bindings
+      - name: Stage and pack
+        run: |
+          set -eu
+          name="cryptarch-c-$VERSION-x86_64-unknown-linux-gnu"
+          mkdir -p "dist/$name/include"
+          cp bindings/c/include/cryptarch.h "dist/$name/include/"
+          cp bindings/target/release/libcryptarch.a bindings/target/release/libcryptarch.so "dist/$name/"
+          cp LICENSE-APACHE LICENSE-MIT "dist/$name/"
+          cp bindings/README.md "dist/$name/README.md"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          ls -l dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: c-linux
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  # Only for a tag: a draft pre-release with every file, SHA256SUMS and an attestation.
+  release:
+    if: github.ref_type == 'tag'
+    needs: [check, crate, wasm, c-linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+      - name: Release notes
+        run: |
+          set -eu
+          {
+            echo "> **Experimental and unaudited. Do not use to protect real people yet.**"
+            echo
+            awk -v v="$VERSION" '
+              $0 ~ "^## \\[" v "\\]" { on = 1; next }
+              on && /^## \[/ { exit }
+              on { print }
+            ' CHANGELOG.md
+          } > notes.md
+          [ "$(wc -l < notes.md)" -gt 3 ] || { echo "::error::no release notes found"; exit 1; }
+      - name: Draft pre-release
+        run: |
+          gh release create "$TAG" dist/* \
+            --verify-tag --draft --prerelease \
+            --title "cryptarch $VERSION (experimental, unaudited)" \
+            --notes-file notes.md

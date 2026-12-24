@@ -31,7 +31,7 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q ocaml-nox ocaml-findlib cpp
-          curl -sSfL -o proverif.tar.gz https://bblanche.gitlabpages.inria.fr/proverif/proverif2.05.tar.gz
+          curl -sSfL --retry 5 --retry-all-errors --retry-delay 5 -o proverif.tar.gz https://bblanche.gitlabpages.inria.fr/proverif/proverif2.05.tar.gz
           echo "4871f53c32ab4a04669a060c4886ba5d9080496963fb980a9a62d2c429ceabc4  proverif.tar.gz" | sha256sum -c -
           tar xzf proverif.tar.gz
           (cd proverif2.05 && sh ./build -nointeract)
@@ -51,8 +51,8 @@ jobs:
       - name: Install Tamarin 1.12.0 and Maude 3.5.1 (release binaries, pinned)
         run: |
           mkdir -p "$HOME/tools" && cd "$HOME/tools"
-          curl -sSfL -o tamarin.tgz https://github.com/tamarin-prover/tamarin-prover/releases/download/1.12.0/tamarin-prover-1.12.0-linux64-ubuntu.tar.gz
-          curl -sSfL -o maude.zip https://github.com/maude-lang/Maude/releases/download/Maude3.5.1/Maude-3.5.1-linux-x86_64.zip
+          curl -sSfL --retry 5 --retry-all-errors --retry-delay 5 -o tamarin.tgz https://github.com/tamarin-prover/tamarin-prover/releases/download/1.12.0/tamarin-prover-1.12.0-linux64-ubuntu.tar.gz
+          curl -sSfL --retry 5 --retry-all-errors --retry-delay 5 -o maude.zip https://github.com/maude-lang/Maude/releases/download/Maude3.5.1/Maude-3.5.1-linux-x86_64.zip
           sha256sum -c - <<SUMS
           201be06f469e47cff554df6ca93db8366fc2c69d70c61fcbd1370a1074b469c6  tamarin.tgz
           72ed1ca87e3b3d0dfc6ee1436baf154bf04c45ff97d521bec040c5e8dfc8f92c  maude.zip
