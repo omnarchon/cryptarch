@@ -36,6 +36,12 @@ fn conversation_and_storage() -> Result<()> {
 
     let started = initiate_session(&alice, upload.bundles[0].clone(), s(b"hi Bob"), opts())?;
     assert_eq!(message_kind(started.message.clone())?, MessageKind::PreKeyMessage);
+    // The replay-cache id: 32 bytes, the same every time, only for prekey messages.
+    let id = handshake_id(started.message.clone())?;
+    assert_eq!(id.len(), HANDSHAKE_ID_LEN);
+    assert_eq!(handshake_id(started.message.clone())?, id);
+    assert!(handshake_id(upload.bundles[0].clone()).is_err());
+    assert!(handshake_id(vec![0xff]).is_err());
     let accepted = accept_session(&bob, &store, started.message, opts())?;
     assert_eq!(text(accepted.plaintext), b"hi Bob");
     assert_eq!(store.one_time_prekeys_remaining()?, 2);

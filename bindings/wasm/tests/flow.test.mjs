@@ -31,6 +31,10 @@ test("conversation, errors and storage", () => {
 
   const { session: a, message } = Session.initiate(alice, upload.bundles[0], enc("hi Bob"));
   assert.equal(pq.messageKind(message), MessageKind.PreKeyMessage);
+  const id = pq.handshakeId(message);
+  assert.equal(id.length, 32);
+  assert.deepEqual(pq.handshakeId(message), id);
+  assert.throws(() => pq.handshakeId(upload.bundles[0]));
   const { session: b, plaintext } = Session.accept(bob, prekeys, message);
   assert.equal(dec(plaintext), "hi Bob");
   assert.equal(prekeys.oneTimePrekeysRemaining(), 2);

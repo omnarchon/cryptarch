@@ -1,0 +1,14 @@
+# cargo audit for the fuzz crate. It depends on cryptarch-groups, so it carries
+# the same OpenMLS dependency tree as groups/ and the same ignores, for the
+# same reasons (see groups/.cargo/audit.toml). The fuzz crate is never shipped,
+# and it does not select the curve25519-dalek AVX-512 `simd` backend.
+[advisories]
+ignore = [
+  "RUSTSEC-2026-0387", # crypto-bigint via p256 (compiled in, no suite uses P-256)
+  "RUSTSEC-2026-0620", # curve25519-dalek 4.1.3 AVX-512 backend, not selected
+  "RUSTSEC-2026-0329", # optional OpenMLS dependencies, not enabled:
+  "RUSTSEC-2026-0330", #   libcrux-hmac-drbg, libcrux-kem, libsqlite3-sys,
+  "RUSTSEC-2026-0331", #   proc-macro-error2
+  "RUSTSEC-2026-0459",
+  "RUSTSEC-2026-0173",
+]

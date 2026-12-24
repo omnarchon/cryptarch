@@ -74,10 +74,11 @@ pub use prefix_tree::PrefixProof;
 pub use proof::{CombinedProof, Ladder, MAX_PROOF_ITEMS, ProvenEntry};
 pub use status::{ContactVerification, LogCheck};
 pub use types::{
-    AuditResponse, CIPHERSUITE, ContactRequest, ContactResponse, HeadUpdate, LabelValue, LogEntry, MAX_ENTRIES,
-    MAX_LABEL_LEN, MAX_LIST, MonitorRequest, MonitorResponse, SearchResponse, TreeHead, VersionUpdate, WIRE_VERSION,
+    AuditResponse, CIPHERSUITE, ContactRequest, ContactResponse, HeadUpdate, LabelValue, LogEntry, MAX_AUDIT_LEN,
+    MAX_ENTRIES, MAX_HEAD_LEN, MAX_LABEL_LEN, MAX_LIST, MAX_MESSAGE_LEN, MAX_REQUEST_LEN, MonitorRequest,
+    MonitorResponse, SearchResponse, TreeHead, VersionUpdate, WIRE_VERSION,
 };
 pub use verifier::{
-    ContactEntry, DEFAULT_MAX_AGE_MS, DEFAULT_MAX_AHEAD_MS, DEFAULT_MAX_AUDITOR_LAG_MS, DEFAULT_RMW_MS, LogConfig,
-    SearchResult, Verifier, compare_heads,
+    AuditorCoverage, ContactEntry, DEFAULT_MAX_AGE_MS, DEFAULT_MAX_AHEAD_MS, DEFAULT_MAX_AUDITOR_LAG_MS,
+    DEFAULT_MAX_HEAD_LAG_MS, DEFAULT_RMW_MS, LogConfig, SearchResult, Verifier, compare_heads,
 };

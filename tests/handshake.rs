@@ -316,3 +316,56 @@ fn deterministic_regression_vector() {
     assert_eq!(a_out.shared_secret, b_out.shared_secret);
     assert_eq!(hex::encode(a_out.shared_secret.as_bytes()), include_str!("vectors/pqxdh_regression.txt").trim());
 }
+
+/// A small-order alias of Alice's ephemeral key is another canonical encoding
+/// of a key with the same X25519 results (every private key is a multiple of
+/// 8), and the v1 KDF has no transcript, so without a subgroup check one
+/// prekey message could be replayed under up to eight different
+/// `handshake_id`s. All seven aliases must be refused, in v1 and v2, before
+/// anything is consumed.
+#[test]
+fn small_order_aliases_of_the_ephemeral_key_are_refused() {
+    use cryptarch::wire;
+    use curve25519_dalek::constants::EIGHT_TORSION;
+    use curve25519_dalek::montgomery::MontgomeryPoint;
+
+    fn alias(ek: &[u8; 32], t: usize) -> [u8; 32] {
+        let p = MontgomeryPoint(*ek).to_edwards(0).expect("an honest key is on the curve");
+        (p + EIGHT_TORSION[t]).to_montgomery().to_bytes()
+    }
+
+    let mut r = rng();
+    for (label, alice, bob) in [
+        ("v1 classic/classic", classic(&mut r), classic(&mut r)),
+        ("v2 hybrid/hybrid", IdentityKeyPair::generate(&mut r), IdentityKeyPair::generate(&mut r)),
+    ] {
+        // No one-time prekey: the case where replay protection is the application's cache.
+        let (mut upload, mut prekeys) =
+            PreKeySecrets::generate(&bob, PreKeyOptions { one_time_prekeys: 0, kem_one_time_prekeys: 0 }, &mut r);
+        let (_, original) =
+            cryptarch::Session::initiate(&alice, &upload.next_bundle(), b"pay", &mut r).expect("initiate");
+        let ek = wire::decode_incoming(&original).expect("decode").initial().expect("prekey").ephemeral.to_bytes();
+        let at = original.windows(32).position(|w| w == ek).expect("EK on the wire");
+        let (kem, spk) = (prekeys.kem_one_time_prekey_count(), prekeys.one_time_prekey_count());
+        for t in 1..8 {
+            let a = alias(&ek, t);
+            assert_ne!(a, ek, "{label}: alias {t} is a different encoding");
+            let mut m = original.clone();
+            m[at..at + 32].copy_from_slice(&a);
+            assert!(
+                cryptarch::Session::accept(&bob, &mut prekeys, &m, &mut r).is_err(),
+                "{label}: alias {t} of EK_A must be refused"
+            );
+        }
+        assert_eq!(
+            (prekeys.kem_one_time_prekey_count(), prekeys.one_time_prekey_count()),
+            (kem, spk),
+            "{label}: nothing consumed"
+        );
+        // The genuine message is still accepted afterwards.
+        assert!(
+            cryptarch::Session::accept(&bob, &mut prekeys, &original, &mut r).is_ok(),
+            "{label}: the original still works"
+        );
+    }
+}

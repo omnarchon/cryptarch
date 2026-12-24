@@ -19,6 +19,8 @@ use crate::types::{HeadUpdate, SearchResponse, TreeHead, check_label};
 pub const DEFAULT_MAX_AGE_MS: u64 = 24 * 60 * 60 * 1000;
 /// Default for [`LogConfig::max_ahead_ms`]: ten minutes.
 pub const DEFAULT_MAX_AHEAD_MS: u64 = 10 * 60 * 1000;
+/// Default for [`LogConfig::max_head_lag_ms`]: one hour.
+pub const DEFAULT_MAX_HEAD_LAG_MS: u64 = 60 * 60 * 1000;
 /// Default for [`LogConfig::max_auditor_lag_ms`]: one day, as
 /// [`DEFAULT_MAX_AGE_MS`].
 pub const DEFAULT_MAX_AUDITOR_LAG_MS: u64 = 24 * 60 * 60 * 1000;
@@ -39,6 +41,18 @@ pub struct LogConfig {
     pub max_age_ms: u64,
     /// How far in the future an entry's timestamp may be (clock skew).
     pub max_ahead_ms: u64,
+    /// How stale the head a client was shown may have been, compared with
+    /// the log's real state (replica lag), plus clock skew. An entry added
+    /// after the head a client saw cannot honestly be stamped earlier than
+    /// the moment the client saw that head, less this slack; an answer whose
+    /// newest entry is stamped earlier is refused ([`Error::BadTimestamp`]).
+    /// This stops a log from
+    /// stamping new entries up to `max_age_ms` in the past to slow the
+    /// owner's detection of a hidden key by up to `max_age_ms` more (SPEC
+    /// §27.7). Set it to at least the log's replica lag: a client served a
+    /// head older than this and then the primary's newer entries is refused
+    /// until it updates, which is a false alarm.
+    pub max_head_lag_ms: u64,
     /// An auditor's signed answer is refused ([`Error::Stale`]) if the
     /// newest entry the auditor had checked is older than this (KEYTRANS
     /// `max_auditor_lag`, SPEC §27.13).
@@ -63,6 +77,7 @@ impl LogConfig {
             keys,
             max_age_ms: DEFAULT_MAX_AGE_MS,
             max_ahead_ms: DEFAULT_MAX_AHEAD_MS,
+            max_head_lag_ms: DEFAULT_MAX_HEAD_LAG_MS,
             max_auditor_lag_ms: DEFAULT_MAX_AUDITOR_LAG_MS,
             rmw_ms: DEFAULT_RMW_MS,
         }
@@ -99,6 +114,22 @@ pub struct ContactEntry {
     pub commitment: Hash,
 }
 
+/// What an auditor's signed answer says about this client's log
+/// ([`Verifier::check_auditor_coverage`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuditorCoverage {
+    /// The auditor's head is at least as large as this client's and
+    /// consistent with it: the auditor saw this client's log.
+    Covered,
+    /// The auditor's head is consistent with this client's but smaller: it
+    /// saw only an earlier part of the log, and says nothing about the
+    /// entries after it. Not vouched for yet.
+    NotYetCovered,
+    /// This client has no head yet. The log's head inside the answer was
+    /// checked; nothing was compared.
+    NoLocalHead,
+}
+
 /// A client's view of one log: the newest tree head it has verified.
 ///
 /// Persist it with [`Verifier::head`] and restore it with
@@ -107,6 +138,12 @@ pub struct ContactEntry {
 pub struct Verifier {
     config: LogConfig,
     head: Option<TreeHead>,
+    /// This client's clock when it last accepted a head (even one of the
+    /// same size as before): every entry added after that moment, less the
+    /// replica lag, is stamped no earlier. `None` after [`Verifier::resume`]
+    /// or [`Verifier::update_head`]: the backdating check
+    /// ([`LogConfig::max_head_lag_ms`]) waits for the next accepted head.
+    observed_ms: Option<u64>,
     empty: Vec<Hash>,
 }
 
@@ -116,7 +153,7 @@ impl Verifier {
     /// auditors ([`crate::Auditor`]) are what catch a log that forks a new
     /// client off from the start.
     pub fn new(config: LogConfig) -> Self {
-        Self { config, head: None, empty: empty_hashes() }
+        Self { config, head: None, observed_ms: None, empty: empty_hashes() }
     }
 
     /// A verifier that continues from a head saved earlier.
@@ -134,6 +171,31 @@ impl Verifier {
         head.verify(&v.config.keys)?;
         v.head = Some(head);
         Ok(v)
+    }
+
+    /// [`Verifier::resume`], also restoring when this client accepted `head`
+    /// ([`Verifier::observed_ms`]), so the backdating check
+    /// ([`LogConfig::max_head_lag_ms`]) works from the first answer after a
+    /// restart.
+    ///
+    /// # Errors
+    ///
+    /// As [`Verifier::resume`].
+    pub fn resume_observed(config: LogConfig, head: TreeHead, observed_ms: u64) -> Result<Self> {
+        let mut v = Self::resume(config, head)?;
+        v.observed_ms = Some(observed_ms);
+        Ok(v)
+    }
+
+    /// This client's clock when it last accepted a head: persist it
+    /// with [`Verifier::head`] and restore both with
+    /// [`Verifier::resume_observed`]. `None` before the first head, and
+    /// after [`Verifier::resume`] or [`Verifier::update_head`]. The
+    /// backdating check uses the lesser of this and the clock of the answer
+    /// it checks, so a value recorded under a clock that was too fast does
+    /// not outlive the fault.
+    pub fn observed_ms(&self) -> Option<u64> {
+        self.observed_ms
     }
 
     /// The config.
@@ -266,7 +328,7 @@ impl Verifier {
                 Some(SearchResult { version: v.version, identity: v.identity.clone(), monitor })
             }
         };
-        self.head = Some(head.clone());
+        self.accept_head(head.clone(), now_ms);
         Ok(result)
     }
 
@@ -295,10 +357,42 @@ impl Verifier {
     pub(crate) fn check_fresh(&self, o: &mut ClientOracle<'_>, n: u64, now_ms: u64) -> Result<()> {
         let ts = o.timestamp(n - 1)?;
         self.config.check_future(ts, now_ms)?;
+        self.check_not_backdated(ts, n, now_ms)?;
         if now_ms.saturating_sub(ts) > self.config.max_age_ms { Err(Error::Stale) } else { Ok(()) }
     }
 
-    pub(crate) fn set_head(&mut self, head: TreeHead) {
+    /// The newest entry of a head of `new_size` is not stamped earlier than
+    /// this client's last observation allows
+    /// ([`LogConfig::max_head_lag_ms`]). Applies only when the head grew:
+    /// every entry from the old size on was added after the head this
+    /// client saw, so an honest log stamps the newest at or after that
+    /// moment (the last answer this client accepted), less the replica lag
+    /// and clock skew the slack covers.
+    ///
+    /// The stored observation is capped at `now_ms`, this client's clock
+    /// for the answer being checked. An answer accepted while the clock was
+    /// ahead (a bad RTC, a changed date) would otherwise leave an
+    /// observation in the future, and every honest answer stamped with the
+    /// true time would be refused until real time caught up. Capping never
+    /// makes the check stricter than the current clock allows, and an
+    /// observation in the future of the clock that is checking it cannot be
+    /// a lower bound on anything the log did.
+    pub(crate) fn check_not_backdated(&self, newest_ts: u64, new_size: u64, now_ms: u64) -> Result<()> {
+        if let (Some(old), Some(seen)) = (&self.head, self.observed_ms)
+            && new_size > old.tree_size
+            && newest_ts.saturating_add(self.config.max_head_lag_ms) < seen.min(now_ms)
+        {
+            return Err(Error::BadTimestamp);
+        }
+        Ok(())
+    }
+
+    /// Move to `head`, noting this client's clock. Done for every accepted
+    /// answer, also when the tree did not grow: at `now_ms` the log had
+    /// this many entries (a replica may lag by [`LogConfig::max_head_lag_ms`]),
+    /// so any entry it adds later is stamped no earlier than that.
+    pub(crate) fn accept_head(&mut self, head: TreeHead, now_ms: u64) {
+        self.observed_ms = Some(now_ms);
         self.head = Some(head);
     }
 
@@ -361,9 +455,22 @@ impl Verifier {
     /// trusts. `consistency` is the RFC 9162 proof between this client's
     /// head and the auditor's (empty when the auditor vouched for this
     /// client's own head, as [`crate::Auditor::vouch_signed`] does).
-    /// `Ok(true)`: the auditor saw this client's log. `Ok(false)`: this
-    /// client has no head yet; the log's head inside was checked, but
-    /// nothing was compared.
+    /// `Ok(true)`: the auditor saw this client's log, that is, its head is
+    /// at least as large as this client's and consistent with it.
+    /// `Ok(false)`: nothing was vouched for: this client has no head yet
+    /// (the log's head inside was checked, nothing was compared), or the
+    /// auditor's head is *smaller* than this client's. Use
+    /// [`Verifier::check_auditor_coverage`] to tell the two apart.
+    ///
+    /// An auditor head smaller than this client's says nothing about the
+    /// entries after it: a log that forked this client off long ago shares
+    /// its early history with every other branch, so a consistency proof
+    /// from an old shared head to the client's forked head is genuine.
+    /// `checked_through_ms` does not help: it is the auditor's clock when
+    /// it signed, not the timestamp of the head it signed
+    /// ([`crate::Auditor::vouch_signed`] puts its newest checked timestamp
+    /// on any head it vouches for, however old), so `max_auditor_lag_ms`
+    /// bounds the auditor's currency, not the head's.
     ///
     /// # Errors
     ///
@@ -384,14 +491,43 @@ impl Verifier {
         consistency: &[Hash],
         now_ms: u64,
     ) -> Result<bool> {
+        self.check_auditor_coverage(ath, auditor, consistency, now_ms).map(|c| c == AuditorCoverage::Covered)
+    }
+
+    /// [`Verifier::check_auditor_head`] with the outcome named: whether the
+    /// auditor's head [covers](AuditorCoverage::Covered) this client's, is
+    /// [older](AuditorCoverage::NotYetCovered) than it, or this client has
+    /// [no head](AuditorCoverage::NoLocalHead) to compare. Same checks and
+    /// errors. A client that wants to be sure the auditor saw its log asks
+    /// again, later, with a newer auditor answer when it gets
+    /// [`AuditorCoverage::NotYetCovered`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Verifier::check_auditor_head`].
+    pub fn check_auditor_coverage(
+        &self,
+        ath: &AuditorTreeHead,
+        auditor: &AuditorPublicKey,
+        consistency: &[Hash],
+        now_ms: u64,
+    ) -> Result<AuditorCoverage> {
         ath.verify(auditor)?;
         self.config.check_future(ath.checked_through_ms, now_ms)?;
         if now_ms.saturating_sub(ath.checked_through_ms) > self.config.max_auditor_lag_ms {
             return Err(Error::Stale);
         }
         match &self.head {
-            None => ath.head.verify(&self.config.keys).map(|()| false),
-            Some(mine) => compare_heads(&self.config.keys, mine, &ath.head, consistency).map(|()| true),
+            None => ath.head.verify(&self.config.keys).map(|()| AuditorCoverage::NoLocalHead),
+            Some(mine) => {
+                // Evidence of a fork is evidence whichever head is larger.
+                compare_heads(&self.config.keys, mine, &ath.head, consistency)?;
+                Ok(if ath.head.tree_size >= mine.tree_size {
+                    AuditorCoverage::Covered
+                } else {
+                    AuditorCoverage::NotYetCovered
+                })
+            }
         }
     }
 
@@ -403,6 +539,10 @@ impl Verifier {
     /// As for [`Verifier::search`]'s head checks.
     pub fn update_head(&mut self, update: &HeadUpdate) -> Result<()> {
         self.check_update(update)?;
+        if self.head.as_ref().is_none_or(|h| h.tree_size != update.head.tree_size) {
+            // No clock here: the backdating check restarts with the next head.
+            self.observed_ms = None;
+        }
         self.head = Some(update.head.clone());
         Ok(())
     }

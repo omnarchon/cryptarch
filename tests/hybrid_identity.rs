@@ -516,6 +516,63 @@ fn tampered_or_stripped_initiator_signature_is_refused() {
 // =====================================================================
 
 #[test]
+fn rotated_resign_ends_the_old_classic_bundle() {
+    // No X25519 one-time prekeys: they carry over unsigned and would be
+    // handed out by both the old and the new bundle, which a real server
+    // prevents by deleting a prekey once it is used.
+    let id = classic();
+    let (upload, prekeys) =
+        PreKeySecrets::generate(&id, PreKeyOptions { one_time_prekeys: 0, kem_one_time_prekeys: 10 }, &mut rng());
+    let mut bob = Bob { id, upload, prekeys };
+    let (new_id, _upgrade) = bob.id.upgrade(&mut rng()).expect("upgrade");
+    let old_signed = bob.upload.signed_prekey.id;
+    let old_kem_count = bob.prekeys.kem_one_time_prekey_count();
+
+    // Plain `resign` signs the same keys again: the classic bundle it
+    // replaces is still good for those keys (the SPEC §26.6 caveat).
+    let same = bob.prekeys.resign(&new_id, &mut rng()).expect("resign");
+    assert_eq!(same.signed_prekey.id, old_signed);
+
+    // `resign_rotated` signs new keys only.
+    let (mut fresh, retired) = bob.prekeys.resign_rotated(&new_id, &mut rng()).expect("rotated");
+    assert_ne!(fresh.signed_prekey.id, old_signed);
+    assert_ne!(fresh.signed_prekey.public, bob.upload.signed_prekey.public);
+    assert_ne!(fresh.last_resort_kem_prekey.id, bob.upload.last_resort_kem_prekey.id);
+    assert_eq!(fresh.kem_one_time_prekeys.len(), old_kem_count);
+    assert!(fresh.kem_one_time_prekeys.iter().all(|k| !retired.ids().contains(&k.id)));
+    let bundle = fresh.next_bundle();
+    bundle.verify().expect("the new bundle verifies");
+    assert_eq!(wire::version(&wire::encode_bundle(&bundle)), Ok(2));
+
+    // Grace period: a contact holding the old classic bundle still gets in
+    // through the classic view of the key.
+    let dave = classic();
+    let (_, in_flight) = Session::initiate(&dave, &bob.upload.next_bundle(), b"old bundle", &mut rng()).expect("init");
+    let (_, t) = Session::accept(&new_id.to_classic(), &mut bob.prekeys, &in_flight, &mut rng()).expect("grace");
+    assert_eq!(t, b"old bundle");
+
+    // The new bundle works for a hybrid contact.
+    let erin = hybrid();
+    let (_, first) = Session::initiate(&erin, &bundle, b"new bundle", &mut rng()).expect("init");
+    let (_, t) = Session::accept(&new_id, &mut bob.prekeys, &first, &mut rng()).expect("accept");
+    assert_eq!(t, b"new bundle");
+
+    // The grace period ends: the old bundle is dead, and removing is idempotent.
+    assert!(bob.prekeys.remove_retired(&retired) >= 2, "at least the signed and last-resort prekeys");
+    assert_eq!(bob.prekeys.remove_retired(&retired), 0);
+    let frank = classic();
+    let (_, late) = Session::initiate(&frank, &bob.upload.next_bundle(), b"too late", &mut rng()).expect("init");
+    assert_eq!(
+        Session::accept(&new_id.to_classic(), &mut bob.prekeys, &late, &mut rng()).err(),
+        Some(Error::UnknownPreKey)
+    );
+    // The new keys are untouched by the removal.
+    let gina = hybrid();
+    let (_, again) = Session::initiate(&gina, &fresh.next_bundle(), b"still fine", &mut rng()).expect("init");
+    Session::accept(&new_id, &mut bob.prekeys, &again, &mut rng()).expect("new keys survive");
+}
+
+#[test]
 fn v1_identity_migrates_by_cross_signing() {
     let key = StorageKey::generate(&mut rng());
     let old = classic();
@@ -924,4 +981,34 @@ fn tree_head_signatures_are_hybrid_only_and_purpose_bound() {
     assert_eq!(log.public().verify(Purpose::TransparencyTreeHead, b"tbx", &sig), Err(Error::InvalidSignature));
     assert_eq!(log.public().verify(Purpose::SignedPreKey, b"tbs", &sig), Err(Error::InvalidSignature));
     assert_eq!(classic().sign_tree_head(b"tbs", &mut rng()).err(), Some(Error::InvalidKey));
+}
+
+/// A connection-challenge signature proves key possession for that purpose
+/// only: it never verifies as any other purpose (so a verifier who picks the
+/// challenge cannot harvest, say, a handshake or group-credential signature),
+/// is bound to its body, and classic identities cannot make it.
+#[test]
+fn connection_challenge_signature_is_domain_separated() {
+    use cryptarch::keys::Purpose;
+    let id = IdentityKeyPair::generate(&mut rng());
+    let body = b"challenge || verifier || prover";
+    let sig = id.sign_connection_challenge(body, &mut rng()).expect("sign");
+    id.public().verify(Purpose::ConnectionChallenge, body, &sig).expect("verifies for its own purpose");
+    for other in [
+        Purpose::SignedPreKey,
+        Purpose::KemPreKey,
+        Purpose::IdentityUpgrade,
+        Purpose::Initiator,
+        Purpose::GroupCredential,
+        Purpose::TransparencyTreeHead,
+        Purpose::SealedSenderKey,
+    ] {
+        assert!(id.public().verify(other, body, &sig).is_err(), "must not verify as {other:?}");
+    }
+    assert!(id.public().verify(Purpose::ConnectionChallenge, b"other body", &sig).is_err());
+    let other_id = IdentityKeyPair::generate(&mut rng());
+    assert!(other_id.public().verify(Purpose::ConnectionChallenge, body, &sig).is_err());
+    #[allow(deprecated)]
+    let classic = IdentityKeyPair::generate_classic(&mut rng());
+    assert_eq!(classic.sign_connection_challenge(body, &mut rng()).err(), Some(Error::InvalidKey));
 }

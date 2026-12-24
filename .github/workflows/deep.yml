@@ -1,0 +1,106 @@
+name: Deep checks
+
+# Slow checks that are too long for every change: the full Miri run, Kani
+# proofs, the 1,000-member groups test, long fuzzing with a persistent corpus,
+# and the large adversarial campaigns. Weekly (Sunday 03:17 UTC) and on demand.
+on:
+  schedule:
+    - cron: "17 3 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  miri-full:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with: { toolchain: nightly, components: miri }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # Library unit tests only; the vector suites are too slow under Miri.
+      - run: cargo miri test --locked --lib
+
+  kani:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with: { toolchain: stable }
+      # Bounded proofs of the parsing core (src/verification.rs, SPEC §26.9).
+      - run: cargo install --locked kani-verifier --version 0.68.0
+      # Kani passes its own rustc flags; an empty or -D warnings RUSTFLAGS breaks it.
+      - run: env -u RUSTFLAGS cargo kani setup
+      # shell: bash runs with -o pipefail, so a failing proof fails the step.
+      - shell: bash
+        run: env -u RUSTFLAGS cargo kani 2>&1 | tee kani.log
+      # Every kani::cover! must be satisfied, and no harness may fail.
+      - shell: bash
+        run: |
+          awk '/cover properties satisfied/ && $2 != $4 { bad = 1; print }
+               /^Complete - / && $7 != "0" { bad = 1; print }
+               END { exit bad }' kani.log
+
+  groups-large:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run: { working-directory: groups }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with: { toolchain: stable }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with: { workspaces: groups }
+      - run: cargo test --locked --release --test large -- --ignored --nocapture
+      - run: cargo test --locked --release --test hardening
+
+  # Large seeded campaigns of the in-crate malicious-peer tests (src/ratchet/
+  # attack_tests.rs, src/pq_ratchet/attack_tests.rs). Their default size is
+  # small so ordinary test runs stay quick.
+  attack-campaign:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with: { toolchain: stable }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: ATTACK_ITERS=2000 cargo test --locked --release --all-features --lib attack_tests
+
+  fuzz-long:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [wire_decode, session_decrypt, session_accept, storage_import, pq_session_decrypt, kt_decode, sealed_open, erasure_decode, embed_inputs, groups_inputs]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with: { toolchain: nightly }
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
+        with: { tool: cargo-fuzz }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with: { workspaces: fuzz }
+      # The corpus persists between weeks: restore the newest, save a new one.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - run: |
+          cd fuzz
+          mkdir -p "corpus/${{ matrix.target }}"
+          cargo +nightly fuzz run --target x86_64-unknown-linux-gnu "${{ matrix.target }}" "corpus/${{ matrix.target }}" -- -max_total_time=1800 -max_len=16384
+      - if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: fuzz-crash-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}

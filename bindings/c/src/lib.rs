@@ -28,6 +28,8 @@ pub const PQ_OK: u32 = 0;
 
 /// Length of a storage key.
 pub const PQ_STORAGE_KEY_LEN: usize = 32;
+/// Length of a handshake id, in bytes.
+pub const PQ_HANDSHAKE_ID_LEN: usize = 32;
 
 /// Length of a safety number in digits, without the terminating NUL.
 pub const PQ_SAFETY_NUMBER_LEN: usize = 60;
@@ -46,9 +48,19 @@ pub struct PqBytes {
 }
 
 impl PqBytes {
-    /// Bytes from a secret: moved, so no copy is left behind.
-    fn from_secret(mut v: Zeroizing<Vec<u8>>) -> Self {
-        Self::from_vec(std::mem::take(&mut *v))
+    /// Bytes from a secret, copied into a block of exactly the right size
+    /// while the original wipes itself on drop. (Moving the `Vec` into a boxed
+    /// slice looks cheaper, but `into_boxed_slice` reallocates when the `Vec`
+    /// has spare capacity, and an allocator that moves memory on a shrinking
+    /// `realloc` leaves the old block, with the secret in it, freed but not
+    /// wiped.)
+    fn from_secret(v: Zeroizing<Vec<u8>>) -> Self {
+        if v.is_empty() {
+            return PqBytes { ptr: std::ptr::null_mut(), len: 0 };
+        }
+        let b: Box<[u8]> = Box::from(v.as_slice());
+        let len = b.len();
+        PqBytes { ptr: Box::into_raw(b).cast::<u8>(), len }
     }
 
     fn from_vec(v: Vec<u8>) -> Self {
@@ -63,21 +75,28 @@ impl PqBytes {
 
 /// Options for [`pq_session_initiate`] and [`pq_session_accept`]. Pass NULL
 /// for the defaults (everything off, no pinned identity).
+///
+/// The flags are bytes that must be exactly 0 or 1; any other value is
+/// refused with `PQ_ERROR_INVALID_ARGUMENT`. (They are not `bool`: a Rust
+/// `bool` holding any other byte is undefined behaviour, and a flag such as
+/// `require_initiator_signature` must never be silently read as off, for
+/// example from an uninitialised struct or a binding that does not write
+/// canonical C booleans.)
 #[repr(C)]
 #[derive(Debug)]
 pub struct PqSessionOptions {
-    /// Initiator only, EXPERIMENTAL: run the post-quantum (SPQR) ratchet.
-    pub post_quantum_ratchet: bool,
-    /// Initiator only: sign the handshake with the hybrid identity.
-    pub sign_initiator: bool,
-    /// Responder only: refuse unsigned prekey messages.
-    pub require_initiator_signature: bool,
+    /// Initiator only, EXPERIMENTAL: run the post-quantum (SPQR) ratchet (0 or 1).
+    pub post_quantum_ratchet: u8,
+    /// Initiator only: sign the handshake with the hybrid identity (0 or 1).
+    pub sign_initiator: u8,
+    /// Responder only: refuse unsigned prekey messages (0 or 1).
+    pub require_initiator_signature: u8,
     /// The contact's pinned public identity key, or NULL.
     pub pinned_peer: *const u8,
     /// Length of `pinned_peer`.
     pub pinned_peer_len: usize,
-    /// Refuse an unpadded session (`PQ_ERROR_NOT_PADDED`).
-    pub require_padding: bool,
+    /// Refuse an unpadded session (`PQ_ERROR_NOT_PADDED`) (0 or 1).
+    pub require_padding: u8,
 }
 
 /// A prekey upload for the server: one-time bundles and a last-resort one.
@@ -172,6 +191,15 @@ unsafe fn release<T>(ptr: *mut T) {
     }
 }
 
+/// A flag byte: exactly 0 or 1, anything else is refused (fail closed).
+fn flag(byte: u8) -> Result<bool, PqError> {
+    match byte {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(PqError::InvalidArgument),
+    }
+}
+
 unsafe fn options(ptr: *const PqSessionOptions) -> Result<SessionOptions, PqError> {
     // SAFETY: the caller promises a valid options struct, or NULL.
     let Some(o) = (unsafe { ptr.as_ref() }) else { return Ok(SessionOptions::default()) };
@@ -182,11 +210,11 @@ unsafe fn options(ptr: *const PqSessionOptions) -> Result<SessionOptions, PqErro
         Some(unsafe { input(o.pinned_peer, o.pinned_peer_len) }?)
     };
     Ok(SessionOptions {
-        post_quantum_ratchet: o.post_quantum_ratchet,
-        sign_initiator: o.sign_initiator,
-        require_initiator_signature: o.require_initiator_signature,
+        post_quantum_ratchet: flag(o.post_quantum_ratchet)?,
+        sign_initiator: flag(o.sign_initiator)?,
+        require_initiator_signature: flag(o.require_initiator_signature)?,
         pinned_peer,
-        require_padding: o.require_padding,
+        require_padding: flag(o.require_padding)?,
     })
 }
 
@@ -273,6 +301,30 @@ pub unsafe extern "C" fn pq_message_kind(bytes: *const u8, len: usize, out_kind:
         // SAFETY: documented in the header preamble.
         let k = embed::message_kind(unsafe { input(bytes, len) }?)?;
         *unsafe { out(out_kind) }? = k as u32;
+        Ok(())
+    })
+}
+
+/// Write the replay-cache id of a prekey message to `out_id`, a buffer of
+/// `out_id_len` bytes that must be at least `PQ_HANDSHAKE_ID_LEN`. Keep the
+/// ids of the handshakes you accepted and refuse a repeat before calling
+/// `pq_session_accept`: the library keeps no history of its own.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pq_handshake_id(bytes: *const u8, len: usize, out_id: *mut u8, out_id_len: usize) -> u32 {
+    guard(|| {
+        if out_id.is_null() {
+            return Err(PqError::InvalidArgument);
+        }
+        if out_id_len < PQ_HANDSHAKE_ID_LEN {
+            return Err(PqError::InvalidLength);
+        }
+        // SAFETY: documented in the header preamble.
+        let id = embed::handshake_id(unsafe { input(bytes, len) }?)?;
+        if id.len() != PQ_HANDSHAKE_ID_LEN {
+            return Err(PqError::InvalidLength);
+        }
+        // SAFETY: the caller provides `out_id_len` (checked above) writable bytes.
+        unsafe { std::ptr::copy_nonoverlapping(id.as_ptr(), out_id, PQ_HANDSHAKE_ID_LEN) };
         Ok(())
     })
 }
@@ -825,10 +877,54 @@ pub unsafe extern "C" fn pq_session_free(session: *mut Session) {
 mod tests {
     use super::*;
 
+    /// A flag byte other than 0 or 1 is refused, never read as "off": a
+    /// `require_initiator_signature` of 2 must not disable the requirement.
+    #[test]
+    fn out_of_range_flag_bytes_are_refused() {
+        let mut o = PqSessionOptions {
+            post_quantum_ratchet: 0,
+            sign_initiator: 0,
+            require_initiator_signature: 1,
+            pinned_peer: std::ptr::null(),
+            pinned_peer_len: 0,
+            require_padding: 0,
+        };
+        assert!(unsafe { options(&o) }.expect("canonical flags").require_initiator_signature);
+        for bad in [2u8, 3, 0x80, 0xFE, 0xFF] {
+            for field in 0..4 {
+                let mut o = PqSessionOptions { pinned_peer: std::ptr::null(), ..o };
+                match field {
+                    0 => o.post_quantum_ratchet = bad,
+                    1 => o.sign_initiator = bad,
+                    2 => o.require_initiator_signature = bad,
+                    _ => o.require_padding = bad,
+                }
+                assert_eq!(unsafe { options(&o) }.err(), Some(PqError::InvalidArgument), "field {field} byte {bad:#x}");
+            }
+        }
+        o.sign_initiator = 1;
+        assert!(unsafe { options(&o) }.expect("canonical").sign_initiator);
+    }
+
+    /// Secrets are copied into an exact-size block (never reallocated from a
+    /// `Vec` with spare capacity) and read back unchanged.
+    #[test]
+    fn secret_bytes_are_copied_exactly() {
+        let mut v = Vec::with_capacity(4096);
+        v.extend_from_slice(b"the first plaintext");
+        let b = PqBytes::from_secret(Zeroizing::new(v));
+        assert_eq!(b.len, 19);
+        assert_eq!(unsafe { std::slice::from_raw_parts(b.ptr, b.len) }, b"the first plaintext");
+        let empty = PqBytes::from_secret(Zeroizing::new(Vec::new()));
+        assert!(empty.ptr.is_null() && empty.len == 0);
+        drop(unsafe { Vec::from_raw_parts(b.ptr, b.len, b.len) });
+    }
+
     #[test]
     fn constants_match_the_facade() {
         assert_eq!(PQ_SAVE_MARKER_LEN, embed::SAVE_MARKER_LEN);
         assert_eq!(PQ_STORAGE_KEY_LEN, embed::STORAGE_KEY_LEN);
+        assert_eq!(PQ_HANDSHAKE_ID_LEN, embed::HANDSHAKE_ID_LEN);
     }
 
     #[test]

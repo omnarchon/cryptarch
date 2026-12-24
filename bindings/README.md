@@ -35,6 +35,7 @@ directly.
 | `acceptSession(identity, prekeys, message, options)` | Bob: returns `{session, plaintext}`, where `plaintext` is absent (`nil`, `null` or `undefined`, or `out_is_cover` set in C) if the first message was a cover message; save the session and `prekeys` afterwards |
 | `session.encrypt`, `.decrypt` (no plaintext for a cover message, as for `plaintext` above: show nothing), `.encryptCover(len)`, `.isPadded()`, `.safetyNumber()`, `.remoteIdentity()`, `.saveMarker()`, `exportWithMarker(key)` (blob and marker together), `exportEncrypted(key)`, `Session.importEncrypted(key, blob, lastSaveMarker)` | The conversation |
 | `messageKind(bytes)` | Prekey message (accept) or message (decrypt)? |
+| `handshakeId(bytes)` | 32-byte replay-cache id of a prekey message. Keep the ids of accepted handshakes and refuse a repeat before `accept` (the library keeps no history). |
 | `generateStorageKey()`, `safetyNumber(a, b)`, `apiVersion()` | Helpers |
 | `SessionOptions { postQuantumRatchet, signInitiator, requireInitiatorSignature, pinnedPeer, requirePadding }` | All off / empty by default; messages are padded by default for hybrid identities (SPEC §29) |
 

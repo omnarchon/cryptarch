@@ -26,6 +26,7 @@ fun main() {
     // Alice fetches one bundle and starts a session.
     val started = initiateSession(alice, upload.bundles[0], "hi Bob".toByteArray(), SessionOptions())
     check(messageKind(started.message) == MessageKind.PRE_KEY_MESSAGE, "prekey message")
+    check(handshakeId(started.message).size == 32, "handshake id")
 
     // Bob accepts it, then saves his prekeys (a one-time key was used).
     val accepted = acceptSession(bob, bobPrekeys, started.message, SessionOptions())

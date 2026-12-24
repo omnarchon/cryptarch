@@ -102,28 +102,44 @@ impl PublicKey {
     }
 
     /// Like [`Self::from_bytes`], but only for the one canonical encoding of
-    /// each point: the little-endian u-coordinate must be below
-    /// p = 2^255 − 19 (so bit 255 is clear).
+    /// each point **in the prime-order subgroup**: the little-endian
+    /// u-coordinate must be below p = 2^255 − 19 (so bit 255 is clear), and
+    /// the point must be on the curve with no small-order component.
     ///
-    /// X25519 ignores bit 255 and reduces mod p, so without this check one
-    /// key has several encodings that give the same DH result. Use it for
-    /// keys that are not otherwise authenticated byte for byte (Alice's
-    /// ephemeral key in a prekey message), so that a re-encoded message
-    /// cannot pose as a new one.
+    /// X25519 ignores bit 255 and reduces mod p, so without the first check
+    /// one key has several encodings that give the same DH result. Every
+    /// X25519 private key is a multiple of 8, so adding a point of order 2, 4
+    /// or 8 to a public key (a different, still canonical encoding) changes
+    /// nothing either; without the second check a message could be re-encoded
+    /// up to eight ways. An honest key (a clamped scalar times the base
+    /// point) always passes. Use it for keys that are not otherwise
+    /// authenticated byte for byte (Alice's ephemeral key in a prekey
+    /// message), so that a re-encoded message cannot pose as a new one.
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidKey`] for a non-canonical encoding.
+    /// [`Error::InvalidKey`] for a non-canonical encoding, a point off the
+    /// curve, or one with a small-order component.
     pub fn from_canonical_bytes(bytes: [u8; 32]) -> Result<Self> {
-        if !is_canonical_u(&bytes) {
+        let key = Self::from_bytes(bytes);
+        if !key.is_canonical() || !key.is_torsion_free() {
             return Err(Error::InvalidKey);
         }
-        Ok(Self::from_bytes(bytes))
+        Ok(key)
     }
 
     /// Whether this is the canonical encoding (see [`Self::from_canonical_bytes`]).
     pub fn is_canonical(&self) -> bool {
         is_canonical_u(self.0.as_bytes())
+    }
+
+    /// Whether this is a point on the curve in the prime-order subgroup (no
+    /// small-order component). Public data only; costs one scalar
+    /// multiplication.
+    pub fn is_torsion_free(&self) -> bool {
+        curve25519_dalek::montgomery::MontgomeryPoint(self.0.to_bytes())
+            .to_edwards(0)
+            .is_some_and(|point| point.is_torsion_free())
     }
 
     /// Like [`Self::from_bytes`] but from a slice.
@@ -159,19 +175,38 @@ mod tests {
         let mut p = [0xffu8; 32];
         p[31] = 0x7f;
         p[0] = 0xed; // p itself
+        // The encoding rule alone (`is_canonical`): u must be below p, bit 255 clear.
+        assert!(!PublicKey::from_bytes(p).is_canonical());
         assert!(PublicKey::from_canonical_bytes(p).is_err());
         p[0] = 0xec; // p - 1
-        assert!(PublicKey::from_canonical_bytes(p).is_ok());
+        assert!(PublicKey::from_bytes(p).is_canonical());
         let mut high = [9u8; 32];
         high[31] |= 0x80;
+        assert!(!PublicKey::from_bytes(high).is_canonical());
         assert!(PublicKey::from_canonical_bytes(high).is_err());
         high[31] &= 0x7f;
-        assert!(PublicKey::from_canonical_bytes(high).is_ok());
-        // Every honestly generated public key is canonical.
+        assert!(PublicKey::from_bytes(high).is_canonical());
+        // Every honestly generated public key is canonical and in the prime-order subgroup.
         let mut r = rand_core::UnwrapErr(getrandom::SysRng);
         for _ in 0..64 {
             let k = PrivateKey::generate(&mut r).public_key().to_bytes();
             assert!(PublicKey::from_canonical_bytes(k).is_ok());
         }
+    }
+
+    #[test]
+    fn small_order_and_off_curve_keys_are_not_torsion_free() {
+        // u = 0 (order 2) and u = 1 (order 4) are canonical but have small order.
+        for u in [0u8, 1] {
+            let mut b = [0u8; 32];
+            b[0] = u;
+            assert!(PublicKey::from_bytes(b).is_canonical());
+            assert!(!PublicKey::from_bytes(b).is_torsion_free(), "u = {u}");
+            assert!(PublicKey::from_canonical_bytes(b).is_err(), "u = {u}");
+        }
+        // The base point (u = 9) is fine.
+        let mut base = [0u8; 32];
+        base[0] = 9;
+        assert!(PublicKey::from_canonical_bytes(base).is_ok());
     }
 }

@@ -376,3 +376,14 @@ mod sha2_digest {
         hex::encode(cryptarch::primitives::hash::sha256(&[x]))
     }
 }
+
+/// `Received` must not print its plaintext: a stray `{:?}` in a log would
+/// otherwise leak the message.
+#[test]
+fn received_debug_does_not_show_the_plaintext() {
+    use cryptarch::session::Received;
+    let shown = format!("{:?}", Received::Message(b"a very secret message".to_vec()));
+    assert!(!shown.contains("secret"), "plaintext leaked into Debug output: {shown}");
+    assert!(shown.contains("21 bytes"), "{shown}");
+    assert_eq!(format!("{:?}", Received::Cover), "Received::Cover");
+}

@@ -170,6 +170,13 @@ pub fn message_kind(bytes: Vec<u8>) -> JsResult<MessageKind> {
     })
 }
 
+/// The 32-byte replay-cache id of a prekey message. Keep the ids of the
+/// handshakes you accepted and refuse a repeat before calling `accept`.
+#[wasm_bindgen(js_name = handshakeId)]
+pub fn handshake_id(bytes: Vec<u8>) -> JsResult<Vec<u8>> {
+    embed::handshake_id(bytes).map_err(js_err)
+}
+
 /// The 60-digit safety number for two public identity keys.
 #[wasm_bindgen(js_name = safetyNumber)]
 pub fn safety_number(local_public_key: Vec<u8>, remote_public_key: Vec<u8>) -> JsResult<String> {

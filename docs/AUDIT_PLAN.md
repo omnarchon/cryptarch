@@ -4,6 +4,9 @@ No test suite can prove that a cryptographic library is unhackable. This
 plan lists what has been checked automatically and what still needs
 independent human review before anyone relies on cryptarch.
 
+The phased plan that schedules this work, with exit criteria and the
+decisions it needs, is [`ASSURANCE_ROADMAP.md`](ASSURANCE_ROADMAP.md).
+
 ## 1. Automated checks (run in CI or by hand)
 
 | Check | Command | Status in this pass |
@@ -14,7 +17,7 @@ independent human review before anyone relies on cryptarch.
 | Lints and format | `cargo clippy --all-targets --all-features -- -D warnings`, `cargo fmt --check` | pass |
 | Known vulnerabilities in dependencies | `cargo audit` | no vulnerabilities; 1 "unmaintained" warning (`proc-macro-error2`, build-time only) |
 | Licenses, bans, sources | `cargo deny check` | pass |
-| Fuzzing | `cargo +nightly fuzz run <target>` (8 targets in `fuzz/`) | 7 of 8 targets run for 60 s each on nightly, no crashes (`wire_decode`, `session_decrypt`, `pq_session_decrypt`, `session_accept`, `sealed_open`, `storage_import`, `kt_decode`). Docs say only 20-minute runs so far, plan asks for 24 h |
+| Fuzzing | `cargo +nightly fuzz run <target>` (10 targets in `fuzz/`) | CI smoke run on every push; all 10 targets ran 60 s each locally (the three added in December, `erasure_decode`, `embed_inputs` and `groups_inputs`, with no finding); a 2-hour parallel run of all 10 on fresh corpora (23 Dec 2026, 441 million executions in total) found nothing (`docs/AUDIT_PACKAGE.md` §6). The plan asks for 24 h per target |
 | Constant-time / leak checks | `ct-checks/`, `leak-checks/` | CI only, not run here |
 | Memory safety | `cargo miri test --lib` | CI only |
 

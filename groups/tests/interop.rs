@@ -153,8 +153,8 @@ fn plain_openmls_member_joins_our_group() {
     let mut ms = group_of(2, SUITE, &mut ds);
     let pid = IdentityKeyPair::generate(&mut rng());
     let mut plain = Plain::honest(&pid);
-    let kp = plain.key_package(caps());
-    let out = ms[0].op(|g, c| g.add(c, &[kp])).unwrap();
+    let kp = foreign(&mut ds, pid.public(), plain.key_package(caps()));
+    let out = ms[0].op(|g, c| g.add_unchecked(c, &[kp])).unwrap();
     assert_eq!(out.added, vec![pid.public().clone()]);
     ms[0].commit(&mut ds, &out);
     ms[1].sync(&ds).into_iter().for_each(|e| {
@@ -206,7 +206,7 @@ fn basic_credential_key_package_is_refused() {
         None,
         Some(&[CredentialType::Basic, credential::credential_type()]),
     ));
-    assert_eq!(ms[0].op(|g, c| g.add(c, &[kp])).unwrap_err(), GroupError::InvalidCredential);
+    assert_eq!(ms[0].op(|g, c| g.add_unchecked(c, &[kp])).unwrap_err(), GroupError::InvalidCredential);
 }
 
 /// Mallory reuses Bob's real credential with her own leaf key.
@@ -224,7 +224,7 @@ fn impostor_key_package_is_refused_on_add() {
     let mut ms = group_of(1, SUITE, &mut ds);
     let bob = Member::new(SUITE);
     let fake = impostor_of(&bob.client.key_package().unwrap()).key_package(caps());
-    assert_eq!(ms[0].op(|g, c| g.add(c, &[fake])).unwrap_err(), GroupError::InvalidCredential);
+    assert_eq!(ms[0].op(|g, c| g.add_unchecked(c, &[fake])).unwrap_err(), GroupError::InvalidCredential);
 }
 
 #[test]
@@ -234,7 +234,8 @@ fn malicious_member_cannot_add_an_impostor() {
     // Mallory is a genuine member using plain OpenMLS.
     let mid = IdentityKeyPair::generate(&mut rng());
     let mut mallory = Plain::honest(&mid);
-    let out = ms[0].op(|g, c| g.add(c, &[mallory.key_package(caps())])).unwrap();
+    let kp = foreign(&mut ds, mid.public(), mallory.key_package(caps()));
+    let out = ms[0].op(|g, c| g.add_unchecked(c, &[kp])).unwrap();
     ms[0].commit(&mut ds, &out);
     ms[1].sync(&ds).into_iter().for_each(|e| {
         e.unwrap();
@@ -262,7 +263,7 @@ fn malicious_member_cannot_add_an_impostor() {
     ms[1].publish(&mut ds2);
     ms[0].create(&ds2);
     let kp = ds2.fetch_key_package(ms[1].client.identity()).unwrap();
-    let out = ms[0].op(|g, c| g.add(c, &[kp])).unwrap();
+    let out = ms[0].op(|g, c| g.add_unchecked(c, &[kp])).unwrap();
     ms[0].commit(&mut ds2, &out);
     ms[1].join(&mut ds2);
     let mut ids = ms[0].g().members().unwrap();
@@ -332,7 +333,8 @@ fn own_commits_leave_others_proposals_alone() {
     let mut ms = group_of(2, SUITE, &mut ds);
     let pid = IdentityKeyPair::generate(&mut rng());
     let mut pat = Plain::honest(&pid);
-    let out = ms[0].op(|g, c| g.add(c, &[pat.key_package(caps())])).unwrap();
+    let kp = foreign(&mut ds, pid.public(), pat.key_package(caps()));
+    let out = ms[0].op(|g, c| g.add_unchecked(c, &[kp])).unwrap();
     ms[0].commit(&mut ds, &out);
     ms[1].sync(&ds).into_iter().for_each(|e| {
         e.unwrap();
@@ -353,7 +355,9 @@ fn own_commits_leave_others_proposals_alone() {
 
     // Alice adds Carol: Bob stays, Eve is not added.
     let carol = Member::new(SUITE);
-    let out = ms[0].op(|g, c| g.add(c, &[carol.client.key_package().unwrap()])).unwrap();
+    carol.publish(&mut ds);
+    let kp = ds.fetch_key_package(carol.client.identity()).unwrap();
+    let out = ms[0].op(|g, c| g.add_unchecked(c, &[kp])).unwrap();
     assert_eq!(out.added, vec![carol.client.identity().clone()]);
     assert!(out.removed.is_empty());
     ms[0].commit(&mut ds, &out);
@@ -375,7 +379,10 @@ fn expired_credential_cannot_bring_a_new_leaf() {
     let mut ms = group_of(1, SUITE, &mut ds);
     let id = IdentityKeyPair::generate(&mut rng());
     let stale = Plain::issued(&id, credential::now() - 10);
-    assert_eq!(ms[0].op(|g, c| g.add(c, &[stale.key_package(caps())])).unwrap_err(), GroupError::CredentialExpired);
+    assert_eq!(
+        ms[0].op(|g, c| g.add_unchecked(c, &[stale.key_package(caps())])).unwrap_err(),
+        GroupError::CredentialExpired
+    );
 }
 
 #[test]
@@ -402,7 +409,8 @@ fn failed_commit_leaves_nothing_pending() {
     let mut ms = group_of(1, SUITE, &mut ds);
     let pid = IdentityKeyPair::generate(&mut rng());
     let mut pat = Plain::honest(&pid);
-    let out = ms[0].op(|g, c| g.add(c, &[pat.key_package(caps())])).unwrap();
+    let kp = foreign(&mut ds, pid.public(), pat.key_package(caps()));
+    let out = ms[0].op(|g, c| g.add_unchecked(c, &[kp])).unwrap();
     ms[0].commit(&mut ds, &out);
     pat.join(out.welcome.as_ref().unwrap());
     // Pat proposes adding Carol, whose credential expires in a second.
@@ -422,7 +430,8 @@ fn alice_and_plain_pat() -> (MemoryDeliveryService, Vec<Member>, IdentityKeyPair
     let mut ms = group_of(1, SUITE, &mut ds);
     let pid = IdentityKeyPair::generate(&mut rng());
     let mut pat = Plain::honest(&pid);
-    let out = ms[0].op(|g, c| g.add(c, &[pat.key_package(caps())])).unwrap();
+    let kp = foreign(&mut ds, pid.public(), pat.key_package(caps()));
+    let out = ms[0].op(|g, c| g.add_unchecked(c, &[kp])).unwrap();
     ms[0].commit(&mut ds, &out);
     pat.join(out.welcome.as_ref().unwrap());
     (ds, ms, pid, pat)

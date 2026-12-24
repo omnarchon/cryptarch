@@ -19,7 +19,7 @@ use zeroize::Zeroizing;
 use crate::codec::{Reader, put_bytes16, put_u16, put_u64};
 use crate::error::{Error, Result};
 use crate::hash::{Hash, sha256};
-use crate::types::{CIPHERSUITE, TreeHead, WIRE_VERSION, read_identity, read_version};
+use crate::types::{CIPHERSUITE, MAX_HEAD_LEN, TreeHead, WIRE_VERSION, read_identity, read_version};
 
 /// A log key's id: `SHA-256("cryptarch_kt_v2_LogKeyId" || Enc(log key))`.
 pub type LogKeyId = Hash;
@@ -291,7 +291,7 @@ impl KeyTransition {
     ///
     /// [`Error::Decode`].
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        let mut r = Reader::new(bytes);
+        let mut r = Reader::bounded(bytes, MAX_HEAD_LEN)?;
         read_version(&mut r)?;
         let from = r.hash()?;
         let start_size = r.u64()?;
@@ -713,7 +713,7 @@ impl GossipHead {
     /// [`Error::Decode`], also for more than [`MAX_GOSSIP_TRANSITIONS`]
     /// transitions.
     pub fn from_bytes(bytes: &[u8], keys: &LogKeys) -> Result<Self> {
-        let mut r = Reader::new(bytes);
+        let mut r = Reader::bounded(bytes, MAX_HEAD_LEN)?;
         read_version(&mut r)?;
         let head = TreeHead::read(&mut r, keys)?;
         let n = usize::from(r.u8()?);

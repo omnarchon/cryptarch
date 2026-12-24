@@ -21,6 +21,10 @@
  *    plaintext: show nothing.
  *  - Input pointers may be NULL only when their length is 0.
  *  - On error nothing is written to the output parameters.
+ *  - Output parameters must be distinct variables: no two may point at the
+ *    same object or overlap, and none may overlap an input buffer. A bool
+ *    output (`out_flag`) must point at storage for a bool, not at a byte
+ *    that may hold another value.
  */
 
 
@@ -44,6 +48,11 @@
  * Length of a storage key.
  */
 #define PQ_STORAGE_KEY_LEN 32
+
+/**
+ * Length of a handshake id, in bytes.
+ */
+#define PQ_HANDSHAKE_ID_LEN 32
 
 /**
  * Length of a safety number in digits, without the terminating NUL.
@@ -288,20 +297,27 @@ typedef struct PqBytes {
 /**
  * Options for [`pq_session_initiate`] and [`pq_session_accept`]. Pass NULL
  * for the defaults (everything off, no pinned identity).
+ *
+ * The flags are bytes that must be exactly 0 or 1; any other value is
+ * refused with `PQ_ERROR_INVALID_ARGUMENT`. (They are not `bool`: a Rust
+ * `bool` holding any other byte is undefined behaviour, and a flag such as
+ * `require_initiator_signature` must never be silently read as off, for
+ * example from an uninitialised struct or a binding that does not write
+ * canonical C booleans.)
  */
 typedef struct PqSessionOptions {
   /**
-   * Initiator only, EXPERIMENTAL: run the post-quantum (SPQR) ratchet.
+   * Initiator only, EXPERIMENTAL: run the post-quantum (SPQR) ratchet (0 or 1).
    */
-  bool post_quantum_ratchet;
+  uint8_t post_quantum_ratchet;
   /**
-   * Initiator only: sign the handshake with the hybrid identity.
+   * Initiator only: sign the handshake with the hybrid identity (0 or 1).
    */
-  bool sign_initiator;
+  uint8_t sign_initiator;
   /**
-   * Responder only: refuse unsigned prekey messages.
+   * Responder only: refuse unsigned prekey messages (0 or 1).
    */
-  bool require_initiator_signature;
+  uint8_t require_initiator_signature;
   /**
    * The contact's pinned public identity key, or NULL.
    */
@@ -311,9 +327,9 @@ typedef struct PqSessionOptions {
    */
   size_t pinned_peer_len;
   /**
-   * Refuse an unpadded session (`PQ_ERROR_NOT_PADDED`).
+   * Refuse an unpadded session (`PQ_ERROR_NOT_PADDED`) (0 or 1).
    */
-  bool require_padding;
+  uint8_t require_padding;
 } PqSessionOptions;
 
 #ifdef __cplusplus
@@ -346,6 +362,14 @@ uint32_t pq_generate_storage_key(uint8_t *out_key, size_t out_key_len);
  * Classify wire bytes (`PqMessageKind`) from their two-byte prefix.
  */
 uint32_t pq_message_kind(const uint8_t *bytes, size_t len, uint32_t *out_kind);
+
+/**
+ * Write the replay-cache id of a prekey message to `out_id`, a buffer of
+ * `out_id_len` bytes that must be at least `PQ_HANDSHAKE_ID_LEN`. Keep the
+ * ids of the handshakes you accepted and refuse a repeat before calling
+ * `pq_session_accept`: the library keeps no history of its own.
+ */
+uint32_t pq_handshake_id(const uint8_t *bytes, size_t len, uint8_t *out_id, size_t out_id_len);
 
 /**
  * Create a new hybrid (post-quantum) identity.

@@ -221,6 +221,37 @@ impl Decoder {
     }
 }
 
+/// Drive a [`Decoder`] with attacker-shaped input: the first byte picks a
+/// payload size (an ML-KEM-768 key or ciphertext), then each 38-byte record
+/// is one chunk (index, tag, data). Must never panic, and a payload that
+/// comes out must have the right length and match the tag it was collected
+/// under. This is the code path that reaches `reed-solomon-simd` (SIMD
+/// `unsafe`) with chunk bytes a peer chose; the cargo-fuzz target
+/// `erasure_decode` calls it directly, since ordinary fuzzing of
+/// `Session::decrypt` stops at message authentication.
+#[cfg(any(fuzzing, test))]
+#[doc(hidden)]
+#[allow(unreachable_pub)] // re-exported from `pq_ratchet` under `cfg(fuzzing)`
+pub fn fuzz_decoder(data: &[u8]) {
+    let Some((&sel, rest)) = data.split_first() else { return };
+    let len = if sel & 1 == 0 { 1184 } else { 1088 };
+    let mut decoder = Decoder::new(len);
+    for rec in rest.as_chunks::<38>().0 {
+        let index = u16::from_le_bytes([rec[0], rec[1]]);
+        let mut tag = [0u8; CHUNK_TAG_LEN];
+        tag.copy_from_slice(&rec[2..6]);
+        let mut chunk_data = [0u8; CHUNK_LEN];
+        chunk_data.copy_from_slice(&rec[6..]);
+        if decoder.add(&Chunk { index, tag, data: chunk_data }).is_err() {
+            continue;
+        }
+        if let Ok(Some(payload)) = decoder.finish() {
+            assert_eq!(payload.len(), len);
+            assert_eq!(decoder.tag(), Some(payload_tag(&payload)));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -308,5 +339,46 @@ mod tests {
             dec.add(c).expect("add");
         }
         assert_eq!(dec.finish().expect("finish").as_deref(), Some(b.as_slice()));
+    }
+
+    #[test]
+    fn decoder_survives_random_and_corrupted_chunk_streams() {
+        use rand_core::{Rng as _, SeedableRng as _};
+        let mut r = chacha20::ChaCha20Rng::from_seed([7; 32]);
+        // Pure noise: indices mostly in range, a couple of tags so chunks accumulate.
+        for _ in 0..400 {
+            let n = 1 + (r.next_u32() % 160) as usize;
+            let mut data = alloc::vec![0u8; 1 + n * 38];
+            r.fill_bytes(&mut data);
+            for rec in data[1..].chunks_mut(38) {
+                if rec.len() == 38 {
+                    let idx = (r.next_u32() % 160) as u16;
+                    rec[..2].copy_from_slice(&idx.to_le_bytes());
+                    rec[2..6].copy_from_slice(&[(r.next_u32() % 2) as u8, 0, 0, 0]);
+                }
+            }
+            fuzz_decoder(&data);
+        }
+        // A real payload's chunks (so a rebuild really happens), a few of them flipped.
+        for round in 0..60u32 {
+            let len = if round % 2 == 0 { 1184 } else { 1088 };
+            let mut payload = alloc::vec![0u8; len];
+            r.fill_bytes(&mut payload);
+            let mut enc = Encoder::new(payload);
+            let mut data = alloc::vec![(round % 2) as u8];
+            for _ in 0..data_chunks(len) + 6 {
+                let c = enc.next_chunk().expect("chunk");
+                let mut rec = [0u8; 38];
+                rec[..2].copy_from_slice(&c.index.to_le_bytes());
+                rec[2..6].copy_from_slice(&c.tag);
+                rec[6..].copy_from_slice(&c.data);
+                if r.next_u32() % 7 == 0 {
+                    let at = (r.next_u32() % 38) as usize;
+                    rec[at] ^= 1 << (r.next_u32() % 8);
+                }
+                data.extend_from_slice(&rec);
+            }
+            fuzz_decoder(&data);
+        }
     }
 }

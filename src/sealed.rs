@@ -565,16 +565,35 @@ pub enum Opened {
     Cover,
 }
 
-/// A message taken out of a sealed-sender envelope. `sender` is only a
+/// A message taken out of a sealed-sender envelope. The sender is only a
 /// *claim* until the message decrypts in that sender's session
 /// ([`crate::Session::decrypt_sealed`] or
-/// [`crate::Session::accept_sealed`]).
+/// [`crate::Session::accept_sealed`], which check it). The fields are
+/// private so that a value can only come from [`open`] and the two checked
+/// calls are the natural way to use it; [`Self::unverified_message`] is for
+/// code that has to route the bytes itself and must do the sender check
+/// on its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SealedMessage {
-    /// Who the envelope says sent it.
-    pub sender: SenderId,
-    /// The sealed bytes (normally a [`crate::wire`] message).
-    pub message: Vec<u8>,
+    pub(crate) sender: SenderId,
+    pub(crate) message: Vec<u8>,
+}
+
+impl SealedMessage {
+    /// Who the envelope says sent it (a claim, see the type's docs).
+    pub fn sender(&self) -> SenderId {
+        self.sender
+    }
+
+    /// The sealed bytes (normally a [`crate::wire`] message), **without any
+    /// check that they came from [`Self::sender`]**. Prefer
+    /// [`crate::Session::decrypt_sealed`] and
+    /// [`crate::Session::accept_sealed`]; if you decrypt these bytes with a
+    /// plain `decrypt` or `accept`, you must first compare the sender with
+    /// the session's peer yourself ([`SenderId::matches`]).
+    pub fn unverified_message(&self) -> &[u8] {
+        &self.message
+    }
 }
 
 /// Open an envelope sealed to `keys`. `now` is the recipient's clock (Unix

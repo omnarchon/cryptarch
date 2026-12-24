@@ -83,14 +83,23 @@ pub struct RatchetConfig {
     /// (`MAX_SKIP` in the spec). A message over the limit is rejected with
     /// [`Error::TooManySkippedMessages`] and nothing is changed.
     pub max_skip: u32,
-    /// Most skipped keys stored in total. When the cache is full, the
+    /// Most skipped keys stored by one ratchet. When the cache is full, the
     /// oldest keys are deleted first.
+    ///
+    /// The Triple Ratchet (feature `experimental-spqr`) keeps a second cache
+    /// for its post-quantum chains under the same limit, so a post-quantum
+    /// [`Session`](crate::Session) holds at most **twice** this many keys
+    /// (SPEC §20); [`Session::skipped_key_count`](crate::Session::skipped_key_count)
+    /// counts both.
     pub max_skipped_keys: usize,
-    /// Skipped keys from a receiving chain are deleted once this many newer
-    /// receiving chains have started (that is, after this many changes of
-    /// direction by the other side).
+    /// Skipped keys from a receiving chain are kept while at most this many
+    /// newer receiving chains have started, and deleted when one more starts
+    /// (a chain that is `max_chain_age` changes of direction by the other side
+    /// old still has its keys; at `max_chain_age + 1` they are gone).
     pub max_chain_age: u32,
 }
+
+// Saved state lowers `max_skip` and `max_skipped_keys` to 2^20 on import (SPEC §20).
 
 impl Default for RatchetConfig {
     fn default() -> Self {
@@ -322,9 +331,15 @@ impl DoubleRatchet {
     /// # Errors
     ///
     /// [`Error::Decrypt`] if the message does not authenticate (tampered, or not for this session),
-    /// [`Error::DuplicateMessage`] if it was already decrypted or its key has expired,
+    /// [`Error::DuplicateMessage`] if it is a repeat of, or older than, a message already decrypted
+    /// on the *current* receiving chain (this includes a skipped key already used),
     /// [`Error::TooManySkippedMessages`] if it would skip more than `max_skip` messages, and
     /// [`Error::Malformed`] for an inconsistent header. The state is unchanged on any error.
+    ///
+    /// A message from a receiving chain that has since been replaced (its skipped key was used,
+    /// or it expired by `max_chain_age` or the cache cap) carries a ratchet key we no longer know,
+    /// so it is indistinguishable from a forgery and fails as [`Error::Decrypt`], not
+    /// [`Error::DuplicateMessage`] (SPEC §10).
     pub fn decrypt<R: CryptoRng + ?Sized>(&mut self, message: &Message, rng: &mut R) -> Result<Vec<u8>> {
         let salt = message.salt.as_ref();
         self.decrypt_with(&message.header, salt, |mk, ad| open(mk, ad, &message.header, salt, &message.ciphertext), rng)
@@ -427,11 +442,15 @@ impl DoubleRatchet {
             _ => None,
         };
 
+        // The chain count must not overflow (a saved state can carry any
+        // value): refuse before anything is committed, never wrap or panic.
+        let next_epoch = self.epoch.checked_add(1).ok_or(Error::CounterExhausted)?;
+
         // Commit. Every replaced secret is wiped as it drops.
         if let Some((old_dh, keys)) = old_chain {
             self.store_skipped(old_dh, self.epoch, keys);
         }
-        self.epoch += 1;
+        self.epoch = next_epoch;
         self.store_skipped(header.dh, self.epoch, skipped_new);
         self.pn = self.ns;
         self.ns = 0;
@@ -580,8 +599,14 @@ impl DoubleRatchet {
 
     /// Strict inverse of [`Self::to_state_bytes`], reading from `r`.
     pub(crate) fn from_state(r: &mut codec::Reader<'_>) -> Result<Self> {
-        let max_skip = r.u32()?;
-        let max_skipped_keys = usize::try_from(r.u64()?).map_err(|_| Error::Malformed)?;
+        // The blob is authenticated, but it may come from a build with other
+        // limits, from a backup, or from a bug. Limits above these ceilings
+        // are lowered, not trusted: `max_skip` is the work one forged message
+        // can demand (about 0.25 s at the ceiling) and `max_skipped_keys` the
+        // memory a cache may reach. Lowering is the safe direction: later
+        // messages that need more are refused, nothing else changes.
+        let max_skip = r.u32()?.min(MAX_RESTORED_SKIP);
+        let max_skipped_keys = usize::try_from(r.u64()?).map_err(|_| Error::Malformed)?.min(MAX_RESTORED_SKIPPED_KEYS);
         let max_chain_age = r.u32()?;
         let config = RatchetConfig { max_skip, max_skipped_keys, max_chain_age };
         let ad = r.bytes_u32(MAX_AD_LEN)?.to_vec();
@@ -634,6 +659,10 @@ impl DoubleRatchet {
 
 /// Upper bound on the associated data accepted from saved state.
 const MAX_AD_LEN: usize = 4096;
+/// Ceiling for `max_skip` read from saved state (1000 times the default).
+const MAX_RESTORED_SKIP: u32 = 1 << 20;
+/// Ceiling for `max_skipped_keys` read from saved state.
+const MAX_RESTORED_SKIPPED_KEYS: usize = 1 << 20;
 
 fn put_opt(out: &mut Vec<u8>, v: Option<&[u8; 32]>) {
     match v {
@@ -666,6 +695,9 @@ fn open(
     let k = kdf::message_keys(mk)?;
     ChaCha20Poly1305::open(&k.key, &k.nonce, &header::concat(ad, header, salt)?, ciphertext)
 }
+
+#[cfg(test)]
+mod attack_tests;
 
 #[cfg(test)]
 mod tests {

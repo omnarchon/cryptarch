@@ -107,7 +107,7 @@ impl ContactMonitor {
         commitments.retain(|v, _| map.values().any(|m| v <= m));
         self.map = map;
         self.commitments = commitments;
-        verifier.set_head(head.clone());
+        verifier.accept_head(head.clone(), now_ms);
         Ok(self.is_done())
     }
 

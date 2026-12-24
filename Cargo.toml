@@ -33,6 +33,8 @@ libcrux-ml-dsa = ["dep:libcrux-ml-dsa"]
 
 [dependencies]
 ml-kem = { version = "0.3.4", default-features = false, features = ["zeroize"] }
+# Only to test that a received X25519 key is in the prime-order subgroup (already in the tree via the dalek crates).
+curve25519-dalek = { version = "5.1", default-features = false }
 x25519-dalek = { version = "3.0.0", default-features = false, features = ["zeroize", "static_secrets", "precomputed-tables"] }
 # ML-DSA-65 for hybrid identities (SPEC §26), behind primitives::mldsa.
 ml-dsa = { version = "0.1.3", default-features = false, features = ["alloc", "zeroize", "rand_core"] }
@@ -42,7 +44,10 @@ chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["
 aes-gcm = { version = "0.11.1", default-features = false, features = ["alloc", "aes", "zeroize"], optional = true }
 hkdf = { version = "0.13.0", default-features = false }
 hmac = { version = "0.13.0", default-features = false, features = ["zeroize"] }
-sha2 = { version = "0.11.3", default-features = false }
+# `zeroize` wipes the two keyed SHA-256 states inside every HMAC and HKDF object on drop
+# (hmac's own zeroize feature wipes only the block buffer); without it those states, which
+# recompute outputs under the key, stay in memory.
+sha2 = { version = "0.11.3", default-features = false, features = ["zeroize"] }
 zeroize = { version = "1.9.2", default-features = false, features = ["alloc", "zeroize_derive"] }
 subtle = { version = "2.6.1", default-features = false }
 rand_core = { version = "0.10.1", default-features = false }
