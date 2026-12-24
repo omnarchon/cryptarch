@@ -2,7 +2,7 @@
 
 > **⚠️ Experimental. Not audited. Do not use to protect real people yet.**
 
-Signal-style end-to-end encryption for Rust, with hybrid post-quantum
+End-to-end encryption for Rust, with hybrid post-quantum
 protection. It glues together well-known, already-reviewed crypto crates
 (RustCrypto and dalek) and follows Signal's public specifications. It adds
 **no new cryptography**.
