@@ -6,6 +6,11 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0-alpha] - 2026-12-25
+
+First release. **Experimental, not audited: do not use to protect real
+people yet.** Wire and storage formats may change before 1.0.
+
 ### Release preparation
 - **npm package renamed to `@omnarchon/cryptarch`.** The plain name `cryptarch` on npm belongs
   to an unrelated package. Imports change to `from "@omnarchon/cryptarch"` and
@@ -687,11 +692,6 @@ All notable changes are listed here. The format follows
   message in classic sessions), and the Triple Ratchet no longer copies the
   SPQR skipped-key cache for every message.
 - Regression tests: `tests/security_review.rs`, `leak-checks/`.
-
-## [0.1.0-alpha] - not yet tagged (prepared 2026-12-09)
-
-First release. **Experimental, not audited: do not use to protect real
-people yet.** Wire and storage formats may change before 1.0.
 
 ### Added (M5 — hardening)
 - Constant-time audit of every comparison in `src/` (SPEC §24) and a
