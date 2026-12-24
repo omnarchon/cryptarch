@@ -11,6 +11,22 @@ All notable changes are listed here. The format follows
 First release. **Experimental, not audited: do not use to protect real
 people yet.** Wire and storage formats may change before 1.0.
 
+### Highlights
+- **What it is:** a Rust library, with Swift, Kotlin, C and JavaScript bindings, for end-to-end encrypted
+  messaging: a hybrid post-quantum handshake (PQXDH with X25519 and ML-KEM-1024), the Double Ratchet, an
+  optional post-quantum Triple Ratchet (`experimental-spqr`) and hybrid Ed25519 plus ML-DSA-65 identities.
+  It adds no new cryptography; it combines reviewed crates.
+- **Also in this release:** sealed sender, padding and cover messages; key transparency
+  (`cryptarch-kt`, a prototype) and MLS group chats (`cryptarch-groups`, experimental). Only the core
+  crate `cryptarch` is published to crates.io; the other crates are not.
+- **Review so far:** five independent AI auditors and a verifying pass, formal models (ProVerif, Tamarin),
+  known-answer tests, and fuzzing of ten targets (about 441 million executions in one 2-hour run, nothing
+  found). **No human has audited it.** Do not use it to protect real people yet.
+- **Breaking:** the project was renamed from pqratchet. The name is part of every key-derivation label, so
+  the wire and storage formats changed; nothing was published before the rename, so there is no migration.
+- **Start here:** the README ("Use it from your language"), `docs/SPEC.md` and `docs/THREAT_MODEL.md`.
+  The complete list of changes is in this file.
+
 ### Release preparation
 - **npm package renamed to `@omnarchon/cryptarch`.** The plain name `cryptarch` on npm belongs
   to an unrelated package. Imports change to `from "@omnarchon/cryptarch"` and
