@@ -1,5 +1,7 @@
 # pqratchet: project history and roadmap
 
+> **Renamed.** The project is now called **Cryptarch** (repository `omnarchon/cryptarch`, crates `cryptarch*`). This file is a record of what happened, so it keeps the old name and the old links; see the CHANGELOG entry "Renamed: pqratchet is now Cryptarch".
+
 Last updated 14 December 2026. Dates are India time (IST) and were checked
 against the git log and the pull requests. Some sources mentioned below
 (plans, review reports, probe tests) live in the project's working files,

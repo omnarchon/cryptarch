@@ -9,10 +9,10 @@ All notable changes are listed here. The format follows
 ### Renamed: pqratchet is now Cryptarch (breaking, alpha)
 - The project, every crate (`cryptarch`, `cryptarch-kt`, `cryptarch-groups`,
   `cryptarch-embed`, `cryptarch-uniffi`, `cryptarch-c`, `cryptarch-wasm`), the C
-  header (`cryptarch.h`, `cryptarch_*` symbols), the Swift/Kotlin module
-  (`CryptarchFFI`) and the repository name were changed. The `repository`
-  URLs in the manifests follow the rename; point them at the real
-  repository when it is renamed.
+  header file (`cryptarch.h`, include guard `CRYPTARCH_H`), the Swift/Kotlin
+  module (`CryptarchFFI`) and the repository (`omnarchon/cryptarch`) were
+  renamed. The C functions and types keep their short `pq_*` / `Pq*` / `PQ_*`
+  prefix; that is not the old project name and was not changed.
 - **Wire and storage break.** The name is part of every domain-separation label
   fed to HKDF and hashes, in the core crate, key transparency and groups (for
   example `cryptarch_v2_Transcript`, `cryptarch_DoubleRatchet_RootKey`,
