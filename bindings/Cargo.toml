@@ -9,7 +9,7 @@ version = "0.1.0-alpha"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0 OR MIT"
-repository = "https://github.com/kya-chahiye/cryptarch"
+repository = "https://github.com/omnarchon/cryptarch"
 publish = false
 
 [workspace.dependencies]

@@ -9,7 +9,7 @@ description = "EXPERIMENTAL, unaudited post-quantum group chats for cryptarch: M
 readme = "README.md"
 keywords = ["cryptography", "e2ee", "post-quantum", "mls", "group-chat"]
 categories = ["cryptography"]
-repository = "https://github.com/kya-chahiye/cryptarch"
+repository = "https://github.com/omnarchon/cryptarch"
 publish = false
 
 [features]

@@ -39,7 +39,7 @@ cargo publish --dry-run       # builds the packaged crate; uploads nothing
 
 ## 4. Repository (once)
 
-* Create the GitHub repository (done: kya-chahiye/cryptarch, private), add `repository = "..."` to
+* Create the GitHub repository (done: omnarchon/cryptarch, public), add `repository = "..."` to
   `Cargo.toml`, enable private vulnerability reporting (SECURITY.md) and
   branch protection on `main`.
 

@@ -8,7 +8,7 @@ description = "Experimental, unaudited key-transparency verifier for cryptarch h
 readme = "README.md"
 keywords = ["cryptography", "e2ee", "post-quantum", "key-transparency"]
 categories = ["cryptography", "no-std"]
-repository = "https://github.com/kya-chahiye/cryptarch"
+repository = "https://github.com/omnarchon/cryptarch"
 publish = false
 
 [features]

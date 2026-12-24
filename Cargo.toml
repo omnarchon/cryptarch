@@ -11,7 +11,7 @@ categories = ["cryptography", "no-std"]
 # Test vectors are large and only needed for `cargo test`; the fuzz and
 # timing-check crates and CI files are development-only.
 exclude = ["tests/vectors/**", "groups/**", "fuzz/**", "ct-checks/**", "leak-checks/**", ".github/**"]
-repository = "https://github.com/kya-chahiye/cryptarch"
+repository = "https://github.com/omnarchon/cryptarch"
 
 [package.metadata.docs.rs]
 all-features = true

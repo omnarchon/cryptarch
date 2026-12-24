@@ -5,7 +5,7 @@
 Post-quantum end-to-end encryption for browsers: a hybrid PQXDH handshake
 (X25519 + ML-KEM-1024), hybrid Ed25519 + ML-DSA-65 identities, the Double
 Ratchet and an optional SPQR post-quantum ratchet, compiled from the Rust
-crate [cryptarch](https://github.com/kya-chahiye/cryptarch).
+crate [cryptarch](https://github.com/omnarchon/cryptarch).
 
 ```js
 import init, { Identity, PreKeyStore, Session, generateStorageKey } from "cryptarch";
