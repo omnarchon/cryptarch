@@ -3,8 +3,8 @@
 mod common;
 
 use common::*;
-use pqratchet::IdentityKeyPair;
-use pqratchet_groups::*;
+use cryptarch::IdentityKeyPair;
+use cryptarch_groups::*;
 
 const SUITES: [GroupSuite; 2] = [GroupSuite::XWingMlDsa44, GroupSuite::MlKem768MlDsa65];
 
@@ -608,7 +608,7 @@ fn key_packages_are_tied_to_the_connection() {
     // Bob publishes his own.
     bob.conn(&mut ds).publish_key_package(bob.client.identity(), bob_kp.clone()).unwrap();
     assert_eq!(ds.fetch_key_package(bob.client.identity()).unwrap(), bob_kp);
-    assert_eq!(pqratchet_groups::delivery::key_package_identity(&bob_kp).as_ref(), Some(bob.client.identity()));
+    assert_eq!(cryptarch_groups::delivery::key_package_identity(&bob_kp).as_ref(), Some(bob.client.identity()));
 }
 
 /// Re-review of PR 40 (L-3 bypass): the identity a login names is what the

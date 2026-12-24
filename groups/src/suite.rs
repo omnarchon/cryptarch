@@ -6,7 +6,7 @@ use openmls::prelude::Ciphersuite;
 ///
 /// Both suites are post-quantum for confidentiality *and* for the
 /// per-message signatures inside the group. Membership is additionally
-/// bound to each member's hybrid Ed25519 + ML-DSA-65 pqratchet identity
+/// bound to each member's hybrid Ed25519 + ML-DSA-65 cryptarch identity
 /// through the credential (SPEC §28.3).
 ///
 /// The draft's code points are still provisional, so groups made with one
@@ -17,7 +17,7 @@ pub enum GroupSuite {
     /// `MLS_128_MLKEM768X25519_CHACHA20POLY1305_SHA384_MLDSA44`
     /// (provisional 0x0052). Hybrid X-Wing KEM (X25519 + ML-KEM-768), so
     /// a group's secrets hold if *either* X25519 or ML-KEM holds; the
-    /// same AEAD (ChaCha20-Poly1305) as pqratchet's one-to-one sessions;
+    /// same AEAD (ChaCha20-Poly1305) as cryptarch's one-to-one sessions;
     /// ML-DSA-44 leaf signatures. The default.
     #[default]
     XWingMlDsa44,

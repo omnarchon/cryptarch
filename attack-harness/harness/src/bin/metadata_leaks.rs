@@ -4,8 +4,8 @@
 //! 3. the first (prekey) message: does its length depend on the plaintext?
 #![allow(deprecated)]
 use chacha20::ChaCha20Rng;
-use pqratchet::handshake::{PreKeyOptions, PreKeySecrets};
-use pqratchet::{IdentityKeyPair, Session, wire};
+use cryptarch::handshake::{PreKeyOptions, PreKeySecrets};
+use cryptarch::{IdentityKeyPair, Session, wire};
 use rand_core::SeedableRng;
 use std::collections::BTreeMap;
 

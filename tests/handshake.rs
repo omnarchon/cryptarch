@@ -1,9 +1,9 @@
 //! PQXDH handshake tests (milestone M1).
 
 use chacha20::ChaCha20Rng;
-use pqratchet::handshake::{self, InitialMessage, PreKeyBundle, PreKeyOptions, PreKeySecrets, PreKeyUpload};
-use pqratchet::primitives::dh;
-use pqratchet::{Error, IdentityKeyPair};
+use cryptarch::handshake::{self, InitialMessage, PreKeyBundle, PreKeyOptions, PreKeySecrets, PreKeyUpload};
+use cryptarch::primitives::dh;
+use cryptarch::{Error, IdentityKeyPair};
 use rand_core::SeedableRng;
 
 /// A classic (v1, Ed25519-only) identity: the v1 wire layout and
@@ -284,7 +284,7 @@ fn weak_identity_key_bytes_are_rejected() {
     // The identity (neutral) point encodes as 1 followed by zeros: small order.
     let mut bytes = [0u8; 32];
     bytes[0] = 1;
-    assert_eq!(pqratchet::IdentityKey::from_classic_bytes(&bytes).err(), Some(Error::InvalidKey));
+    assert_eq!(cryptarch::IdentityKey::from_classic_bytes(&bytes).err(), Some(Error::InvalidKey));
 }
 
 #[test]
@@ -325,9 +325,9 @@ fn deterministic_regression_vector() {
 /// anything is consumed.
 #[test]
 fn small_order_aliases_of_the_ephemeral_key_are_refused() {
+    use cryptarch::wire;
     use curve25519_dalek::constants::EIGHT_TORSION;
     use curve25519_dalek::montgomery::MontgomeryPoint;
-    use pqratchet::wire;
 
     fn alias(ek: &[u8; 32], t: usize) -> [u8; 32] {
         let p = MontgomeryPoint(*ek).to_edwards(0).expect("an honest key is on the curve");
@@ -343,7 +343,7 @@ fn small_order_aliases_of_the_ephemeral_key_are_refused() {
         let (mut upload, mut prekeys) =
             PreKeySecrets::generate(&bob, PreKeyOptions { one_time_prekeys: 0, kem_one_time_prekeys: 0 }, &mut r);
         let (_, original) =
-            pqratchet::Session::initiate(&alice, &upload.next_bundle(), b"pay", &mut r).expect("initiate");
+            cryptarch::Session::initiate(&alice, &upload.next_bundle(), b"pay", &mut r).expect("initiate");
         let ek = wire::decode_incoming(&original).expect("decode").initial().expect("prekey").ephemeral.to_bytes();
         let at = original.windows(32).position(|w| w == ek).expect("EK on the wire");
         let (kem, spk) = (prekeys.kem_one_time_prekey_count(), prekeys.one_time_prekey_count());
@@ -353,7 +353,7 @@ fn small_order_aliases_of_the_ephemeral_key_are_refused() {
             let mut m = original.clone();
             m[at..at + 32].copy_from_slice(&a);
             assert!(
-                pqratchet::Session::accept(&bob, &mut prekeys, &m, &mut r).is_err(),
+                cryptarch::Session::accept(&bob, &mut prekeys, &m, &mut r).is_err(),
                 "{label}: alias {t} of EK_A must be refused"
             );
         }
@@ -364,7 +364,7 @@ fn small_order_aliases_of_the_ephemeral_key_are_refused() {
         );
         // The genuine message is still accepted afterwards.
         assert!(
-            pqratchet::Session::accept(&bob, &mut prekeys, &original, &mut r).is_ok(),
+            cryptarch::Session::accept(&bob, &mut prekeys, &original, &mut r).is_ok(),
             "{label}: the original still works"
         );
     }

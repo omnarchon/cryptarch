@@ -1,9 +1,9 @@
-//! C bindings for pqratchet.
+//! C bindings for cryptarch.
 //!
 //! **Experimental. Not audited. Do not use to protect real people yet.**
 //!
-//! A thin layer over `pqratchet-embed`: opaque handles, `PqError` return
-//! codes and caller-owned [`PqBytes`]. The header `include/pqratchet.h` is
+//! A thin layer over `cryptarch-embed`: opaque handles, `PqError` return
+//! codes and caller-owned [`PqBytes`]. The header `include/cryptarch.h` is
 //! generated from this file by cbindgen (`generate-header.sh`), and CI
 //! checks that it is up to date. See the header's preamble for the rules.
 //!
@@ -20,7 +20,7 @@ use std::ffi::c_char;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use pqratchet_embed::{self as embed, Identity, PqError, PreKeyStore, PreKeyUpload, Session, SessionOptions};
+use cryptarch_embed::{self as embed, Identity, PqError, PreKeyStore, PreKeyUpload, Session, SessionOptions};
 use zeroize::{Zeroize, Zeroizing};
 
 /// Success.

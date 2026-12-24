@@ -3,7 +3,7 @@
 
 use alloc::vec::Vec;
 
-use pqratchet::IdentityKey;
+use cryptarch::IdentityKey;
 
 use crate::algo::{Oracle, greatest_version_search, update_view};
 use crate::auditor::{AuditorPublicKey, AuditorTreeHead};

@@ -1,5 +1,5 @@
-//! Attacks on pqratchet-groups as a malicious member / committer / delivery server.
-//! Public API of pqratchet-groups, plus plain OpenMLS for the members who break the rules.
+//! Attacks on cryptarch-groups as a malicious member / committer / delivery server.
+//! Public API of cryptarch-groups, plus plain OpenMLS for the members who break the rules.
 //!
 //! usage: groups-attack [e1 e2 ...]   (default: all)
 

@@ -1,4 +1,4 @@
-//! dudect timing checks for pqratchet's glue code (docs/SPEC.md §24).
+//! dudect timing checks for cryptarch's glue code (docs/SPEC.md §24).
 //!
 //! Each check splits inputs into two classes that would take different
 //! times if the code under test branched on, or indexed memory by, a secret.
@@ -18,11 +18,11 @@ use std::cell::RefCell;
 use std::hint::black_box;
 
 use chacha20::ChaCha20Rng;
+use cryptarch::handshake::{PreKeyOptions, PreKeySecrets};
+use cryptarch::primitives::kem::{mlkem768, mlkem1024};
+use cryptarch::primitives::{SharedSecret, dh};
+use cryptarch::{IdentityKeyPair, Session, StorageKey, ct_hooks};
 use dudect_bencher::{BenchRng, Class, CtRunner, ctbench_main};
-use pqratchet::handshake::{PreKeyOptions, PreKeySecrets};
-use pqratchet::primitives::kem::{mlkem768, mlkem1024};
-use pqratchet::primitives::{SharedSecret, dh};
-use pqratchet::{IdentityKeyPair, Session, StorageKey, ct_hooks};
 use rand::RngExt;
 use rand_core::SeedableRng;
 

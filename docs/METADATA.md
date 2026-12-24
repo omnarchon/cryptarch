@@ -1,4 +1,4 @@
-# Metadata: what pqratchet hides, and what it cannot
+# Metadata: what cryptarch hides, and what it cannot
 
 **Experimental. Not audited.** v2 roadmap, Phase 6.
 
@@ -7,7 +7,7 @@ hide *who* talks to *whom*, *when*, *how often* and *how much*. That
 information ("metadata") is often as sensitive as the messages.
 
 Most of it is visible to whoever runs the server, and much of it can only
-be hidden with the server's help. So pqratchet does not promise metadata
+be hidden with the server's help. So cryptarch does not promise metadata
 privacy. It gives applications three building blocks, and this page says
 plainly what each one hides and what is still visible.
 
@@ -121,7 +121,7 @@ ciphertext is 1,088 of them). A short padded message grows from 318 to
   cannot rate-limit or block by sender. Signal answers this with delivery
   tokens (a recipient lets only people who know a token derived from their
   profile key send sealed messages to them) and server-issued sender
-  certificates. Both are server and app features; pqratchet does not
+  certificates. Both are server and app features; cryptarch does not
   provide them. Without them, sealed sender makes spam easier.
 * **The recipient.** The key id names the recipient (or one of their keys),
   so the server still knows who receives what, and when.

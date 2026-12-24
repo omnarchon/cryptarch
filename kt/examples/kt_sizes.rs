@@ -3,12 +3,12 @@
 //! `cargo run --release --example kt_sizes --features reference-log`
 
 use chacha20::ChaCha20Rng;
-use pqratchet::IdentityKeyPair;
-use pqratchet_kt::reference::ReferenceLog;
-use pqratchet_kt::{LogConfig, LogSigningKey, Monitor, Verifier};
+use cryptarch::IdentityKeyPair;
+use cryptarch_kt::reference::ReferenceLog;
+use cryptarch_kt::{LogConfig, LogSigningKey, Monitor, Verifier};
 use rand_core::SeedableRng;
 
-fn main() -> Result<(), pqratchet_kt::Error> {
+fn main() -> Result<(), cryptarch_kt::Error> {
     let mut rng = ChaCha20Rng::from_seed([1; 32]);
     let mut log = ReferenceLog::new(LogSigningKey::generate(&mut rng));
     let key = IdentityKeyPair::generate(&mut rng).public().clone();

@@ -2,8 +2,8 @@
 
 mod common;
 use common::*;
-use pqratchet::handshake::{PreKeyOptions, PreKeySecrets};
-use pqratchet::{IdentityKeyPair, Session, StorageKey};
+use cryptarch::handshake::{PreKeyOptions, PreKeySecrets};
+use cryptarch::{IdentityKeyPair, Session, StorageKey};
 use std::sync::atomic::Ordering;
 
 #[global_allocator]

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Frame-aware TCP man-in-the-middle for the pqratchet chat demo.
+"""Frame-aware TCP man-in-the-middle for the cryptarch chat demo.
 usage: mitm.py MODE   (listens 127.0.0.1:7001 -> forwards to 127.0.0.1:7000)
 modes: passive | flip | replay | reorder | drop | truncate | dupfirst
 Frames: type(1) | len u32 BE | payload ; types 1=HELLO 2=BUNDLE 3=MSG

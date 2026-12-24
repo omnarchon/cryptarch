@@ -1,5 +1,5 @@
 [package]
-name = "pqratchet"
+name = "cryptarch"
 version = "0.1.0-alpha"
 edition = "2024"
 rust-version = "1.88"
@@ -11,7 +11,7 @@ categories = ["cryptography", "no-std"]
 # Test vectors are large and only needed for `cargo test`; the fuzz and
 # timing-check crates and CI files are development-only.
 exclude = ["tests/vectors/**", "groups/**", "fuzz/**", "ct-checks/**", "leak-checks/**", ".github/**"]
-repository = "https://github.com/kya-chahiye/pqratchet"
+repository = "https://github.com/kya-chahiye/cryptarch"
 
 [package.metadata.docs.rs]
 all-features = true
@@ -68,7 +68,7 @@ criterion = { version = "0.8.2", default-features = false, features = ["cargo_be
 proptest = { version = "1.6", default-features = false, features = ["std"] }
 
 [[bench]]
-name = "pqratchet"
+name = "cryptarch"
 harness = false
 required-features = ["experimental-spqr"]
 
@@ -77,7 +77,7 @@ unsafe_code = "forbid"
 missing_docs = "warn"
 missing_debug_implementations = "warn"
 unreachable_pub = "warn"
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(pqratchet_ct)", "cfg(kani)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(cryptarch_ct)", "cfg(kani)"] }
 
 [lints.clippy]
 unwrap_used = "warn"

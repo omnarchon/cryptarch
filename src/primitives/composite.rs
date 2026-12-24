@@ -9,7 +9,7 @@
 //! sig = ML-DSA-65.Sign(sk_ml, M', ctx = Label) || Ed25519.Sign(sk_ed, M')
 //! ```
 //!
-//! pqratchet puts its own domain-separation strings in `ctx`, never in
+//! cryptarch puts its own domain-separation strings in `ctx`, never in
 //! `Label` (SPEC §26.1).
 
 use alloc::vec::Vec;

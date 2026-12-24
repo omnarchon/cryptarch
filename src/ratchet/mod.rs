@@ -24,9 +24,9 @@
 //! reason, the state is exactly as it was before.
 //!
 //! ```
-//! use pqratchet::IdentityKeyPair;
-//! use pqratchet::handshake::{PreKeyOptions, PreKeySecrets};
-//! use pqratchet::ratchet::{DoubleRatchet, RatchetConfig};
+//! use cryptarch::IdentityKeyPair;
+//! use cryptarch::handshake::{PreKeyOptions, PreKeySecrets};
+//! use cryptarch::ratchet::{DoubleRatchet, RatchetConfig};
 //! # let mut rng = rand_core::UnwrapErr(getrandom::SysRng);
 //!
 //! let alice_id = IdentityKeyPair::generate(&mut rng);
@@ -45,7 +45,7 @@
 //!
 //! let reply = bob.encrypt(b"hi Alice")?;
 //! assert_eq!(alice.decrypt(&reply, &mut rng)?, b"hi Alice");
-//! # Ok::<(), pqratchet::Error>(())
+//! # Ok::<(), cryptarch::Error>(())
 //! ```
 
 mod header;

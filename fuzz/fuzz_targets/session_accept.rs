@@ -2,9 +2,9 @@
 //! `Session::accept` on arbitrary bytes. Must never panic, and a failed
 //! accept must not consume any one-time prekey.
 
+use cryptarch::handshake::PreKeySecrets;
+use cryptarch::{IdentityKeyPair, Session, StorageKey};
 use libfuzzer_sys::fuzz_target;
-use pqratchet::handshake::PreKeySecrets;
-use pqratchet::{IdentityKeyPair, Session, StorageKey};
 
 mod common;
 

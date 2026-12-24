@@ -2,12 +2,12 @@
 //! no panics on hostile input.
 
 use chacha20::ChaCha20Rng;
-use pqratchet::handshake::{PreKeyOptions, PreKeySecrets};
-use pqratchet::primitives::dh;
-use pqratchet::ratchet::{Header, Message};
-use pqratchet::session::SessionOptions;
-use pqratchet::wire::{self, Incoming, Kind};
-use pqratchet::{Error, IdentityKeyPair, Padding, Session};
+use cryptarch::handshake::{PreKeyOptions, PreKeySecrets};
+use cryptarch::primitives::dh;
+use cryptarch::ratchet::{Header, Message};
+use cryptarch::session::SessionOptions;
+use cryptarch::wire::{self, Incoming, Kind};
+use cryptarch::{Error, IdentityKeyPair, Padding, Session};
 use rand_core::{Rng, SeedableRng};
 
 /// A classic (v1, Ed25519-only) identity: the v1 wire layout and

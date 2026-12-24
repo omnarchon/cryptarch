@@ -1,4 +1,4 @@
-//! Key transparency for pqratchet (roadmap Phase 4, SPEC §27).
+//! Key transparency for cryptarch (roadmap Phase 4, SPEC §27).
 //!
 //! **Experimental and unaudited. The wire format is a prototype** (version
 //! 3) and may still change before a log server is built against it (SPEC

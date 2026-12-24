@@ -13,7 +13,7 @@
 //! ```
 //!
 //! Each blob gets a fresh random 32-byte salt. HKDF-SHA-256 (salt = salt,
-//! input = storage key, info = `pqratchet_Storage_v1`) gives a one-off AEAD
+//! input = storage key, info = `cryptarch_Storage_v1`) gives a one-off AEAD
 //! key and nonce, so no nonce is ever reused under the same storage key. The
 //! 38-byte prefix is the associated data, so the kind and version cannot be
 //! swapped without detection.
@@ -46,7 +46,7 @@ pub const MAGIC: &[u8; 4] = b"pqrs";
 /// Storage format version.
 pub const VERSION: u8 = 1;
 const PREFIX_LEN: usize = 4 + 1 + 1 + 32;
-const INFO: &[u8] = b"pqratchet_Storage_v1";
+const INFO: &[u8] = b"cryptarch_Storage_v1";
 /// Largest decrypted state accepted (16 MiB), against memory exhaustion.
 pub const MAX_STATE_LEN: usize = 16 << 20;
 

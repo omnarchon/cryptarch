@@ -6,17 +6,17 @@
 //! encrypted save / restore and safety numbers.
 //!
 //! ```
-//! use pqratchet::{IdentityKeyPair, Session, StorageKey};
-//! use pqratchet::handshake::{PreKeyOptions, PreKeySecrets};
+//! use cryptarch::{IdentityKeyPair, Session, StorageKey};
+//! use cryptarch::handshake::{PreKeyOptions, PreKeySecrets};
 //! # let mut rng = rand_core::UnwrapErr(getrandom::SysRng);
 //!
 //! let alice_id = IdentityKeyPair::generate(&mut rng);
 //! let bob_id = IdentityKeyPair::generate(&mut rng);
 //! let (mut server, mut bob_prekeys) = PreKeySecrets::generate(&bob_id, PreKeyOptions::default(), &mut rng);
-//! let bundle = pqratchet::wire::encode_bundle(&server.next_bundle()); // what the server sends Alice
+//! let bundle = cryptarch::wire::encode_bundle(&server.next_bundle()); // what the server sends Alice
 //!
 //! // Alice starts a session and her first message in one step.
-//! let bundle = pqratchet::wire::decode_bundle(&bundle)?;
+//! let bundle = cryptarch::wire::decode_bundle(&bundle)?;
 //! let (mut alice, first) = Session::initiate(&alice_id, &bundle, b"hi Bob", &mut rng)?;
 //!
 //! // Bob accepts it. Used one-time prekeys are deleted only if it decrypts.
@@ -35,7 +35,7 @@
 //! let mut alice = Session::import_encrypted(&key, &saved, &mut rng)?;
 //! let m = alice.encrypt(b"still here")?;
 //! assert_eq!(bob.decrypt(&m, &mut rng)?, b"still here");
-//! # Ok::<(), pqratchet::Error>(())
+//! # Ok::<(), cryptarch::Error>(())
 //! ```
 
 use alloc::vec::Vec;
@@ -61,20 +61,20 @@ use crate::wire::{self, Incoming, PreKeyMessage};
 /// Appended to the handshake's `AD = IK_A || IK_B` before it seeds the
 /// ratchet, binding every message to this session format and wire version
 /// (PQXDH §3.3 allows extra information in AD).
-pub const AD_LABEL: &[u8] = b"pqratchet_Session_v1";
+pub const AD_LABEL: &[u8] = b"cryptarch_Session_v1";
 
 /// The label for post-quantum (Triple Ratchet) sessions; differs from
 /// [`AD_LABEL`] so the two kinds of session can never be confused.
 #[cfg(feature = "experimental-spqr")]
-pub const PQ_AD_LABEL: &[u8] = b"pqratchet_Session_v1_TripleRatchet";
+pub const PQ_AD_LABEL: &[u8] = b"cryptarch_Session_v1_TripleRatchet";
 
 /// [`AD_LABEL`] for version-2 sessions (a hybrid identity on either side,
 /// SPEC §26.3). The AD before it is `Enc(IK_A) || Enc(IK_B)`.
-pub const AD_LABEL_V2: &[u8] = b"pqratchet_Session_v2";
+pub const AD_LABEL_V2: &[u8] = b"cryptarch_Session_v2";
 
 /// [`PQ_AD_LABEL`] for version-2 sessions.
 #[cfg(feature = "experimental-spqr")]
-pub const PQ_AD_LABEL_V2: &[u8] = b"pqratchet_Session_v2_TripleRatchet";
+pub const PQ_AD_LABEL_V2: &[u8] = b"cryptarch_Session_v2_TripleRatchet";
 
 /// Appended to the session's associated data (after the label) when the
 /// session is padded, so the padding flag of the handshake cannot be

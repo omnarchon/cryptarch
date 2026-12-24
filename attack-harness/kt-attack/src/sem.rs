@@ -3,8 +3,8 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use pqratchet_kt::reference::ReferenceLog;
-use pqratchet_kt::{
+use cryptarch_kt::reference::ReferenceLog;
+use cryptarch_kt::{
     AuditResponse, Auditor, ContactMonitor, ContactResponse, Error, HeadUpdate, KeyTransition, LogConfig, LogEntry,
     LogKeys, LogSigningKey, Monitor, MonitorResponse, SearchResponse, VersionUpdate, Verifier, compare_heads,
 };

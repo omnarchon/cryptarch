@@ -8,7 +8,7 @@
 //! For each identity key `IK` (32-byte Ed25519 public key):
 //!
 //! ```text
-//! h = SHA-512(0x00 0x01 || "pqratchet_SafetyNumber" || IK)
+//! h = SHA-512(0x00 0x01 || "cryptarch_SafetyNumber" || IK)
 //! repeat 5199 times: h = SHA-512(h || IK)
 //! digits = for each 5-byte chunk c of h[0..30]: (big-endian c) mod 100000, as 5 digits
 //! ```
@@ -31,7 +31,7 @@ use crate::primitives::hash;
 const VERSION: [u8; 2] = [0x00, 0x01];
 /// Format version for hybrid identity keys.
 const VERSION_HYBRID: [u8; 2] = [0x00, 0x02];
-const LABEL: &[u8] = b"pqratchet_SafetyNumber";
+const LABEL: &[u8] = b"cryptarch_SafetyNumber";
 /// Number of SHA-512 invocations per identity.
 pub const ITERATIONS: usize = 5200;
 

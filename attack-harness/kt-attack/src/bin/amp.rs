@@ -1,9 +1,9 @@
 //! Amplification: the biggest answers the decoder accepts, as a network attacker (or a log)
 //! could send. A valid signed head is replayed (a MITM needs no key), the proof is junk.
 use std::time::Instant;
-use pqratchet::IdentityKeyPair;
-use pqratchet_kt::reference::ReferenceLog;
-use pqratchet_kt::{CombinedProof, Ladder, LadderStep, LogConfig, LogEntry, LogSigningKey, PrefixProof, ProvenEntry, SearchResponse, Verifier};
+use cryptarch::IdentityKeyPair;
+use cryptarch_kt::reference::ReferenceLog;
+use cryptarch_kt::{CombinedProof, Ladder, LadderStep, LogConfig, LogEntry, LogSigningKey, PrefixProof, ProvenEntry, SearchResponse, Verifier};
 use rand_core::SeedableRng;
 
 fn main() {

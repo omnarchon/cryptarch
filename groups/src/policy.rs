@@ -25,7 +25,7 @@
 //! default limits ([`GroupLimits::default`]). Those defaults are part of the
 //! protocol: members of one group must run versions that agree on them.
 
-use pqratchet::IdentityKey;
+use cryptarch::IdentityKey;
 use sha2::{Digest, Sha256};
 
 use crate::error::{GroupError, Result};

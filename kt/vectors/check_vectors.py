@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Recompute pqratchet-kt's known-answer vectors (SPEC §27.11) from the
+"""Recompute cryptarch-kt's known-answer vectors (SPEC §27.11) from the
 SPEC text alone, with Python's hashlib, and compare them with the values
 frozen in the `vectors::known_answers` unit test in kt/src/types.rs.
 Exits non-zero on any mismatch."""
@@ -20,9 +20,9 @@ def bit(k, d):
 def compute():
     out = []
     # Search key and commitment (SPEC §27.2).
-    out.append(H(b"pqratchet_kt_v3_SearchKey", bytes([5]), b"alice", (2).to_bytes(4, "big")).hex())
+    out.append(H(b"cryptarch_kt_v3_SearchKey", bytes([5]), b"alice", (2).to_bytes(4, "big")).hex())
     ik = bytes([1]) + bytes.fromhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
-    out.append(H(b"pqratchet_kt_v1_Commitment", bytes([7]) * 32, bytes([5]), b"alice",
+    out.append(H(b"cryptarch_kt_v1_Commitment", bytes([7]) * 32, bytes([5]), b"alice",
                  (3).to_bytes(4, "big"), len(ik).to_bytes(4, "big"), ik).hex())
     # empty[256] (SPEC §27.2).
     E = [H(b"\x12")]
@@ -45,11 +45,11 @@ def compute():
                  single(bytes([0x80]) * 32, bytes([2]) * 32, 1)).hex())
     # TreeHeadTBS (SPEC §27.5).
     # key_id = 04..04, tree_size = 3, root = 09..09.
-    out.append((b"pqratchet_kt_v3_TreeHead" + (0xF001).to_bytes(2, "big") + bytes([4]) * 32
+    out.append((b"cryptarch_kt_v3_TreeHead" + (0xF001).to_bytes(2, "big") + bytes([4]) * 32
                 + (3).to_bytes(8, "big") + bytes([9]) * 32).hex())
     # AuditorTreeHeadTBS (SPEC §27.13): auditor id 05..05 over that head,
     # checked_through_ms = 7.
-    out.append((b"pqratchet_kt_v3_AuditorTreeHead" + (0xF001).to_bytes(2, "big") + bytes([5]) * 32
+    out.append((b"cryptarch_kt_v3_AuditorTreeHead" + (0xF001).to_bytes(2, "big") + bytes([5]) * 32
                 + bytes.fromhex(out[-1]) + (7).to_bytes(8, "big")).hex())
     return out
 

@@ -12,16 +12,16 @@
 //! simulated; a real app would use a timer and send at random offsets
 //! within each tick.
 
-use pqratchet::handshake::{PreKeyOptions, PreKeySecrets};
-use pqratchet::sealed::{self, Opened, RecipientKeyPair};
-use pqratchet::session::SessionOptions;
-use pqratchet::{IdentityKeyPair, Padding, Received, Session};
+use cryptarch::handshake::{PreKeyOptions, PreKeySecrets};
+use cryptarch::sealed::{self, Opened, RecipientKeyPair};
+use cryptarch::session::SessionOptions;
+use cryptarch::{IdentityKeyPair, Padding, Received, Session};
 
 /// Cover messages are as long as a typical short real message, so both
 /// land in the same padding bucket.
 const COVER_LEN: usize = 40;
 
-fn main() -> Result<(), pqratchet::Error> {
+fn main() -> Result<(), cryptarch::Error> {
     let mut rng = rand_core::UnwrapErr(getrandom::SysRng);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
 

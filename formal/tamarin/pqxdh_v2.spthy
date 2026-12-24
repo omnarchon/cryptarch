@@ -1,7 +1,7 @@
 theory pqxdh_v2
 begin
 
-/* pqratchet v2: PQXDH with hybrid Ed25519 + ML-DSA-65 identities (SPEC §26).
+/* cryptarch v2: PQXDH with hybrid Ed25519 + ML-DSA-65 identities (SPEC §26).
    An independent cross-check of formal/models/pqxdh_v2.pvm in Tamarin.
 
    Differences from the ProVerif model, on purpose:

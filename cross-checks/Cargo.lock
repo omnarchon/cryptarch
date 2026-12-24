@@ -201,6 +201,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "cryptarch"
+version = "0.1.0-alpha"
+dependencies = [
+ "chacha20poly1305",
+ "curve25519-dalek",
+ "ed25519-dalek",
+ "hkdf",
+ "hmac",
+ "ml-dsa",
+ "ml-kem",
+ "rand_core",
+ "reed-solomon-simd",
+ "sha2",
+ "subtle",
+ "x25519-dalek",
+ "zeroize",
+]
+
+[[package]]
+name = "cryptarch-cross-checks"
+version = "0.0.0"
+dependencies = [
+ "chacha20",
+ "cryptarch",
+ "hex",
+ "libcrux-curve25519",
+ "libcrux-ml-kem",
+ "rand_core",
+ "serde_json",
+]
+
+[[package]]
 name = "crypto-common"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -763,38 +795,6 @@ checksum = "6e2d0073b297041425c7c3df6eb4792d598a15323fe63346852b092eca02904c"
 dependencies = [
  "cpufeatures 0.3.2",
  "universal-hash",
-]
-
-[[package]]
-name = "pqratchet"
-version = "0.1.0-alpha"
-dependencies = [
- "chacha20poly1305",
- "curve25519-dalek",
- "ed25519-dalek",
- "hkdf",
- "hmac",
- "ml-dsa",
- "ml-kem",
- "rand_core",
- "reed-solomon-simd",
- "sha2",
- "subtle",
- "x25519-dalek",
- "zeroize",
-]
-
-[[package]]
-name = "pqratchet-cross-checks"
-version = "0.0.0"
-dependencies = [
- "chacha20",
- "hex",
- "libcrux-curve25519",
- "libcrux-ml-kem",
- "pqratchet",
- "rand_core",
- "serde_json",
 ]
 
 [[package]]

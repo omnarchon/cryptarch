@@ -1,8 +1,8 @@
-//! WebAssembly bindings for pqratchet, for browsers and Node.js.
+//! WebAssembly bindings for cryptarch, for browsers and Node.js.
 //!
 //! **Experimental. Not audited. Do not use to protect real people yet.**
 //!
-//! A thin wasm-bindgen layer over `pqratchet-embed`. Byte strings are
+//! A thin wasm-bindgen layer over `cryptarch-embed`. Byte strings are
 //! `Uint8Array`s; errors are thrown as `Error` objects with
 //! `name === "PqError"`, a numeric `code` (the same codes as every other
 //! binding) and a `kind` such as `"Decrypt"`. Build the npm package with
@@ -11,8 +11,8 @@
 
 use std::sync::Arc;
 
+use cryptarch_embed::{self as embed, PqError, SecretBytes, SessionOptions};
 use js_sys::{Array, Object, Reflect, Uint8Array};
-use pqratchet_embed::{self as embed, PqError, SecretBytes, SessionOptions};
 use wasm_bindgen::prelude::*;
 use zeroize::Zeroizing;
 

@@ -328,6 +328,39 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
+name = "cryptarch"
+version = "0.1.0-alpha"
+dependencies = [
+ "chacha20poly1305 0.11.0",
+ "curve25519-dalek 5.1.0",
+ "ed25519-dalek 3.0.0",
+ "hkdf 0.13.0",
+ "hmac 0.13.0",
+ "ml-dsa",
+ "ml-kem",
+ "rand_core 0.10.1",
+ "sha2 0.11.3",
+ "subtle",
+ "x25519-dalek 3.0.0",
+ "zeroize",
+]
+
+[[package]]
+name = "cryptarch-groups"
+version = "0.1.0-alpha"
+dependencies = [
+ "cryptarch",
+ "getrandom 0.4.4",
+ "openmls",
+ "openmls_basic_credential",
+ "openmls_rust_crypto",
+ "openmls_traits",
+ "rand_core 0.10.1",
+ "sha2 0.11.3",
+ "zeroize",
+]
+
+[[package]]
 name = "crypto-bigint"
 version = "0.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1777,39 +1810,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85eae3c4ed2f50dcfe72643da4befc30deadb458a9b590d720cde2f2b1e97da9"
 dependencies = [
  "zerocopy",
-]
-
-[[package]]
-name = "pqratchet"
-version = "0.1.0-alpha"
-dependencies = [
- "chacha20poly1305 0.11.0",
- "curve25519-dalek 5.1.0",
- "ed25519-dalek 3.0.0",
- "hkdf 0.13.0",
- "hmac 0.13.0",
- "ml-dsa",
- "ml-kem",
- "rand_core 0.10.1",
- "sha2 0.11.3",
- "subtle",
- "x25519-dalek 3.0.0",
- "zeroize",
-]
-
-[[package]]
-name = "pqratchet-groups"
-version = "0.1.0-alpha"
-dependencies = [
- "getrandom 0.4.4",
- "openmls",
- "openmls_basic_credential",
- "openmls_rust_crypto",
- "openmls_traits",
- "pqratchet",
- "rand_core 0.10.1",
- "sha2 0.11.3",
- "zeroize",
 ]
 
 [[package]]

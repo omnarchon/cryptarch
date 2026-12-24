@@ -1,7 +1,7 @@
 #![allow(dead_code, unreachable_pub, missing_docs, clippy::unwrap_used)]
 
-use pqratchet::IdentityKeyPair;
-use pqratchet_groups::*;
+use cryptarch::IdentityKeyPair;
+use cryptarch_groups::*;
 
 pub fn rng() -> rand_core::UnwrapErr<getrandom::SysRng> {
     rand_core::UnwrapErr(getrandom::SysRng)
@@ -99,7 +99,7 @@ impl Member {
 /// Publish a key package made outside this crate (plain OpenMLS) through its
 /// owner's own login, as the delivery service requires before it will deliver
 /// a Welcome for it (SPEC §28.8 item 12). Returns the key package.
-pub fn foreign(ds: &mut MemoryDeliveryService, owner: &pqratchet::IdentityKey, key_package: Vec<u8>) -> Vec<u8> {
+pub fn foreign(ds: &mut MemoryDeliveryService, owner: &cryptarch::IdentityKey, key_package: Vec<u8>) -> Vec<u8> {
     use rand_core::TryRng as _;
     let mut device = [0u8; 16];
     getrandom::SysRng.try_fill_bytes(&mut device).unwrap();

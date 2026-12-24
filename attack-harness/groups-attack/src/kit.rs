@@ -6,9 +6,9 @@ pub use openmls::prelude::tls_codec::{Deserialize as _, Serialize as _};
 pub use openmls::prelude::*;
 pub use openmls_basic_credential::SignatureKeyPair;
 pub use openmls_rust_crypto::OpenMlsRustCrypto;
-pub use pqratchet::{IdentityKey, IdentityKeyPair};
-pub use pqratchet_groups::group::MAX_PAST_EPOCHS;
-pub use pqratchet_groups::*;
+pub use cryptarch::{IdentityKey, IdentityKeyPair};
+pub use cryptarch_groups::group::MAX_PAST_EPOCHS;
+pub use cryptarch_groups::*;
 use std::sync::Mutex;
 
 pub const SUITE: GroupSuite = GroupSuite::XWingMlDsa44;
@@ -261,7 +261,7 @@ pub fn group_of(n: usize, suite: GroupSuite, ds: &mut MemoryDeliveryService) -> 
 }
 
 // ------------------------------------------------------------------ a member using plain OpenMLS
-/// Free to break the rules: uses only `credential::issue` from pqratchet-groups.
+/// Free to break the rules: uses only `credential::issue` from cryptarch-groups.
 pub struct Plain {
     pub provider: OpenMlsRustCrypto,
     pub signer: SignatureKeyPair,

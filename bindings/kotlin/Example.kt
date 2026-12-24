@@ -1,6 +1,6 @@
 // Two people chat through the Kotlin bindings. Run with kotlin/run.sh.
 // Experimental, unaudited: do not use to protect real people yet.
-import dev.pqratchet.*
+import dev.cryptarch.*
 
 /** The text of a real message; decrypt returns null for a cover message. */
 fun text(b: ByteArray?): String = String(b ?: error("expected a real message, got cover"))

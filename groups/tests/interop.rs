@@ -1,5 +1,5 @@
 //! Interop with plain OpenMLS, and attacks by members that use plain
-//! OpenMLS to skip pqratchet-groups' credential checks.
+//! OpenMLS to skip cryptarch-groups' credential checks.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -7,16 +7,16 @@ mod common;
 
 use common::Member;
 use common::*;
+use cryptarch::IdentityKeyPair;
+use cryptarch_groups::*;
 use openmls::prelude::tls_codec::{Deserialize as _, Serialize as _};
 use openmls::prelude::*;
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_rust_crypto::OpenMlsRustCrypto;
-use pqratchet::IdentityKeyPair;
-use pqratchet_groups::*;
 
 const SUITE: GroupSuite = GroupSuite::XWingMlDsa44;
 
-/// A client written against plain OpenMLS, with no pqratchet-groups code
+/// A client written against plain OpenMLS, with no cryptarch-groups code
 /// except (optionally) `credential::issue`.
 struct Plain {
     provider: OpenMlsRustCrypto,
@@ -42,7 +42,7 @@ impl Plain {
         Self { provider, signer, cred, group: None }
     }
 
-    /// A plain client with a genuine pqratchet group credential.
+    /// A plain client with a genuine cryptarch group credential.
     fn honest(id: &IdentityKeyPair) -> Self {
         Self::issued(id, credential::now() + 3600)
     }
@@ -423,7 +423,7 @@ fn failed_commit_leaves_nothing_pending() {
     ms[0].op(|g, c| g.encrypt(c, b"hi")).unwrap();
 }
 
-/// Alice (pqratchet) and Pat (plain OpenMLS, so free to break the rules)
+/// Alice (cryptarch) and Pat (plain OpenMLS, so free to break the rules)
 /// in one group.
 fn alice_and_plain_pat() -> (MemoryDeliveryService, Vec<Member>, IdentityKeyPair, Plain) {
     let mut ds = MemoryDeliveryService::new();

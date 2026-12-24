@@ -509,7 +509,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "pqratchet"
+name = "cryptarch"
 version = "0.1.0-alpha"
 dependencies = [
  "chacha20poly1305",
@@ -528,12 +528,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "pqratchet-ct-checks"
+name = "cryptarch-ct-checks"
 version = "0.0.0"
 dependencies = [
  "chacha20",
  "dudect-bencher",
- "pqratchet",
+ "cryptarch",
  "rand",
  "rand_core",
 ]

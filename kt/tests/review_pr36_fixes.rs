@@ -1,9 +1,9 @@
 //! Tests for the fixes proposed in the PR 36 review (REVIEW-pr36.md).
 
 use chacha20::ChaCha20Rng;
-use pqratchet::{IdentityKey, IdentityKeyPair};
-use pqratchet_kt::reference::ReferenceLog;
-use pqratchet_kt::{
+use cryptarch::{IdentityKey, IdentityKeyPair};
+use cryptarch_kt::reference::ReferenceLog;
+use cryptarch_kt::{
     Auditor, Error, ErrorKind, KeyTransition, LogConfig, LogKeys, LogSigningKey, MAX_LOG_KEYS, Verifier,
 };
 use rand_core::SeedableRng;
@@ -64,7 +64,7 @@ fn fix_h1_gossip_with_transitions_catches_forked_key_history() {
     // receiver's history unchanged.
     let mut early = Verifier::new(shipped.clone());
     early
-        .update_head(&pqratchet_kt::HeadUpdate { head: log.head_at(1).expect("h1").clone(), consistency: vec![] })
+        .update_head(&cryptarch_kt::HeadUpdate { head: log.head_at(1).expect("h1").clone(), consistency: vec![] })
         .expect("h1");
     #[allow(deprecated)]
     let old_api = early.check_peer_head(&ha, &log.consistency(1, 2));
@@ -149,7 +149,7 @@ fn fix_l1_restore_with_pins() {
 /// H1 follow-up: the gossip bundle round-trips and carries the evidence.
 #[test]
 fn fix_h1_gossip_head_encoding() {
-    use pqratchet_kt::{GossipHead, MAX_GOSSIP_TRANSITIONS};
+    use cryptarch_kt::{GossipHead, MAX_GOSSIP_TRANSITIONS};
     let mut r = rng(20);
     let mut log = ReferenceLog::new(LogSigningKey::generate(&mut r));
     let shipped = LogConfig::new(log.public_key().clone());
@@ -164,10 +164,10 @@ fn fix_h1_gossip_head_encoding() {
     let mut a = Verifier::new(shipped.clone());
     assert!(a.gossip().is_none());
     catch_up(&mut a, &log);
-    a.update_head(&pqratchet_kt::HeadUpdate { head: log.head().expect("h").clone(), consistency: vec![] }).expect("a");
+    a.update_head(&cryptarch_kt::HeadUpdate { head: log.head().expect("h").clone(), consistency: vec![] }).expect("a");
     let mut b = Verifier::new(shipped.clone());
     catch_up(&mut b, &evil);
-    b.update_head(&pqratchet_kt::HeadUpdate { head: evil.head().expect("h").clone(), consistency: vec![] }).expect("b");
+    b.update_head(&cryptarch_kt::HeadUpdate { head: evil.head().expect("h").clone(), consistency: vec![] }).expect("b");
 
     // Over the wire: Bob's bundle reaches Alice, who decodes it with her own keys.
     let bytes = b.gossip().expect("g").to_bytes();

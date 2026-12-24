@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 
-use pqratchet::IdentityKey;
+use cryptarch::IdentityKey;
 use rand_core::TryRng as _;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;

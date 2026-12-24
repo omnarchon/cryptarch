@@ -7,7 +7,7 @@ cargo bench --all-features                 # everything (about 5 minutes)
 cargo bench --all-features -- session/     # just the session benchmarks
 ```
 
-The suite is `benches/pqratchet.rs` (Criterion 0.8, fixed seeds). Numbers
+The suite is `benches/cryptarch.rs` (Criterion 0.8, fixed seeds). Numbers
 depend heavily on the machine; treat the table below as a rough guide to
 *relative* costs, not as a promise.
 

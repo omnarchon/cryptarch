@@ -1,4 +1,4 @@
-# pqratchet bindings: Swift, Kotlin, C and WebAssembly
+# cryptarch bindings: Swift, Kotlin, C and WebAssembly
 
 **Experimental. Not audited. Do not use to protect real people yet.**
 
@@ -10,10 +10,10 @@ other v2 phases land. `API_VERSION` (1) is bumped on every breaking change.
 
 | Crate / folder | What it is | Tested by |
 |---|---|---|
-| `embed/` (`pqratchet-embed`) | The one facade every binding wraps: byte-oriented, thread-safe objects, stable error codes | `cargo test` (flow tests, RAM budget) |
-| `uniffi/` (`pqratchet-uniffi`) | Swift and Kotlin through [UniFFI](https://mozilla.github.io/uniffi-rs/) 0.33 | `swift/run.sh`, `kotlin/run.sh` |
-| `c/` (`pqratchet-c`) | C ABI with opaque handles; header `c/include/pqratchet.h` made by cbindgen | `c/run-test.sh` (ASan + LSan) |
-| `wasm/` (`pqratchet-wasm`) | npm package via wasm-bindgen, IndexedDB storage adapter, browser demo | `wasm/tests` (Node) |
+| `embed/` (`cryptarch-embed`) | The one facade every binding wraps: byte-oriented, thread-safe objects, stable error codes | `cargo test` (flow tests, RAM budget) |
+| `uniffi/` (`cryptarch-uniffi`) | Swift and Kotlin through [UniFFI](https://mozilla.github.io/uniffi-rs/) 0.33 | `swift/run.sh`, `kotlin/run.sh` |
+| `c/` (`cryptarch-c`) | C ABI with opaque handles; header `c/include/cryptarch.h` made by cbindgen | `c/run-test.sh` (ASan + LSan) |
+| `wasm/` (`cryptarch-wasm`) | npm package via wasm-bindgen, IndexedDB storage adapter, browser demo | `wasm/tests` (Node) |
 
 This is its own Cargo workspace, so the core crate's dependency tree,
 lints (`forbid(unsafe_code)`) and MSRV are untouched. The C crate is the
@@ -112,7 +112,7 @@ All commands run from `bindings/`.
 
 ```sh
 cargo test                                            # facade tests
-cargo test --release -p pqratchet-embed --test budget # RAM budget
+cargo test --release -p cryptarch-embed --test budget # RAM budget
 ./c/run-test.sh                                       # C, with sanitizers
 KOTLINC=... JNA_JAR=... ./kotlin/run.sh               # Kotlin on the JVM
 ./swift/run.sh                                        # Swift (macOS or Linux)
@@ -122,8 +122,8 @@ KOTLINC=... JNA_JAR=... ./kotlin/run.sh               # Kotlin on the JVM
 ### iOS and macOS apps
 
 `swift/build-xcframework.sh` (on a Mac with Xcode) builds
-`PQRatchetFFI.xcframework` for iOS, the iOS simulator and macOS, plus
-`PQRatchet.swift`. Add both to the app target (or wrap them in a Swift
+`CryptarchFFI.xcframework` for iOS, the iOS simulator and macOS, plus
+`Cryptarch.swift`. Add both to the app target (or wrap them in a Swift
 package with a `binaryTarget`).
 
 ### Android apps
@@ -133,11 +133,11 @@ Build the shared library per ABI with the Android NDK, for example with
 
 ```sh
 cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o app/src/main/jniLibs \
-  build -p pqratchet-uniffi --release
+  build -p cryptarch-uniffi --release
 ```
 
 then generate Kotlin from any one of the built libraries with
-`cargo run -p pqratchet-uniffi --features cli --bin uniffi-bindgen --
+`cargo run -p cryptarch-uniffi --features cli --bin uniffi-bindgen --
 generate --library <lib> --language kotlin --out-dir app/src/main/java`
 and add `net.java.dev.jna:jna:5.17.0@aar` to the app's dependencies.
 Android builds are not in CI yet.
@@ -167,7 +167,7 @@ open `/demo/`.
 |---|---|---|
 | Stack for a full hybrid handshake + PQ-ratchet chat | 192 KiB | 128 to 160 KiB |
 | Peak heap for the same, both parties | 384 KiB | about 270 KB |
-| `pqratchet_bg.wasm` | 480,000 bytes | 431 KB |
+| `cryptarch_bg.wasm` | 480,000 bytes | 431 KB |
 
 A hybrid prekey bundle is 10,378 bytes on the wire (ML-KEM-1024 and
 ML-DSA-65 keys and signatures); a short message is about 120 bytes.
@@ -175,8 +175,8 @@ ML-DSA-65 keys and signatures); a short message is about 120 bytes.
 ## Not done yet
 
 * Exposing the newer features: sealed sender (Phase 6; padding and cover
-  messages are exposed), key transparency (the `pqratchet-kt` crate) and
-  group chats (the `pqratchet-groups` crate). These are separate crates
+  messages are exposed), key transparency (the `cryptarch-kt` crate) and
+  group chats (the `cryptarch-groups` crate). These are separate crates
   with their own APIs and will get their own facades. Until then new core
   error variants surface as `Internal` and new wire kinds as
   `MessageKind.Other`, so the bindings keep building.

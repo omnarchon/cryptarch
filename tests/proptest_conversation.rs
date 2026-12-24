@@ -24,9 +24,9 @@
 #![allow(clippy::panic_in_result_fn)] // proptest bodies return Result and use assert!
 
 use chacha20::ChaCha20Rng;
-use pqratchet::handshake::{PreKeyOptions, PreKeySecrets};
-use pqratchet::ratchet::RatchetConfig;
-use pqratchet::{Error, IdentityKeyPair, Session, StorageKey};
+use cryptarch::handshake::{PreKeyOptions, PreKeySecrets};
+use cryptarch::ratchet::RatchetConfig;
+use cryptarch::{Error, IdentityKeyPair, Session, StorageKey};
 use proptest::prelude::*;
 use rand_core::SeedableRng;
 

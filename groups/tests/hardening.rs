@@ -12,12 +12,12 @@ mod common;
 
 use common::Member;
 use common::*;
+use cryptarch::{IdentityKey, IdentityKeyPair};
+use cryptarch_groups::*;
 use openmls::prelude::tls_codec::{Deserialize as _, Serialize as _};
 use openmls::prelude::*;
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_rust_crypto::OpenMlsRustCrypto;
-use pqratchet::{IdentityKey, IdentityKeyPair};
-use pqratchet_groups::*;
 
 const SUITE: GroupSuite = GroupSuite::XWingMlDsa44;
 
@@ -617,7 +617,7 @@ fn a_removed_member_can_rejoin_after_forgetting_the_group() {
 
 // ------------------------------------------------ fixes from the later review
 
-/// A key package made with plain OpenMLS, valid as a pqratchet credential
+/// A key package made with plain OpenMLS, valid as a cryptarch credential
 /// for 30 days, with an MLS lifetime of exactly `lifetime`.
 fn key_package_with(lifetime: Lifetime) -> (IdentityKeyPair, Vec<u8>) {
     let id = IdentityKeyPair::generate(&mut rng());

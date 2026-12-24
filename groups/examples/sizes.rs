@@ -1,4 +1,4 @@
-//! Measure group message sizes (SPEC §28.6): the two pqratchet-groups suites
+//! Measure group message sizes (SPEC §28.6): the two cryptarch-groups suites
 //! against a classical MLS baseline (X25519 + Ed25519, basic credential).
 //!
 //! `cargo run --release --example sizes -- 2 10 100`
@@ -7,12 +7,12 @@
 
 use std::time::Instant;
 
+use cryptarch::IdentityKeyPair;
+use cryptarch_groups::*;
 use openmls::prelude::tls_codec::{Deserialize as _, Serialize as _};
 use openmls::prelude::*;
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_rust_crypto::OpenMlsRustCrypto;
-use pqratchet::IdentityKeyPair;
-use pqratchet_groups::*;
 
 #[derive(Default, Debug)]
 struct Sizes {

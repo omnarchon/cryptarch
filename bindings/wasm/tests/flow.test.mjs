@@ -6,9 +6,9 @@ import { createRequire } from "node:module";
 import "fake-indexeddb/auto";
 import { readFileSync } from "node:fs";
 import { PqIndexedDbStore } from "../js/indexeddb-store.js";
-import * as web from "../pkg/pqratchet.js";
+import * as web from "../pkg/cryptarch.js";
 
-const pq = createRequire(import.meta.url)("../pkg-node/pqratchet.js");
+const pq = createRequire(import.meta.url)("../pkg-node/cryptarch.js");
 const { Identity, PreKeyStore, Session, MessageKind } = pq;
 const enc = (s) => new TextEncoder().encode(s);
 const dec = (b) => new TextDecoder().decode(b);
@@ -96,7 +96,7 @@ test("session options are checked strictly", () => {
 
 // Review L1: no plaintext left in Wasm linear memory after decrypt.
 test("decrypted plaintext is not left in Wasm memory", () => {
-  const exports = web.initSync({ module: readFileSync(new URL("../pkg/pqratchet_bg.wasm", import.meta.url)) });
+  const exports = web.initSync({ module: readFileSync(new URL("../pkg/cryptarch_bg.wasm", import.meta.url)) });
   const alice = web.Identity.generate(), bob = web.Identity.generate();
   const prekeys = new web.PreKeyStore(bob, 1);
   const upload = prekeys.upload(bob);

@@ -1,6 +1,6 @@
 # attack-harness
 
-Adversarial testing for `pqratchet`, kept outside the main crate (nothing here
+Adversarial testing for `cryptarch`, kept outside the main crate (nothing here
 is built by `cargo test` at the repo root). Run on 2026-12-20 against the
 `main` checkout; result: **no break of the library**, a few low-severity
 doc/limit mismatches, and several weaknesses in the *demo chat* only.

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run every pqratchet ProVerif scenario, 4 at a time. Needs proverif 2.05, cpp, python3.
+# Run every cryptarch ProVerif scenario, 4 at a time. Needs proverif 2.05, cpp, python3.
 # Results: ../results/<scenario>.txt (full output with attack traces) and ../results/summary.txt.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)

@@ -1,4 +1,4 @@
-//! Attacks on pqratchet-kt's verifier logic. Public API only.
+//! Attacks on cryptarch-kt's verifier logic. Public API only.
 //!
 //! Part 1: structural mutation batteries. Take an honest answer from the
 //! reference log, apply every structural mutation we can think of (drop,
@@ -14,9 +14,9 @@ use std::collections::BTreeMap;
 use std::fmt::Debug;
 
 use chacha20::ChaCha20Rng;
-use pqratchet::{IdentityKey, IdentityKeyPair};
-use pqratchet_kt::reference::ReferenceLog;
-use pqratchet_kt::{
+use cryptarch::{IdentityKey, IdentityKeyPair};
+use cryptarch_kt::reference::ReferenceLog;
+use cryptarch_kt::{
     Auditor, AuditResponse, ContactMonitor, ContactResponse, Error, Hash, Ladder, LadderStep, LogConfig,
     LogEntry, LogSigningKey, Monitor, MonitorResponse, ProvenEntry, SearchResponse, Verifier,
 };
@@ -201,27 +201,27 @@ pub fn ladder_mutants(name: &str, l: &Ladder) -> Vec<(String, Ladder)> {
 }
 
 pub fn proof_mutants(
-    p: &pqratchet_kt::CombinedProof,
-) -> Vec<(String, pqratchet_kt::CombinedProof)> {
-    let mut out: Vec<(String, pqratchet_kt::CombinedProof)> = Vec::new();
+    p: &cryptarch_kt::CombinedProof,
+) -> Vec<(String, cryptarch_kt::CombinedProof)> {
+    let mut out: Vec<(String, cryptarch_kt::CombinedProof)> = Vec::new();
     for (l, entries) in list_mutants("entries", &p.entries, |e| ProvenEntry { index: e.index + 1, ..e.clone() }, None) {
-        out.push((l, pqratchet_kt::CombinedProof { entries, ladders: p.ladders.clone() }));
+        out.push((l, cryptarch_kt::CombinedProof { entries, ladders: p.ladders.clone() }));
     }
     for (i, e) in p.entries.iter().enumerate() {
         for (l, m) in entry_mutants(&format!("entry[{i}]@{}", e.index), e) {
             let mut entries = p.entries.clone();
             entries[i] = m;
-            out.push((l, pqratchet_kt::CombinedProof { entries, ladders: p.ladders.clone() }));
+            out.push((l, cryptarch_kt::CombinedProof { entries, ladders: p.ladders.clone() }));
         }
     }
     for (l, ladders) in list_mutants("ladders", &p.ladders, |x| Ladder { index: x.index + 1, ..x.clone() }, None) {
-        out.push((l, pqratchet_kt::CombinedProof { entries: p.entries.clone(), ladders }));
+        out.push((l, cryptarch_kt::CombinedProof { entries: p.entries.clone(), ladders }));
     }
     for (i, lad) in p.ladders.iter().enumerate() {
         for (l, m) in ladder_mutants(&format!("ladder[{i}]@{}k{}", lad.index, lad.kind), lad) {
             let mut ladders = p.ladders.clone();
             ladders[i] = m;
-            out.push((l, pqratchet_kt::CombinedProof { entries: p.entries.clone(), ladders }));
+            out.push((l, cryptarch_kt::CombinedProof { entries: p.entries.clone(), ladders }));
         }
     }
     out
@@ -297,7 +297,7 @@ fn search_battery(rmw: u64, known: u64, label: &str, label_in_answer: &str) -> T
         // follow to `known` by asking the log for the head at that size: use head_at
         let _ = r;
         let head = w.log.head_at(known).expect("head").clone();
-        pre.update_head(&pqratchet_kt::HeadUpdate { head, consistency: vec![] }).expect("first head");
+        pre.update_head(&cryptarch_kt::HeadUpdate { head, consistency: vec![] }).expect("first head");
     }
     let resp = w.log.search(label_in_answer.as_bytes(), pre.known_size()).expect("search");
     let l = label.to_string();

@@ -17,9 +17,9 @@
 use std::time::Instant;
 
 use chacha20::ChaCha20Rng;
-use pqratchet::IdentityKeyPair;
-use pqratchet_kt::reference::ReferenceLog;
-use pqratchet_kt::{
+use cryptarch::IdentityKeyPair;
+use cryptarch_kt::reference::ReferenceLog;
+use cryptarch_kt::{
     AuditResponse, ContactRequest, ContactResponse, Error, GossipHead, KeyTransition, LogEntry, LogKeys, LogSigningKey,
     MAX_AUDIT_LEN, MAX_ENTRIES, MAX_GOSSIP_TRANSITIONS, MAX_HEAD_LEN, MAX_LABEL_LEN, MAX_LIST, MAX_MESSAGE_LEN,
     MAX_PROOF_ITEMS, MAX_REQUEST_LEN, Monitor, MonitorRequest, MonitorResponse, SearchResponse, TreeHead, WIRE_VERSION,

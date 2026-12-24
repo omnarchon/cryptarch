@@ -18,7 +18,7 @@ for i in 1 2 3; do echo "alice-msg-$i" > alice.in; sleep 0.6; done
 for i in 1 2 3; do echo "bob-msg-$i" > bob.in; sleep 0.6; done
 echo "alice-msg-4" > alice.in; sleep 0.6
 echo "bob-msg-4" > bob.in; sleep 0.8
-echo "---- BOB sees:"; grep -v "^pqratchet\|safety number\|compare it" bob.out
-echo "---- ALICE sees:"; grep -v "^pqratchet\|safety number\|compare it" alice.out
+echo "---- BOB sees:"; grep -v "^cryptarch\|safety number\|compare it" bob.out
+echo "---- ALICE sees:"; grep -v "^cryptarch\|safety number\|compare it" alice.out
 echo "---- alive: bob=$(kill -0 $BOB 2>/dev/null && echo yes || echo NO) alice=$(kill -0 $ALICE 2>/dev/null && echo yes || echo NO)"
 kill $ALICE $BOB $PROXY 2>/dev/null; sleep 0.5; pkill -f "mitm.py" 2>/dev/null; true

@@ -1,11 +1,11 @@
 #![no_main]
-//! The language-binding facade (`pqratchet-embed`, which the C, Kotlin,
+//! The language-binding facade (`cryptarch-embed`, which the C, Kotlin,
 //! Swift and JavaScript bindings wrap) on arbitrary bytes: every function
 //! that takes wire bytes or a saved blob. Must never panic, and a refused
 //! message must leave a live session unchanged (the genuine one still works).
 
+use cryptarch_embed as pq;
 use libfuzzer_sys::fuzz_target;
-use pqratchet_embed as pq;
 use std::sync::{Arc, OnceLock};
 use zeroize::Zeroizing;
 

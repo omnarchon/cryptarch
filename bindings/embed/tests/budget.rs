@@ -7,7 +7,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use pqratchet_embed::*;
+use cryptarch_embed::*;
 use zeroize::Zeroizing;
 
 /// Stack for the whole flow, in a thread of exactly this size. Measured

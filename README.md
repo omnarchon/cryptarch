@@ -1,4 +1,4 @@
-# pqratchet
+# cryptarch
 
 > **⚠️ Experimental. Not audited. Do not use to protect real people yet.**
 
@@ -18,7 +18,7 @@ protection. It glues together well-known, already-reviewed crypto crates
 | M4 PQ ratchet | Triple Ratchet: SPQR with ML-KEM-768 chunks mixed into every message key (feature `experimental-spqr`, **experimental**) | ✅ done (deviations D6–D8 in SPEC §21) |
 | M5 Hardening | Constant-time audit and dudect timing checks, complete API docs, benchmarks, cargo-deny / cargo-audit clean, `0.1.0-alpha` | ✅ done (release not yet tagged or published) |
 | v2 Phase 1 Hybrid identities | Ed25519 + ML-DSA-65 identities (RFC 10073 composite signatures), handshake transcript binding, optional initiator signature, wire format v2, migration by cross-signing, downgrade protection (SPEC §26) | 🚧 built and tested, not reviewed |
-| v2 Phase 5 PQ groups | Separate crate [`pqratchet-groups`](groups/): MLS via OpenMLS with the hybrid X-Wing (X25519 + ML-KEM-768) + ML-DSA suite, hybrid identities as credentials, checked on every change (SPEC §28) | 🚧 built and tested, not reviewed; Audit B to come |
+| v2 Phase 5 PQ groups | Separate crate [`cryptarch-groups`](groups/): MLS via OpenMLS with the hybrid X-Wing (X25519 + ML-KEM-768) + ML-DSA suite, hybrid identities as credentials, checked on every change (SPEC §28) | 🚧 built and tested, not reviewed; Audit B to come |
 | v2 Phase 6 Less metadata | Padding to size buckets (on by default for hybrid identities), cover messages, post-quantum sealed-sender envelopes; what stays visible is in `docs/METADATA.md` (SPEC §29) | 🚧 built and tested, not reviewed |
 
 `0.1.0-alpha` is the first release. It is **experimental**: the wire and
@@ -67,8 +67,8 @@ For a scripted run with lost, late and tampered messages:
 ## Example
 
 ```rust
-use pqratchet::{IdentityKeyPair, Session, StorageKey, wire};
-use pqratchet::handshake::{PreKeyOptions, PreKeySecrets};
+use cryptarch::{IdentityKeyPair, Session, StorageKey, wire};
+use cryptarch::handshake::{PreKeyOptions, PreKeySecrets};
 # let mut rng = rand_core::UnwrapErr(getrandom::SysRng);
 
 let alice_id = IdentityKeyPair::generate(&mut rng);
@@ -97,7 +97,7 @@ let key = StorageKey::generate(&mut rng);
 let saved = alice.export_encrypted(&key, &mut rng)?;
 let alice = Session::import_encrypted(&key, &saved, &mut rng)?;
 # let _ = alice;
-# Ok::<(), pqratchet::Error>(())
+# Ok::<(), cryptarch::Error>(())
 ```
 
 See `examples/chat.rs`, `examples/two_party_chat.rs` and
@@ -135,8 +135,8 @@ redacted `Debug`.
 
 ```toml
 [dependencies]
-pqratchet = "=0.1.0-alpha"            # pin exactly: pre-1.0 releases may break
-# pqratchet = { version = "=0.1.0-alpha", features = ["experimental-spqr"] }
+cryptarch = "=0.1.0-alpha"            # pin exactly: pre-1.0 releases may break
+# cryptarch = { version = "=0.1.0-alpha", features = ["experimental-spqr"] }
 ```
 
 ## Performance

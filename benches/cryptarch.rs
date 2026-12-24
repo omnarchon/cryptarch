@@ -9,11 +9,11 @@ use core::hint::black_box;
 
 use chacha20::ChaCha20Rng;
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use pqratchet::handshake::{self, PreKeyOptions, PreKeySecrets};
-use pqratchet::primitives::aead::{Aead, ChaCha20Poly1305};
-use pqratchet::primitives::kem::{mlkem768, mlkem1024};
-use pqratchet::primitives::{dh, sign};
-use pqratchet::{IdentityKeyPair, Session, StorageKey, wire};
+use cryptarch::handshake::{self, PreKeyOptions, PreKeySecrets};
+use cryptarch::primitives::aead::{Aead, ChaCha20Poly1305};
+use cryptarch::primitives::kem::{mlkem768, mlkem1024};
+use cryptarch::primitives::{dh, sign};
+use cryptarch::{IdentityKeyPair, Session, StorageKey, wire};
 use rand_core::SeedableRng;
 
 fn rng() -> ChaCha20Rng {

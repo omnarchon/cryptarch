@@ -14,7 +14,7 @@ confidence-threshold = 0.9
 # libcrux-secrets (via libcrux-ml-dsa) has a build dependency on
 # crabgrind -> bindgen -> clang-sys -> libloading (ISC) that is only enabled
 # under `cfg(valgrind_ct_test)`, Cryspen's own Valgrind timing tests. It is
-# never compiled into pqratchet. ISC is permissive. Review if that changes.
+# never compiled into cryptarch. ISC is permissive. Review if that changes.
 exceptions = [{ crate = "libloading", allow = ["ISC"] }]
 
 [bans]

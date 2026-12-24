@@ -1,4 +1,4 @@
-(* pqratchet v2: PQXDH with hybrid Ed25519 + ML-DSA-65 identities (SPEC §26),
+(* cryptarch v2: PQXDH with hybrid Ed25519 + ML-DSA-65 identities (SPEC §26),
    first message + Bob's reply. Preprocess with cpp -P and one scenario macro
    (see run_v2.sh). Kept separate from the v1 model (pqxdh.pvm), and built on
    its terminating structure (10 Dec 2026): no DH equation (pub / dhs / dhA /

@@ -13,9 +13,9 @@
 #![cfg(feature = "test-util")]
 
 use chacha20::ChaCha20Rng;
-use pqratchet::{IdentityKey, IdentityKeyPair};
-use pqratchet_kt::reference::ReferenceLog;
-use pqratchet_kt::{DEFAULT_MAX_HEAD_LAG_MS, Error, LogConfig, LogSigningKey, Monitor, SearchResponse, Verifier};
+use cryptarch::{IdentityKey, IdentityKeyPair};
+use cryptarch_kt::reference::ReferenceLog;
+use cryptarch_kt::{DEFAULT_MAX_HEAD_LAG_MS, Error, LogConfig, LogSigningKey, Monitor, SearchResponse, Verifier};
 use rand_core::SeedableRng;
 
 const T0: u64 = 1_800_000_000_000;

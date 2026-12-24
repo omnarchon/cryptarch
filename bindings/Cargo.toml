@@ -1,4 +1,4 @@
-# Language bindings for pqratchet (roadmap Phase 7). A separate workspace so
+# Language bindings for cryptarch (roadmap Phase 7). A separate workspace so
 # the core crate's dependency tree, lints and MSRV stay untouched.
 [workspace]
 resolver = "3"
@@ -9,12 +9,12 @@ version = "0.1.0-alpha"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0 OR MIT"
-repository = "https://github.com/kya-chahiye/pqratchet"
+repository = "https://github.com/kya-chahiye/cryptarch"
 publish = false
 
 [workspace.dependencies]
-pqratchet = { path = "..", features = ["experimental-spqr"] }
-pqratchet-embed = { path = "embed" }
+cryptarch = { path = "..", features = ["experimental-spqr"] }
+cryptarch-embed = { path = "embed" }
 uniffi = "0.33.0"
 wasm-bindgen = "=0.2.130"
 js-sys = "0.3.107"

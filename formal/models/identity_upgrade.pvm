@@ -1,4 +1,4 @@
-(* pqratchet v2: identity upgrade (SPEC §26.6), IdentityUpgrade::verify_from.
+(* cryptarch v2: identity upgrade (SPEC §26.6), IdentityUpgrade::verify_from.
    The pin check of §26.8 (check_identity, its Downgrade branches) is
    modelled in identity_pin.pvm.
    Preprocess with cpp -P and at most one of SC_EDBROKEN / SC_MLDSABROKEN

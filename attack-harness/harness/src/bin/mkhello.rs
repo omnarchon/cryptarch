@@ -1,5 +1,5 @@
 use chacha20::ChaCha20Rng;
-use pqratchet::IdentityKeyPair;
+use cryptarch::IdentityKeyPair;
 use rand_core::SeedableRng;
 fn main() {
     let mut r = ChaCha20Rng::from_seed([77; 32]);

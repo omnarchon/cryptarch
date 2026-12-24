@@ -23,7 +23,7 @@
 //!
 //! The listener plays the part of the key server too: it hands each new
 //! connection a prekey bundle with fresh one-time prekeys. Everything that
-//! crosses the socket is in the versioned `pqratchet::wire` format.
+//! crosses the socket is in the versioned `cryptarch::wire` format.
 //!
 //! **Demo only.** HELLO is only a claim, so the listener makes the connector
 //! sign a fresh challenge (`Purpose::ConnectionChallenge`) before it creates
@@ -46,10 +46,10 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Instant;
 
-use pqratchet::handshake::{PreKeyBundle, PreKeyOptions, PreKeySecrets};
-use pqratchet::keys::Purpose;
-use pqratchet::wire;
-use pqratchet::{Error, IdentityKey, IdentityKeyPair, Session, StorageKey};
+use cryptarch::handshake::{PreKeyBundle, PreKeyOptions, PreKeySecrets};
+use cryptarch::keys::Purpose;
+use cryptarch::wire;
+use cryptarch::{Error, IdentityKey, IdentityKeyPair, Session, StorageKey};
 
 type Rng = rand_core::UnwrapErr<getrandom::SysRng>;
 type BoxResult<T> = Result<T, Box<dyn core::error::Error>>;
@@ -147,7 +147,7 @@ impl Store {
 
     fn session_path(&self, peer: &IdentityKey) -> PathBuf {
         // Hybrid identities are 1985 bytes: name the file after a hash of the key.
-        let name = pqratchet::primitives::hash::sha256(&[&peer.to_bytes()]);
+        let name = cryptarch::primitives::hash::sha256(&[&peer.to_bytes()]);
         self.dir.join("sessions").join(format!("{}.bin", hex::encode(name)))
     }
 
@@ -608,7 +608,7 @@ fn main() {
         eprintln!("name must be letters, digits, - or _");
         std::process::exit(2);
     }
-    println!("pqratchet chat demo — EXPERIMENTAL, NOT AUDITED, do not use to protect real people");
+    println!("cryptarch chat demo — EXPERIMENTAL, NOT AUDITED, do not use to protect real people");
     let result = Store::open(&dir.join(name)).and_then(|store| match mode {
         "listen" => listen(&store, &addr),
         "connect" => connect(&store, &addr, pq),

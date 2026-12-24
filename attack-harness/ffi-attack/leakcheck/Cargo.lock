@@ -360,8 +360,8 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 name = "ffi-leakcheck"
 version = "0.0.0"
 dependencies = [
- "pqratchet-c",
- "pqratchet-embed",
+ "cryptarch-c",
+ "cryptarch-embed",
  "uniffi",
  "zeroize",
 ]
@@ -635,7 +635,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "pqratchet"
+name = "cryptarch"
 version = "0.1.0-alpha"
 dependencies = [
  "chacha20poly1305",
@@ -653,19 +653,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "pqratchet-c"
+name = "cryptarch-c"
 version = "0.1.0-alpha"
 dependencies = [
- "pqratchet-embed",
+ "cryptarch-embed",
  "zeroize",
 ]
 
 [[package]]
-name = "pqratchet-embed"
+name = "cryptarch-embed"
 version = "0.1.0-alpha"
 dependencies = [
  "getrandom",
- "pqratchet",
+ "cryptarch",
  "rand_core",
  "subtle",
  "uniffi",

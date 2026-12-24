@@ -16,9 +16,9 @@
 //! is signed by the recipient's hybrid (Ed25519 + ML-DSA-65) identity.
 //!
 //! ```
-//! use pqratchet::{IdentityKeyPair, Padding, Session, sealed};
-//! use pqratchet::handshake::{PreKeyOptions, PreKeySecrets};
-//! use pqratchet::session::SessionOptions;
+//! use cryptarch::{IdentityKeyPair, Padding, Session, sealed};
+//! use cryptarch::handshake::{PreKeyOptions, PreKeySecrets};
+//! use cryptarch::session::SessionOptions;
 //! # let mut rng = rand_core::UnwrapErr(getrandom::SysRng);
 //!
 //! let alice_id = IdentityKeyPair::generate(&mut rng);
@@ -46,8 +46,8 @@
 //! let sealed::Opened::Message(m) = sealed::open(&bob_sealed, &envelope, now)? else { unreachable!() };
 //! let (mut bob, text) =
 //!     Session::accept_sealed(&bob_id, &mut bob_prekeys, &m, &SessionOptions::default(), &mut rng)?;
-//! assert_eq!(text, pqratchet::Received::Message(b"hi Bob".to_vec()));
-//! # Ok::<(), pqratchet::Error>(())
+//! assert_eq!(text, cryptarch::Received::Message(b"hi Bob".to_vec()));
+//! # Ok::<(), cryptarch::Error>(())
 //! ```
 //!
 //! **What authenticates the sender.** The envelope itself does not: anyone
@@ -93,10 +93,10 @@ use crate::storage::{self, StorageKey};
 use crate::wire::{self, Kind};
 
 /// HKDF info prefix for an envelope key (SPEC §29.6).
-pub const INFO: &[u8] = b"pqratchet_v2_SealedSender_X25519_ML-KEM-768";
+pub const INFO: &[u8] = b"cryptarch_v2_SealedSender_X25519_ML-KEM-768";
 
 /// Label hashed with an identity key to make its [`SenderId`].
-const SENDER_ID_LABEL: &[u8] = b"pqratchet_v2_SenderId";
+const SENDER_ID_LABEL: &[u8] = b"cryptarch_v2_SenderId";
 
 /// Largest message (a wire message from a [`crate::Session`]) that can be
 /// sealed: the largest ratchet ciphertext plus room for any prekey message
@@ -140,7 +140,7 @@ pub const OPEN_GRACE: u64 = 30 * 24 * 3600;
 
 /// A short, fixed-size name for an identity key, carried inside sealed
 /// envelopes so the recipient knows which session a message belongs to:
-/// `SHA-256("pqratchet_v2_SenderId" || Enc(IK))`.
+/// `SHA-256("cryptarch_v2_SenderId" || Enc(IK))`.
 ///
 /// Public information (anyone with the identity key can compute it), but
 /// only the recipient ever sees it in an envelope.

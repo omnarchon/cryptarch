@@ -51,12 +51,12 @@ fn converter_round_trips_and_lengths_are_exact() {
 
 // ---- scaffolding fuzz: every function that takes foreign bytes ----
 unsafe extern "C" {
-    fn uniffi_pqratchet_embed_fn_func_message_kind(bytes: RustBuffer, st: *mut RustCallStatus) -> RustBuffer;
-    fn uniffi_pqratchet_embed_fn_constructor_session_import_encrypted(
+    fn uniffi_cryptarch_embed_fn_func_message_kind(bytes: RustBuffer, st: *mut RustCallStatus) -> RustBuffer;
+    fn uniffi_cryptarch_embed_fn_constructor_session_import_encrypted(
         key: RustBuffer, blob: RustBuffer, marker: RustBuffer, st: *mut RustCallStatus) -> *const std::ffi::c_void;
-    fn uniffi_pqratchet_embed_fn_constructor_identity_import_encrypted(
+    fn uniffi_cryptarch_embed_fn_constructor_identity_import_encrypted(
         key: RustBuffer, blob: RustBuffer, st: *mut RustCallStatus) -> *const std::ffi::c_void;
-    fn uniffi_pqratchet_embed_fn_func_safety_number(a: RustBuffer, b: RustBuffer, st: *mut RustCallStatus) -> RustBuffer;
+    fn uniffi_cryptarch_embed_fn_func_safety_number(a: RustBuffer, b: RustBuffer, st: *mut RustCallStatus) -> RustBuffer;
 }
 
 struct Rng(u64);
@@ -77,7 +77,7 @@ fn malformed_lowered_arguments_are_reported_by_uniffi_not_ub() {
     // A foreign side that sends a buffer which is not a valid lowered argument (the generated
     // Swift/Kotlin code never does) gets UniFFI's status 2 ("unexpected error"), not UB.
     let mut st = RustCallStatus::default();
-    let out = unsafe { uniffi_pqratchet_embed_fn_func_message_kind(RustBuffer::from_vec(vec![0xff, 0xff]), &mut st) };
+    let out = unsafe { uniffi_cryptarch_embed_fn_func_message_kind(RustBuffer::from_vec(vec![0xff, 0xff]), &mut st) };
     drop(out);
     let code = st.code as i32;
     println!("  malformed lowered argument -> status {code}");
@@ -97,12 +97,12 @@ fn scaffolding_functions_survive_hostile_values() {
         if c != 0 { let eb = std::mem::take(&mut st.error_buf); drop(std::mem::ManuallyDrop::into_inner(eb)); }
     };
     for _ in 0..6000 {
-        call("message_kind", &mut |st| unsafe { drop(uniffi_pqratchet_embed_fn_func_message_kind(lowv(&hostile(&mut r)), st)); });
-        call("safety_number", &mut |st| unsafe { drop(uniffi_pqratchet_embed_fn_func_safety_number(lowv(&hostile(&mut r)), lowv(&hostile(&mut r)), st)); });
-        call("identity_import", &mut |st| unsafe { let _ = uniffi_pqratchet_embed_fn_constructor_identity_import_encrypted(lowv(&hostile(&mut r)), lowv(&hostile(&mut r)), st); });
+        call("message_kind", &mut |st| unsafe { drop(uniffi_cryptarch_embed_fn_func_message_kind(lowv(&hostile(&mut r)), st)); });
+        call("safety_number", &mut |st| unsafe { drop(uniffi_cryptarch_embed_fn_func_safety_number(lowv(&hostile(&mut r)), lowv(&hostile(&mut r)), st)); });
+        call("identity_import", &mut |st| unsafe { let _ = uniffi_cryptarch_embed_fn_constructor_identity_import_encrypted(lowv(&hostile(&mut r)), lowv(&hostile(&mut r)), st); });
         call("session_import", &mut |st| unsafe {
             let m = hostile(&mut r);
-            let _ = uniffi_pqratchet_embed_fn_constructor_session_import_encrypted(lowv(&hostile(&mut r)), lowv(&hostile(&mut r)), lowopt(if r.n() % 2 == 0 { None } else { Some(&m) }), st);
+            let _ = uniffi_cryptarch_embed_fn_constructor_session_import_encrypted(lowv(&hostile(&mut r)), lowv(&hostile(&mut r)), lowopt(if r.n() % 2 == 0 { None } else { Some(&m) }), st);
         });
     }
     println!("  status counts: ok={} error={} panic={} other={}", counts[0], counts[1], counts[2], counts[3]);

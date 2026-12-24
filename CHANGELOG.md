@@ -6,6 +6,30 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Renamed: pqratchet is now Cryptarch (breaking, alpha)
+- The project, every crate (`cryptarch`, `cryptarch-kt`, `cryptarch-groups`,
+  `cryptarch-embed`, `cryptarch-uniffi`, `cryptarch-c`, `cryptarch-wasm`), the C
+  header (`cryptarch.h`, `cryptarch_*` symbols), the Swift/Kotlin module
+  (`CryptarchFFI`) and the repository name were changed. The `repository`
+  URLs in the manifests follow the rename; point them at the real
+  repository when it is renamed.
+- **Wire and storage break.** The name is part of every domain-separation label
+  fed to HKDF and hashes, in the core crate, key transparency and groups (for
+  example `cryptarch_v2_Transcript`, `cryptarch_DoubleRatchet_RootKey`,
+  `cryptarch_Storage_v1`, `cryptarch_kt_v3_TreeHead`). Renaming them
+  changes all derived keys, handshake ids, safety numbers and saved state:
+  builds from before the rename cannot talk to builds after it, and old
+  exported sessions will not import. Nothing was published, so no migration
+  is provided.
+- The known-answer vectors were recomputed: the Double Ratchet and PQ ratchet
+  KDF files with the Python generators (`tests/vectors/gen_ratchet_kdf.py`,
+  `gen_pq_kdf.py`), the safety numbers with `gen_safety_number*.py`, and the
+  key-transparency values with `kt/vectors/check_vectors.py`. The
+  self-generated regression snapshots (`pqxdh_regression.txt`,
+  `ratchet_regression.txt`, `session_regression.txt`,
+  `pq_ratchet_regression.txt`) were refreshed from the new code.
+- History below this entry keeps the old name.
+
 ### Breaking changes decided from the AI pre-audit
 - **`Group::add` now takes the identities you meant** (`add(client, key_packages, expected)`); it is
   what `add_expecting` was, and `add_expecting` is gone. The old behaviour (add whoever the key

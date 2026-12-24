@@ -1,6 +1,6 @@
 # kt-attack
 
-Attacks on the logic of `pqratchet-kt` (public API only; uses the `test-util` reference log).
+Attacks on the logic of `cryptarch-kt` (public API only; uses the `test-util` reference log).
 
     RUSTFLAGS= cargo run --release -- all        # or: search | consistency | monitor | semantic | timestamps | extremes
     cargo run --release --bin amp                # decode/verify cost of maximum-size junk answers

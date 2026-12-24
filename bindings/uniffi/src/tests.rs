@@ -48,7 +48,7 @@ fn bytes_left_after_foreign_free<T: uniffi::Lower<UniFfiTag, FfiType = uniffi::R
     FREED.store(false, Ordering::SeqCst);
     let mut status = uniffi::RustCallStatus::default();
     // SAFETY: `buf` came from Rust and is freed exactly once.
-    unsafe { crate::ffi_pqratchet_embed_rustbuffer_free(buf, &mut status) };
+    unsafe { crate::ffi_cryptarch_embed_rustbuffer_free(buf, &mut status) };
     WATCHED.store(0, Ordering::SeqCst);
     assert!(FREED.load(Ordering::SeqCst), "the watched buffer was not freed");
     LEFT_NONZERO.load(Ordering::SeqCst)

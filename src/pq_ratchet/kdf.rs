@@ -15,13 +15,13 @@ use crate::ratchet::AeadKey;
 const HASH: kdf::Hash = kdf::Hash::Sha256;
 
 /// `SPQR_PROTOCOL_INFO` [DR §7.2].
-pub(crate) const SPQR_INFO: &[u8] = b"pqratchet_SPQR_v1_ML-KEM-768_SHA-256";
+pub(crate) const SPQR_INFO: &[u8] = b"cryptarch_SPQR_v1_ML-KEM-768_SHA-256";
 /// `PROTOCOL_INFO` of the ML-KEM braid [Braid §2].
-pub(crate) const BRAID_INFO: &[u8] = b"pqratchet_MLKEM768_SHA-256";
+pub(crate) const BRAID_INFO: &[u8] = b"cryptarch_MLKEM768_SHA-256";
 /// `TR_PROTOCOL_INFO` [DR §7.2].
-pub(crate) const TR_INFO: &[u8] = b"pqratchet_TripleRatchet_v1";
+pub(crate) const TR_INFO: &[u8] = b"cryptarch_TripleRatchet_v1";
 /// Splits the PQXDH secret into `SK_ec` and `SK_scka` [DR §7.1].
-pub(crate) const SPLIT_INFO: &[u8] = b"pqratchet_TripleRatchet_v1_SplitSecret";
+pub(crate) const SPLIT_INFO: &[u8] = b"cryptarch_TripleRatchet_v1_SplitSecret";
 
 fn info(parts: &[&[u8]]) -> Vec<u8> {
     parts.concat()

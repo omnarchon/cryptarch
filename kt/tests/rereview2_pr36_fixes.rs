@@ -1,7 +1,7 @@
 //! Tests for the fixes from the second PR 36 re-review.
 
 use chacha20::ChaCha20Rng;
-use pqratchet_kt::{
+use cryptarch_kt::{
     Error, ErrorKind, KeyTransition, LogConfig, LogKeys, LogPublicKey, LogSigningKey, MAX_REPLACED_KEYS, Verifier,
 };
 use rand_core::SeedableRng;
@@ -145,7 +145,7 @@ fn fix_proves_out_of_range_checks_from_id() {
     let k0 = LogSigningKey::generate(&mut r);
     let k1 = LogSigningKey::generate(&mut r);
     let other = LogSigningKey::generate(&mut r);
-    let other_pair = pqratchet::IdentityKeyPair::from_secret_bytes(&other.to_secret_bytes()[8..]).expect("pair");
+    let other_pair = cryptarch::IdentityKeyPair::from_secret_bytes(&other.to_secret_bytes()[8..]).expect("pair");
     // `other` and k1 sign a transition that names k0 as the retiring key.
     let mut t = k0.transition_to(&k1, 50, &mut r).expect("t");
     let body = KeyTransition::tbs(k0.public().id(), 50, k1.public());
@@ -154,7 +154,7 @@ fn fix_proves_out_of_range_checks_from_id() {
     let head0 = k0.sign_head(60, &[6; 32], &mut r).expect("h");
     let mut head = head0.clone();
     head.signature =
-        other_pair.sign_tree_head(&pqratchet_kt::TreeHead::tbs(60, &head0.root, &head0.key_id), &mut r).expect("sig");
+        other_pair.sign_tree_head(&cryptarch_kt::TreeHead::tbs(60, &head0.root, &head0.key_id), &mut r).expect("sig");
     // Every signature verifies under `other`, but `other` is not k0.
     assert!(!t.proves_out_of_range(other.public(), &head));
 }
@@ -176,7 +176,7 @@ fn fix_second_rescue_pin_after_full_history() {
     let mut r = rng(56);
     let k0 = LogSigningKey::generate(&mut r);
     let mut keys = LogKeys::new(k0.public().clone());
-    chain(&mut keys, &k0, 10, pqratchet_kt::MAX_LOG_KEYS - 1, &mut r);
+    chain(&mut keys, &k0, 10, cryptarch_kt::MAX_LOG_KEYS - 1, &mut r);
     let rescue1 = LogSigningKey::generate(&mut r);
     keys.pin(10, rescue1.public().clone()).expect("first rescue pin");
     chain(&mut keys, &rescue1, 500, 2, &mut r);
@@ -186,7 +186,7 @@ fn fix_second_rescue_pin_after_full_history() {
     let rescue2 = LogSigningKey::generate(&mut r);
     keys.pin(500, rescue2.public().clone()).expect("second rescue pin");
     assert_eq!(keys.current(), rescue2.public());
-    assert_eq!(keys.replaced().count(), pqratchet_kt::MAX_LOG_KEYS + 1);
+    assert_eq!(keys.replaced().count(), cryptarch_kt::MAX_LOG_KEYS + 1);
 
     let pins = [(10u64, rescue1.public().clone()), (500u64, rescue2.public().clone())];
     let restored = LogKeys::restore(k0.public().clone(), &pins, &retired, &stored).expect("restore");

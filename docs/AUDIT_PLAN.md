@@ -2,7 +2,7 @@
 
 No test suite can prove that a cryptographic library is unhackable. This
 plan lists what has been checked automatically and what still needs
-independent human review before anyone relies on pqratchet.
+independent human review before anyone relies on cryptarch.
 
 The phased plan that schedules this work, with exit criteria and the
 decisions it needs, is [`ASSURANCE_ROADMAP.md`](ASSURANCE_ROADMAP.md).

@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
-pqratchet = { path = "../..", features = ["experimental-spqr"] }
+cryptarch = { path = "../..", features = ["experimental-spqr"] }
 chacha20 = { version = "0.10.2", default-features = false, features = ["rng"] }
 rand_core = { version = "0.10.1", default-features = false }
 

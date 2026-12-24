@@ -1,12 +1,12 @@
 #![no_main]
-//! Group messaging (`pqratchet-groups`, on OpenMLS) on arbitrary bytes: a
+//! Group messaging (`cryptarch-groups`, on OpenMLS) on arbitrary bytes: a
 //! member processing a message, someone joining from a Welcome, and a
 //! member adding a key package. Must never panic, and refused input must
 //! leave the group usable (the genuine next message still decrypts).
 
+use cryptarch::IdentityKeyPair;
+use cryptarch_groups::{Group, GroupClient, GroupEvent, GroupSuite};
 use libfuzzer_sys::fuzz_target;
-use pqratchet::IdentityKeyPair;
-use pqratchet_groups::{Group, GroupClient, GroupEvent, GroupSuite};
 use std::sync::{Mutex, OnceLock};
 
 struct Fixture {

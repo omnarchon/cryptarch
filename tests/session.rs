@@ -2,10 +2,10 @@
 //! prekey-message resending, encrypted save / restore, and safety numbers.
 
 use chacha20::ChaCha20Rng;
-use pqratchet::handshake::{PreKeyOptions, PreKeySecrets, PreKeyUpload};
-use pqratchet::session::SessionOptions;
-use pqratchet::wire::{self, Kind};
-use pqratchet::{Error, IdentityKey, IdentityKeyPair, Padding, SafetyNumber, Session, StorageKey};
+use cryptarch::handshake::{PreKeyOptions, PreKeySecrets, PreKeyUpload};
+use cryptarch::session::SessionOptions;
+use cryptarch::wire::{self, Kind};
+use cryptarch::{Error, IdentityKey, IdentityKeyPair, Padding, SafetyNumber, Session, StorageKey};
 use rand_core::{Rng, SeedableRng};
 
 /// A classic (v1, Ed25519-only) identity: the v1 wire layout and
@@ -373,7 +373,7 @@ fn session_wire_regression_vector() {
 
 mod sha2_digest {
     pub(super) fn digest(x: &[u8]) -> String {
-        hex::encode(pqratchet::primitives::hash::sha256(&[x]))
+        hex::encode(cryptarch::primitives::hash::sha256(&[x]))
     }
 }
 
@@ -381,7 +381,7 @@ mod sha2_digest {
 /// otherwise leak the message.
 #[test]
 fn received_debug_does_not_show_the_plaintext() {
-    use pqratchet::session::Received;
+    use cryptarch::session::Received;
     let shown = format!("{:?}", Received::Message(b"a very secret message".to_vec()));
     assert!(!shown.contains("secret"), "plaintext leaked into Debug output: {shown}");
     assert!(shown.contains("21 bytes"), "{shown}");

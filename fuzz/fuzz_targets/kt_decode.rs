@@ -1,17 +1,17 @@
 #![no_main]
-//! Key-transparency decoders (pqratchet-kt, SPEC §27.6) must never panic
+//! Key-transparency decoders (cryptarch-kt, SPEC §27.6) must never panic
 //! on arbitrary bytes, and whatever decodes must re-encode to the same
 //! bytes.
 
 use std::sync::OnceLock;
 
 use chacha20::ChaCha20Rng;
-use libfuzzer_sys::fuzz_target;
-use pqratchet_kt::{
+use cryptarch_kt::{
     AuditResponse, Auditor, AuditorPublicKey, AuditorSigningKey, AuditorTreeHead, ContactMonitor, ContactRequest,
     ContactResponse, GossipHead, KeyTransition, LogConfig, LogKeys, LogSigningKey, Monitor, MonitorRequest,
     MonitorResponse, SearchResponse, TreeHead,
 };
+use libfuzzer_sys::fuzz_target;
 use rand_core::SeedableRng;
 
 fn log_keys() -> &'static LogKeys {

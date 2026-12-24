@@ -1,6 +1,6 @@
 [package]
-name = "pqratchet-uniffi"
-description = "Swift and Kotlin bindings for pqratchet, generated with UniFFI."
+name = "cryptarch-uniffi"
+description = "Swift and Kotlin bindings for cryptarch, generated with UniFFI."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [lib]
-name = "pqratchet_uniffi"
+name = "cryptarch_uniffi"
 # cdylib for Kotlin/JNA and Swift on macOS/Linux; staticlib for iOS
 # (an XCFramework); lib so the bindgen binary can link it.
 crate-type = ["lib", "cdylib", "staticlib"]
@@ -31,7 +31,7 @@ wipe-on-free = []
 cli = ["uniffi/cli"]
 
 [dependencies]
-pqratchet-embed = { workspace = true, features = ["uniffi"] }
+cryptarch-embed = { workspace = true, features = ["uniffi"] }
 uniffi = { workspace = true }
 zeroize = { workspace = true }
 

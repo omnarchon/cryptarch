@@ -5,4 +5,4 @@
 
 use libfuzzer_sys::fuzz_target;
 
-fuzz_target!(|data: &[u8]| pqratchet::pq_ratchet::fuzz_decoder(data));
+fuzz_target!(|data: &[u8]| cryptarch::pq_ratchet::fuzz_decoder(data));

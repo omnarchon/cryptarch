@@ -1,4 +1,4 @@
-//! Stable-Rust structure-biased mutation harness for pqratchet.
+//! Stable-Rust structure-biased mutation harness for cryptarch.
 //! Mirrors the invariants of the repo's cargo-fuzz targets, but mutates *valid*
 //! seeds (so it gets past the AEAD / signature checks far more often than random
 //! bytes would) and biases mutations toward the unauthenticated header region.
@@ -9,9 +9,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
 
 use chacha20::ChaCha20Rng;
-use pqratchet::handshake::{PreKeyOptions, PreKeySecrets};
-use pqratchet::sealed::{self, Opened, RecipientKeyPair};
-use pqratchet::{IdentityKeyPair, Padding, Session, StorageKey, wire};
+use cryptarch::handshake::{PreKeyOptions, PreKeySecrets};
+use cryptarch::sealed::{self, Opened, RecipientKeyPair};
+use cryptarch::{IdentityKeyPair, Padding, Session, StorageKey, wire};
 use rand_core::SeedableRng;
 
 const KEY: [u8; 32] = [7; 32];
@@ -410,7 +410,7 @@ fn t_storage(w: &World, iters: u64, seed: u64) -> Stats {
         let a = Session::import_encrypted(&key, data, &mut crng());
         let b = PreKeySecrets::import_encrypted(&key, data);
         let c = IdentityKeyPair::import_encrypted(&key, data);
-        let d = pqratchet::storage::fuzz_seal_and_import(&key, data);
+        let d = cryptarch::storage::fuzz_seal_and_import(&key, data);
         Ok(a.is_ok() || b.is_ok() || c.is_ok() || d)
     })
 }

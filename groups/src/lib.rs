@@ -1,8 +1,8 @@
-//! # pqratchet-groups
+//! # cryptarch-groups
 //!
 //! **Experimental and unaudited. Do not use to protect real people yet.**
 //!
-//! Post-quantum group chats for [`pqratchet`], built on MLS (RFC 9420)
+//! Post-quantum group chats for [`cryptarch`], built on MLS (RFC 9420)
 //! through [OpenMLS](https://github.com/openmls/openmls) instead of a
 //! home-grown group protocol (SPEC §28):
 //!
@@ -12,7 +12,7 @@
 //! * **Authentication inside the group**: every commit, proposal and
 //!   message is signed with the member's ML-DSA leaf key.
 //! * **Who is who**: each leaf key is bound to the member's hybrid
-//!   Ed25519 + ML-DSA-65 pqratchet identity by a [`credential`], checked on
+//!   Ed25519 + ML-DSA-65 cryptarch identity by a [`credential`], checked on
 //!   every key package, commit, proposal and Welcome. The same identity
 //!   and safety number cover one-to-one and group chats.
 //!
@@ -20,10 +20,10 @@
 //! still provisional.
 //!
 //! ```
-//! use pqratchet::IdentityKeyPair;
-//! use pqratchet_groups::{DeliveryService, DeviceLogin, Group, GroupClient, GroupEvent, GroupSuite, MemoryDeliveryService};
+//! use cryptarch::IdentityKeyPair;
+//! use cryptarch_groups::{DeliveryService, DeviceLogin, Group, GroupClient, GroupEvent, GroupSuite, MemoryDeliveryService};
 //!
-//! # fn main() -> Result<(), pqratchet_groups::GroupError> {
+//! # fn main() -> Result<(), cryptarch_groups::GroupError> {
 //! let mut rng = rand_core::UnwrapErr(getrandom::SysRng);
 //! let mut ds = MemoryDeliveryService::new();
 //! let alice = GroupClient::new(IdentityKeyPair::generate(&mut rng), GroupSuite::default())?;

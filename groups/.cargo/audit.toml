@@ -1,9 +1,9 @@
-# cargo audit for pqratchet-groups (SPEC §28.8). Every ignore says why it
+# cargo audit for cryptarch-groups (SPEC §28.8). Every ignore says why it
 # does not apply; revisit each when OpenMLS / hpke-rs update.
 [advisories]
 ignore = [
   # crypto-bigint 0.5.5 via p256 in hpke-rs-rust-crypto: P-256 is compiled
-  # in but no pqratchet-groups suite uses it. Fixed upstream only in 0.7.
+  # in but no cryptarch-groups suite uses it. Fixed upstream only in 0.7.
   "RUSTSEC-2026-0387",
   # curve25519-dalek 4.1.3 via hpke-rs-rust-crypto (the X25519 half of
   # X-Wing): the bug is in the AVX-512 backend, which is only built on

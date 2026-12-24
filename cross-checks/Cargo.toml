@@ -1,15 +1,15 @@
 [package]
-name = "pqratchet-cross-checks"
+name = "cryptarch-cross-checks"
 version = "0.0.0"
 publish = false
 edition = "2024"
 license = "Apache-2.0 OR MIT"
-description = "Differential tests of pqratchet's ML-KEM and X25519 wrappers against independent implementations (not published)."
+description = "Differential tests of cryptarch's ML-KEM and X25519 wrappers against independent implementations (not published)."
 
 [dependencies]
 
 [dev-dependencies]
-pqratchet = { path = "..", features = ["experimental-spqr"] }
+cryptarch = { path = "..", features = ["experimental-spqr"] }
 # Independent, formally verified implementations (Cryspen libcrux).
 libcrux-ml-kem = "0.0.13"
 libcrux-curve25519 = "0.0.11"

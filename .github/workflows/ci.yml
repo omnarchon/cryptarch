@@ -93,7 +93,7 @@ jobs:
       - run: cargo bench --locked --all-features --no-run
       - run: cd ct-checks && cargo build --locked --release
         # an env RUSTFLAGS overrides ct-checks/.cargo/config.toml, so repeat its cfg here
-        env: { RUSTFLAGS: "-D warnings --cfg pqratchet_ct" }
+        env: { RUSTFLAGS: "-D warnings --cfg cryptarch_ct" }
 
   leak-checks:
     runs-on: ubuntu-latest
@@ -173,7 +173,7 @@ jobs:
             cargo +nightly fuzz run --target x86_64-unknown-linux-gnu "$t" "corpus/$t" -- -max_total_time=30 -max_len=16384
           done
 
-  # pqratchet-groups (SPEC §28): its own crate, MSRV 1.91 (OpenMLS 0.9).
+  # cryptarch-groups (SPEC §28): its own crate, MSRV 1.91 (OpenMLS 0.9).
   groups:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -204,6 +204,6 @@ jobs:
         with: { arguments: "--features aes-gcm,experimental-spqr" }
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
         with: { arguments: "--all-features --config deny-libcrux.toml" }
-      # pqratchet-kt is its own workspace with its own Cargo.lock.
+      # cryptarch-kt is its own workspace with its own Cargo.lock.
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
         with: { manifest-path: kt/Cargo.toml, arguments: "--all-features --config kt/deny.toml" }

@@ -1,5 +1,5 @@
 [package]
-name = "pqratchet-fuzz"
+name = "cryptarch-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2024"
@@ -10,10 +10,10 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-pqratchet = { path = "..", features = ["experimental-spqr"] }
-pqratchet-kt = { path = "../kt" }
-pqratchet-embed = { path = "../bindings/embed" }
-pqratchet-groups = { path = "../groups" }
+cryptarch = { path = "..", features = ["experimental-spqr"] }
+cryptarch-kt = { path = "../kt" }
+cryptarch-embed = { path = "../bindings/embed" }
+cryptarch-groups = { path = "../groups" }
 zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
 getrandom = { version = "0.4.4", features = ["sys_rng"] }
 chacha20 = { version = "0.10.2", default-features = false, features = ["rng"] }

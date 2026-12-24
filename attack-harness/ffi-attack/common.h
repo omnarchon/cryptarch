@@ -1,6 +1,6 @@
 #ifndef FFI_ATTACK_COMMON_H
 #define FFI_ATTACK_COMMON_H
-#include "pqratchet.h"
+#include "cryptarch.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

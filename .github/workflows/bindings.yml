@@ -39,11 +39,11 @@ jobs:
         with: { save-if: "${{ github.ref == 'refs/heads/main' }}", workspaces: bindings }
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo clippy --locked -p pqratchet-embed --features uniffi --all-targets -- -D warnings
-      - run: cargo clippy --locked -p pqratchet-wasm --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo clippy --locked -p cryptarch-embed --features uniffi --all-targets -- -D warnings
+      - run: cargo clippy --locked -p cryptarch-wasm --target wasm32-unknown-unknown -- -D warnings
       - run: cargo test --locked
       # RAM budget: the full post-quantum flow in a 192 KiB stack and 384 KiB heap.
-      - run: cargo test --locked --release -p pqratchet-embed --test budget -- --nocapture
+      - run: cargo test --locked --release -p cryptarch-embed --test budget -- --nocapture
 
   msrv:
     runs-on: ubuntu-latest
@@ -54,7 +54,7 @@ jobs:
         with: { toolchain: "1.88" }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with: { save-if: "${{ github.ref == 'refs/heads/main' }}", workspaces: bindings, key: msrv }
-      - run: cargo build --locked -p pqratchet-embed -p pqratchet-c
+      - run: cargo build --locked -p cryptarch-embed -p cryptarch-c
 
   c:
     runs-on: ubuntu-latest
@@ -67,7 +67,7 @@ jobs:
         with: { save-if: "${{ github.ref == 'refs/heads/main' }}", workspaces: bindings }
       - run: cargo install --locked cbindgen@0.29.4
       - name: Header is up to date
-        run: ./c/generate-header.sh && git diff --exit-code c/include/pqratchet.h
+        run: ./c/generate-header.sh && git diff --exit-code c/include/cryptarch.h
       - run: CC=gcc ./c/run-test.sh
 
   kotlin:
@@ -121,7 +121,7 @@ jobs:
       # Size budget for the browser package (431 KB in December 2026).
       - name: Wasm size budget
         run: |
-          size=$(wc -c < wasm/pkg/pqratchet_bg.wasm)
-          echo "pqratchet_bg.wasm: $size bytes"
+          size=$(wc -c < wasm/pkg/cryptarch_bg.wasm)
+          echo "cryptarch_bg.wasm: $size bytes"
           test "$size" -le 480000
       - run: cd wasm/tests && npm ci && node --test

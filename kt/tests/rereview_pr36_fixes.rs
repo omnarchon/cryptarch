@@ -1,9 +1,9 @@
 //! Tests for the fixes from the PR 36 re-review (REREVIEW-pr36.md).
 
 use chacha20::ChaCha20Rng;
-use pqratchet::{IdentityKey, IdentityKeyPair};
-use pqratchet_kt::reference::ReferenceLog;
-use pqratchet_kt::{
+use cryptarch::{IdentityKey, IdentityKeyPair};
+use cryptarch_kt::reference::ReferenceLog;
+use cryptarch_kt::{
     Auditor, Error, ErrorKind, GossipHead, HeadUpdate, KeyTransition, LogConfig, LogKeys, LogSigningKey,
     MAX_GOSSIP_TRANSITIONS, Verifier,
 };

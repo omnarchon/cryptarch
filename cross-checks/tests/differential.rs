@@ -1,4 +1,4 @@
-//! Differential tests: pqratchet's ML-KEM and X25519 wrappers against
+//! Differential tests: cryptarch's ML-KEM and X25519 wrappers against
 //! independent implementations.
 //!
 //! * ML-KEM-768 / ML-KEM-1024: Cryspen `libcrux-ml-kem` (formally verified,
@@ -12,8 +12,8 @@
 //! `cd cross-checks && cargo test --release`
 
 use chacha20::ChaCha20Rng;
-use pqratchet::primitives::dh;
-use pqratchet::primitives::kem::{mlkem768, mlkem1024};
+use cryptarch::primitives::dh;
+use cryptarch::primitives::kem::{mlkem768, mlkem1024};
 use rand_core::{Rng, SeedableRng};
 
 const ROUNDS: usize = 2000;
@@ -72,8 +72,20 @@ macro_rules! kem_diff {
     };
 }
 
-kem_diff!(mlkem768_matches_libcrux, mlkem768, mlkem768, lx::MlKem768PublicKey, libcrux_ml_kem::mlkem768::MlKem768Ciphertext);
-kem_diff!(mlkem1024_matches_libcrux, mlkem1024, mlkem1024, lx::MlKem1024PublicKey, libcrux_ml_kem::mlkem1024::MlKem1024Ciphertext);
+kem_diff!(
+    mlkem768_matches_libcrux,
+    mlkem768,
+    mlkem768,
+    lx::MlKem768PublicKey,
+    libcrux_ml_kem::mlkem768::MlKem768Ciphertext
+);
+kem_diff!(
+    mlkem1024_matches_libcrux,
+    mlkem1024,
+    mlkem1024,
+    lx::MlKem1024PublicKey,
+    libcrux_ml_kem::mlkem1024::MlKem1024Ciphertext
+);
 
 /// FIPS 203 §7.2 input check: an encapsulation key whose coefficients are
 /// not all below q must be refused. Compare acceptance with libcrux on
@@ -114,8 +126,20 @@ macro_rules! ek_check {
     };
 }
 
-ek_check!(mlkem768_ek_validation_matches_libcrux, mlkem768, mlkem768, libcrux_ml_kem::mlkem768::MlKem768PublicKey, 1184);
-ek_check!(mlkem1024_ek_validation_matches_libcrux, mlkem1024, mlkem1024, libcrux_ml_kem::mlkem1024::MlKem1024PublicKey, 1568);
+ek_check!(
+    mlkem768_ek_validation_matches_libcrux,
+    mlkem768,
+    mlkem768,
+    libcrux_ml_kem::mlkem768::MlKem768PublicKey,
+    1184
+);
+ek_check!(
+    mlkem1024_ek_validation_matches_libcrux,
+    mlkem1024,
+    mlkem1024,
+    libcrux_ml_kem::mlkem1024::MlKem1024PublicKey,
+    1568
+);
 
 fn x25519_ours(sk: [u8; 32], u: [u8; 32]) -> Option<[u8; 32]> {
     let k = dh::PrivateKey::from_bytes(sk);

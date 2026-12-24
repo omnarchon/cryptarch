@@ -1,14 +1,14 @@
 [package]
-name = "pqratchet-kt"
+name = "cryptarch-kt"
 version = "0.1.0-alpha"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0 OR MIT"
-description = "Experimental, unaudited key-transparency verifier for pqratchet hybrid identities (roadmap Phase 4). Do not use to protect real people yet."
+description = "Experimental, unaudited key-transparency verifier for cryptarch hybrid identities (roadmap Phase 4). Do not use to protect real people yet."
 readme = "README.md"
 keywords = ["cryptography", "e2ee", "post-quantum", "key-transparency"]
 categories = ["cryptography", "no-std"]
-repository = "https://github.com/kya-chahiye/pqratchet"
+repository = "https://github.com/kya-chahiye/cryptarch"
 publish = false
 
 [features]
@@ -21,7 +21,7 @@ reference-log = []
 test-util = ["reference-log"]
 
 [dependencies]
-pqratchet = { version = "0.1.0-alpha", path = ".." }
+cryptarch = { version = "0.1.0-alpha", path = ".." }
 sha2 = { version = "0.11.3", default-features = false }
 rand_core = { version = "0.10.1", default-features = false }
 zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }

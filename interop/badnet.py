@@ -1,4 +1,4 @@
-"""Bad-network interop run of pqratchet's chat demo.
+"""Bad-network interop run of cryptarch's chat demo.
 
 Runs the listener ("bob") and connector ("alice") as two processes with
 separate state directories, joined through a fault-injecting TCP proxy that

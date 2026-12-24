@@ -30,7 +30,7 @@
 //! body (`docs/SPEC.md` §21).
 //!
 //! The version and kind are also authenticated: [`crate::Session`] binds
-//! the string `pqratchet_Session_v1` into every message's associated data.
+//! the string `cryptarch_Session_v1` into every message's associated data.
 //!
 //! **Versions.** Version 1 is the 0.1 format, unchanged: it is used when
 //! both identities are classic. Version 2 (SPEC §26.5) is used when either
@@ -462,9 +462,9 @@ pub(crate) const MAX_PENDING_LEN: usize =
     1 + crate::keys::HYBRID_ENCODED_LEN + 32 + 12 + mlkem1024::CIPHERTEXT_LEN + SEALED_INITIATOR_SIGNATURE_LEN;
 
 /// A 32-byte public identifier of a handshake: SHA-256 over
-/// `"pqratchet_HandshakeId" || encoded initial message` (SPEC §15). For a
+/// `"cryptarch_HandshakeId" || encoded initial message` (SPEC §15). For a
 /// hybrid initiator the v2 layout is hashed, under the label
-/// `"pqratchet_v2_HandshakeId"`; the initiator signature is not hashed (its
+/// `"cryptarch_v2_HandshakeId"`; the initiator signature is not hashed (its
 /// flag bit is).
 ///
 /// Both sides of a session compute the same value. Applications can keep
@@ -476,7 +476,7 @@ pub(crate) const MAX_PENDING_LEN: usize =
 /// [`Error::InvalidCiphertext`] if the ML-KEM ciphertext has the wrong length.
 pub fn handshake_id(i: &InitialMessage) -> Result<[u8; 32]> {
     let label: &[u8] =
-        if initial_version(i, VERSION_1) == VERSION_1 { b"pqratchet_HandshakeId" } else { b"pqratchet_v2_HandshakeId" };
+        if initial_version(i, VERSION_1) == VERSION_1 { b"cryptarch_HandshakeId" } else { b"cryptarch_v2_HandshakeId" };
     Ok(hash::sha256(&[label, &encode_initial(i)?]))
 }
 

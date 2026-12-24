@@ -260,8 +260,8 @@ name = "kt-attack"
 version = "0.0.0"
 dependencies = [
  "chacha20",
- "pqratchet",
- "pqratchet-kt",
+ "cryptarch",
+ "cryptarch-kt",
  "rand_core",
 ]
 
@@ -344,7 +344,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "pqratchet"
+name = "cryptarch"
 version = "0.1.0-alpha"
 dependencies = [
  "chacha20poly1305",
@@ -362,10 +362,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "pqratchet-kt"
+name = "cryptarch-kt"
 version = "0.1.0-alpha"
 dependencies = [
- "pqratchet",
+ "cryptarch",
  "rand_core",
  "sha2",
  "zeroize",

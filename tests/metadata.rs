@@ -1,13 +1,13 @@
 //! Phase 6 (less metadata): padding, cover messages and sealed sender
 //! (SPEC §29, §29; docs/METADATA.md).
 
-use pqratchet::handshake::{PreKeyOptions, PreKeySecrets, PreKeyUpload};
-use pqratchet::padding::FRAME_OVERHEAD;
-use pqratchet::ratchet::HEADER_LEN;
-use pqratchet::sealed::{self, Opened, RecipientKey, RecipientKeyPair, SealingKey, SenderId};
-use pqratchet::session::SessionOptions;
-use pqratchet::wire::{self, Kind};
-use pqratchet::{Error, IdentityKeyPair, Padding, Received, Session, StorageKey};
+use cryptarch::handshake::{PreKeyOptions, PreKeySecrets, PreKeyUpload};
+use cryptarch::padding::FRAME_OVERHEAD;
+use cryptarch::ratchet::HEADER_LEN;
+use cryptarch::sealed::{self, Opened, RecipientKey, RecipientKeyPair, SealingKey, SenderId};
+use cryptarch::session::SessionOptions;
+use cryptarch::wire::{self, Kind};
+use cryptarch::{Error, IdentityKeyPair, Padding, Received, Session, StorageKey};
 
 /// Unix times used for recipient key expiry.
 const NOW: u64 = 1_800_000_000;

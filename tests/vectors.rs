@@ -4,10 +4,10 @@
 //! (ChaCha20-Poly1305), RFC 5869 (HKDF), NIST ACVP (ML-KEM, FIPS 203) and
 //! Google/C2SP Wycheproof edge cases. Vector files live in `tests/vectors/`.
 
-use pqratchet::Error;
-use pqratchet::primitives::aead::{Aead, ChaCha20Poly1305};
-use pqratchet::primitives::kem::{mlkem768, mlkem1024};
-use pqratchet::primitives::{dh, kdf, sign};
+use cryptarch::Error;
+use cryptarch::primitives::aead::{Aead, ChaCha20Poly1305};
+use cryptarch::primitives::kem::{mlkem768, mlkem1024};
+use cryptarch::primitives::{dh, kdf, sign};
 use serde_json::Value;
 
 fn h(s: &str) -> Vec<u8> {
@@ -184,7 +184,7 @@ fn chacha20poly1305_wycheproof() {
 #[cfg(feature = "aes-gcm")]
 #[test]
 fn aes256gcm_roundtrip() {
-    use pqratchet::primitives::aead::Aes256Gcm;
+    use cryptarch::primitives::aead::Aes256Gcm;
     let ct = Aes256Gcm::seal(&[7; 32], &[1; 12], b"ad", b"hello").expect("seal");
     assert_eq!(Aes256Gcm::open(&[7; 32], &[1; 12], b"ad", &ct).expect("open"), b"hello");
     assert_eq!(Aes256Gcm::open(&[7; 32], &[2; 12], b"ad", &ct), Err(Error::Decrypt));

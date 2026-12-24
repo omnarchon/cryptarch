@@ -4,9 +4,9 @@
 use std::time::Instant;
 
 use chacha20::ChaCha20Rng;
-use pqratchet::handshake::{PreKeyOptions, PreKeySecrets};
-use pqratchet::session::SessionOptions;
-use pqratchet::{Error, IdentityKeyPair, Session, StorageKey, wire};
+use cryptarch::handshake::{PreKeyOptions, PreKeySecrets};
+use cryptarch::session::SessionOptions;
+use cryptarch::{Error, IdentityKeyPair, Session, StorageKey, wire};
 use rand_core::SeedableRng;
 
 fn rng(seed: u8) -> ChaCha20Rng {

@@ -1,14 +1,14 @@
-//! A group chat: an MLS group whose every member is a verified pqratchet
+//! A group chat: an MLS group whose every member is a verified cryptarch
 //! hybrid identity (SPEC §28.4).
 
 use core::fmt;
 use std::collections::HashMap;
 
+use cryptarch::IdentityKey;
 use openmls::prelude::hash_ref::ProposalRef;
 use openmls::prelude::tls_codec::{Deserialize as _, Serialize as _};
 use openmls::prelude::*;
 use openmls_traits::storage::StorageProvider as _;
-use pqratchet::IdentityKey;
 use sha2::{Digest, Sha256};
 
 use crate::client::GroupClient;
@@ -120,7 +120,7 @@ pub enum GroupEvent {
 /// A group chat.
 ///
 /// Wraps an OpenMLS [`MlsGroup`] and adds the checks that make every leaf a
-/// verified pqratchet identity: no key package, commit, proposal or Welcome
+/// verified cryptarch identity: no key package, commit, proposal or Welcome
 /// is accepted unless every new or changed leaf carries a valid group
 /// credential (SPEC §28.3, §28.4). The calls take the [`GroupClient`] that
 /// holds this member's keys.
@@ -179,7 +179,7 @@ impl Group {
     /// random 32-byte group id (RFC 9420 expects ids to be unique; two
     /// groups with the same id would share a log on the delivery service).
     ///
-    /// The group requires the pqratchet credential type of every member
+    /// The group requires the cryptarch credential type of every member
     /// (RFC 9420 required capabilities), sends handshake messages only as
     /// encrypted `PrivateMessage`s, pads application messages, and puts the
     /// ratchet tree in Welcome messages.
@@ -263,7 +263,7 @@ impl Group {
     /// The join does **not** check the MLS lifetime of the leaves already in
     /// the group: a member who has been idle for longer than its key package
     /// lived must not stop everyone else from joining. Those leaves are
-    /// judged by their pqratchet credentials like every other existing leaf
+    /// judged by their cryptarch credentials like every other existing leaf
     /// (SPEC §28.3). The member who made the Welcome is checked against the
     /// group's rules, as every commit is.
     pub fn join(client: &GroupClient, welcome: &[u8]) -> Result<Self> {
@@ -307,7 +307,7 @@ impl Group {
         // a group because some other member has been idle for longer than its
         // key package lived (84 days by default), which blocks every later
         // join with nobody at fault. Who is in the tree is judged by the
-        // pqratchet credential of each leaf, below, exactly as for every
+        // cryptarch credential of each leaf, below, exactly as for every
         // other receiver (SPEC §28.3): a leaf already in the group is never
         // refused for its age. The key packages *this* crate adds are bounded
         // when they are added ([`GroupClient::min_key_package_remaining_secs`]).

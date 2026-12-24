@@ -1,6 +1,6 @@
 [package]
-name = "pqratchet-c"
-description = "C bindings for pqratchet: an opaque-handle API and a cbindgen header."
+name = "cryptarch-c"
+description = "C bindings for cryptarch: an opaque-handle API and a cbindgen header."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,11 +9,11 @@ repository.workspace = true
 publish.workspace = true
 
 [lib]
-name = "pqratchet"
+name = "cryptarch"
 crate-type = ["cdylib", "staticlib", "lib"]
 
 [dependencies]
-pqratchet-embed = { workspace = true }
+cryptarch-embed = { workspace = true }
 zeroize = { workspace = true }
 
 [lints]

@@ -2,11 +2,11 @@
 
 use core::fmt;
 
+use cryptarch::{IdentityKey, IdentityKeyPair};
 use openmls::prelude::tls_codec::Serialize as _;
 use openmls::prelude::*;
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_rust_crypto::OpenMlsRustCrypto;
-use pqratchet::{IdentityKey, IdentityKeyPair};
 
 use crate::credential;
 use crate::error::{GroupError, Result, mls};
@@ -18,7 +18,7 @@ pub const DEFAULT_MIN_KEY_PACKAGE_REMAINING_SECS: u64 = credential::RECEIVER_EXP
 
 /// One device taking part in group chats.
 ///
-/// Holds the user's hybrid pqratchet identity, an MLS leaf signature key
+/// Holds the user's hybrid cryptarch identity, an MLS leaf signature key
 /// for the chosen [`GroupSuite`] (ML-DSA-44 or ML-DSA-65), the credential
 /// binding the two (SPEC §28.3), and an OpenMLS key store for its key
 /// packages and group secrets.
@@ -280,7 +280,7 @@ mod tests {
     #[test]
     fn a_live_client_holds_secrets_and_drop_runs() {
         let mut r = rand_core::UnwrapErr(getrandom::SysRng);
-        let id = pqratchet::IdentityKeyPair::generate(&mut r);
+        let id = cryptarch::IdentityKeyPair::generate(&mut r);
         let client = GroupClient::new(id, GroupSuite::default()).expect("client");
         assert!(!client.provider.storage().values.read().expect("lock").is_empty(), "the signer is stored");
         drop(client); // must not panic

@@ -1,4 +1,4 @@
-# cargo audit for the fuzz crate. It depends on pqratchet-groups, so it carries
+# cargo audit for the fuzz crate. It depends on cryptarch-groups, so it carries
 # the same OpenMLS dependency tree as groups/ and the same ignores, for the
 # same reasons (see groups/.cargo/audit.toml). The fuzz crate is never shipped,
 # and it does not select the curve25519-dalek AVX-512 `simd` backend.

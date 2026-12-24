@@ -6,7 +6,7 @@ we most want a second pair of eyes. [`AUDIT_PLAN.md`](AUDIT_PLAN.md) lists the c
 
 **Status: experimental, and no human has audited it.** Every review so far was done by AI agents (five
 independent auditors, a verifying pass, and the maintainers' own attack harness). Treat that as a head start for
-you, not as assurance. Do not use pqratchet to protect real people yet.
+you, not as assurance. Do not use cryptarch to protect real people yet.
 
 Before handing this out, fill in the commit hash under review and the tag, if any.
 
@@ -14,11 +14,11 @@ Before handing this out, fill in the commit hash under review and the tag, if an
 
 | Crate | Path | What it is | Rust lines (incl. inline tests) |
 |-------|------|------------|-------------------------------|
-| `pqratchet` | `src/` | PQXDH (v1 classic, v2 hybrid identities), Double Ratchet, Triple Ratchet / SPQR (`experimental-spqr`), sealed sender, padding, storage | about 9,900 |
-| `pqratchet-groups` | `groups/` | MLS groups on OpenMLS 0.9.2 with hybrid identities | about 5,000 |
-| `pqratchet-kt` | `kt/` | Key transparency (client, auditor, reference log). Wire format is a prototype | about 9,600 |
-| `pqratchet-embed` | `bindings/embed/` | Shared facade for Kotlin and Swift (uniffi) | about 1,800 |
-| `pqratchet-c` | `bindings/c/` | C ABI, header made by cbindgen | about 1,000 |
+| `cryptarch` | `src/` | PQXDH (v1 classic, v2 hybrid identities), Double Ratchet, Triple Ratchet / SPQR (`experimental-spqr`), sealed sender, padding, storage | about 9,900 |
+| `cryptarch-groups` | `groups/` | MLS groups on OpenMLS 0.9.2 with hybrid identities | about 5,000 |
+| `cryptarch-kt` | `kt/` | Key transparency (client, auditor, reference log). Wire format is a prototype | about 9,600 |
+| `cryptarch-embed` | `bindings/embed/` | Shared facade for Kotlin and Swift (uniffi) | about 1,800 |
+| `cryptarch-c` | `bindings/c/` | C ABI, header made by cbindgen | about 1,000 |
 | wasm | `bindings/wasm/` | JavaScript binding | about 450 |
 
 Out of scope for review: the demo in `examples/chat`, the benchmark code, and the third-party crates themselves

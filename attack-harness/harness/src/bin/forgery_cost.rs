@@ -12,11 +12,11 @@
 use std::time::{Duration, Instant};
 
 use chacha20::ChaCha20Rng;
-use pqratchet::pq_ratchet::{
+use cryptarch::pq_ratchet::{
     CHUNK_LEN, CHUNK_TAG_LEN, Chunk, PqHeader, SckaKind, SckaMessage, TripleMessage, TripleRatchet,
 };
-use pqratchet::primitives::{SharedSecret, dh};
-use pqratchet::ratchet::{DoubleRatchet, Header, Message, RatchetConfig};
+use cryptarch::primitives::{SharedSecret, dh};
+use cryptarch::ratchet::{DoubleRatchet, Header, Message, RatchetConfig};
 use rand_core::SeedableRng;
 
 fn avg(f: &mut dyn FnMut(), reps: u32) -> Duration {

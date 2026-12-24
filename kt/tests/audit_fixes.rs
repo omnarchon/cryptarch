@@ -15,9 +15,9 @@
 use std::time::Instant;
 
 use chacha20::ChaCha20Rng;
-use pqratchet::IdentityKeyPair;
-use pqratchet_kt::reference::ReferenceLog;
-use pqratchet_kt::{
+use cryptarch::IdentityKeyPair;
+use cryptarch_kt::reference::ReferenceLog;
+use cryptarch_kt::{
     Auditor, AuditorCoverage, AuditorSigningKey, CombinedProof, Error, Hash, HeadUpdate, Ladder, LadderStep, LogConfig,
     LogSigningKey, PrefixProof, ProvenEntry, SearchResponse, Verifier,
 };

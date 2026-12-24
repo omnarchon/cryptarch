@@ -2,8 +2,8 @@
 //! Every wire parser on arbitrary bytes: must never panic, and anything
 //! that parses must re-encode to exactly the same bytes.
 
+use cryptarch::wire;
 use libfuzzer_sys::fuzz_target;
-use pqratchet::wire;
 
 fuzz_target!(|data: &[u8]| {
     let _ = wire::kind(data);
@@ -27,9 +27,9 @@ fuzz_target!(|data: &[u8]| {
     if let Ok(p) = wire::decode_pq_prekey_message(data) {
         assert_eq!(wire::encode_pq_prekey_message_version(&p, v()).expect("re-encode"), data);
     }
-    if let Ok(k) = pqratchet::sealed::RecipientKey::from_bytes(data) {
+    if let Ok(k) = cryptarch::sealed::RecipientKey::from_bytes(data) {
         assert_eq!(k.to_bytes(), data);
     }
-    let _ = pqratchet::sealed::key_id(data);
+    let _ = cryptarch::sealed::key_id(data);
     let _ = wire::decode_incoming(data);
 });

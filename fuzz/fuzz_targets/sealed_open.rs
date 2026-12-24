@@ -2,9 +2,9 @@
 //! `sealed::open` on arbitrary bytes. Must never panic, and a genuine
 //! envelope must still open afterwards (opening keeps no state).
 
+use cryptarch::sealed::{self, Opened, RecipientKeyPair};
+use cryptarch::{IdentityKeyPair, Padding};
 use libfuzzer_sys::fuzz_target;
-use pqratchet::sealed::{self, Opened, RecipientKeyPair};
-use pqratchet::{IdentityKeyPair, Padding};
 use std::sync::OnceLock;
 
 mod common;
