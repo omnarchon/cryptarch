@@ -137,9 +137,11 @@ jobs:
           for abi in arm64-v8a armeabi-v7a x86_64; do
             f="jni/$abi/libcryptarch_uniffi.so"
             test -s "$f"
-            # Android 15 and later need native libraries aligned to 16 KB pages.
+            # Devices with 16 KB pages (Android 15 and later) are 64-bit, so the 64-bit
+            # libraries must be 16 KB aligned. The 32-bit one is only reported.
             align=$(readelf -lW "$f" | awk '$1 == "LOAD" { print $NF }' | sort -u | tr '\n' ' ')
             echo "$abi: $(wc -c < "$f") bytes, LOAD alignment: $align"
+            [ "$abi" = armeabi-v7a ] && continue
             for a in $align; do [ $((a)) -ge 16384 ] || { echo "::error::$f is not 16 KB aligned ($a)"; exit 1; }; done
           done
           unzip -l classes.jar | grep -q "dev/cryptarch/" || { echo "::error::no dev/cryptarch classes in the AAR"; exit 1; }
