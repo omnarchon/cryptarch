@@ -2,9 +2,9 @@ name: Release
 
 # Builds the release files for a version tag and attaches them, with a checksum file
 # and a build attestation, to a DRAFT pre-release that the maintainer reviews and
-# publishes by hand. Nothing is published to a package registry from here: crates.io
-# and npm are published by the maintainer (RELEASING.md), and the macOS and iOS files
-# (the Swift package, macOS libraries) are built on a Mac and added to the draft.
+# publishes by hand. Nothing is published to a package registry from here: crates.io,
+# npm and Maven Central are published by the maintainer (RELEASING.md), and the macOS
+# and iOS files (the Swift package, macOS libraries) are built on a Mac and added to the draft.
 #
 # Run it by hand (workflow_dispatch) to rehearse: it builds everything and keeps the
 # files as workflow artifacts, but checks no tag and creates no release.
@@ -127,10 +127,40 @@ jobs:
           path: dist/*.tar.gz
           if-no-files-found: error
 
+  # The Android library (AAR): the native library for three ABIs, the generated Kotlin, JNA.
+  android:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with: { toolchain: stable, targets: "aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android" }
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with: { gradle-version: "9.9.4" }
+      - run: cargo install --locked cargo-ndk@4.1.2
+      - name: Build the AAR
+        working-directory: bindings
+        run: |
+          set -eu
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          ./android/build-aar.sh
+          mkdir -p ../dist
+          cp android/cryptarch/build/outputs/aar/cryptarch-release.aar "../dist/cryptarch-android-$VERSION.aar"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android
+          path: dist/*.aar
+          if-no-files-found: error
+
   # Only for a tag: a draft pre-release with every file, SHA256SUMS and an attestation.
   release:
     if: github.ref_type == 'tag'
-    needs: [check, crate, wasm, c-linux]
+    needs: [check, crate, wasm, c-linux, android]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

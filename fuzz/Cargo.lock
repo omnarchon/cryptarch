@@ -337,7 +337,7 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "cryptarch"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "chacha20poly1305 0.11.0",
  "curve25519-dalek 5.1.0",
@@ -356,7 +356,7 @@ dependencies = [
 
 [[package]]
 name = "cryptarch-embed"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "cryptarch",
  "getrandom 0.4.4",
@@ -382,7 +382,7 @@ dependencies = [
 
 [[package]]
 name = "cryptarch-groups"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "cryptarch",
  "getrandom 0.4.4",
@@ -397,7 +397,7 @@ dependencies = [
 
 [[package]]
 name = "cryptarch-kt"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "cryptarch",
  "rand_core 0.10.1",
