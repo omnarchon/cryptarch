@@ -1,0 +1,144 @@
+name: Publish to crates.io and npm
+
+# Publishes a release tag's crate to crates.io and its npm package to npm, with no
+# long-lived token anywhere: each registry trusts this workflow file (and its GitHub
+# environment) through "trusted publishing" (OpenID Connect). Manual only.
+#
+# Both jobs publish the files the Release workflow built for the tag, not a fresh
+# build: they take them from that run's artifacts and refuse to go on unless the file
+# matches its build attestation (npm) or the freshly packaged crate is byte-identical (crates.io).
+#
+# Publishing is irreversible (a version can be yanked or deprecated, never deleted).
+# Set-up, once, by the maintainer (RELEASING.md, steps 6 and 7):
+#   crates.io: crate "cryptarch", Settings, Trusted Publishing: owner omnarchon, repository
+#              cryptarch, workflow publish-registries.yml, environment crates-io.
+#   npm:       package @omnarchon/cryptarch, Settings, Trusted Publisher: GitHub Actions,
+#              owner omnarchon, repository cryptarch, workflow publish-registries.yml,
+#              environment npm.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish, for example v0.1.0-alpha.2"
+        required: true
+        type: string
+      which:
+        description: "What to publish"
+        required: true
+        type: choice
+        default: both
+        options: [both, crates, npm]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-registries
+  cancel-in-progress: false
+
+jobs:
+  crates:
+    if: inputs.which != 'npm'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: crates-io
+    permissions:
+      contents: read
+      actions: read
+      id-token: write    # the OIDC token crates.io exchanges for a short-lived publish token
+    env:
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Only from main, and a version tag
+        run: |
+          set -eu
+          [ "$GITHUB_REF" = "refs/heads/main" ] || { echo "::error::run this workflow from main, not $GITHUB_REF"; exit 1; }
+          printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' \
+            || { echo "::error::not a version tag: $TAG"; exit 1; }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tag must be on main and match the crate version
+        run: |
+          set -eu
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor HEAD FETCH_HEAD || { echo "::error::$TAG is not a commit on main"; exit 1; }
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ "v$version" = "$TAG" ] || { echo "::error::Cargo.toml says $version, the tag is $TAG"; exit 1; }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with: { toolchain: stable }
+      - name: The packaged crate must be byte-identical to the one the Release workflow built
+        run: |
+          set -eu
+          run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release.yml --event push --branch "$TAG" --status success --limit 1 --json databaseId --jq '.[0].databaseId')
+          [ -n "$run" ] || { echo "::error::no successful Release run for $TAG"; exit 1; }
+          echo "Release run: $run"
+          gh run download "$run" --repo "$GITHUB_REPOSITORY" -n crate -D built
+          cargo package --locked
+          a=$(sha256sum "built/cryptarch-$VERSION.crate" | cut -d' ' -f1)
+          b=$(sha256sum "target/package/cryptarch-$VERSION.crate" | cut -d' ' -f1)
+          echo "release build: $a"; echo "packaged now:  $b"
+          [ "$a" = "$b" ] || { echo "::error::the crate differs from the Release workflow's build"; exit 1; }
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+      - name: Publish to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --locked
+
+  npm:
+    if: inputs.which != 'crates'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: npm
+    permissions:
+      contents: read
+      actions: read
+      id-token: write    # the OIDC token npm exchanges for a short-lived publish token
+      attestations: read
+    env:
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Only from main, and a version tag
+        run: |
+          set -eu
+          [ "$GITHUB_REF" = "refs/heads/main" ] || { echo "::error::run this workflow from main, not $GITHUB_REF"; exit 1; }
+          printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' \
+            || { echo "::error::not a version tag: $TAG"; exit 1; }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tag must be on main and match the package version
+        run: |
+          set -eu
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor HEAD FETCH_HEAD || { echo "::error::$TAG is not a commit on main"; exit 1; }
+          version=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' bindings/wasm/npm/package.json | head -1)
+          [ "v$version" = "$TAG" ] || { echo "::error::package.json says $version, the tag is $TAG"; exit 1; }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Get the package the Release workflow built and check its attestation
+        run: |
+          set -eu
+          run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release.yml --event push --branch "$TAG" --status success --limit 1 --json databaseId --jq '.[0].databaseId')
+          [ -n "$run" ] || { echo "::error::no successful Release run for $TAG"; exit 1; }
+          echo "Release run: $run"
+          gh run download "$run" --repo "$GITHUB_REPOSITORY" -n npm -D built
+          find built -type f -exec ls -l {} +
+          f="built/omnarchon-cryptarch-$VERSION.tgz"
+          test -s "$f"
+          [ "$(find built -type f | wc -l)" = 1 ] || { echo "::error::expected exactly one file in the npm artifact"; exit 1; }
+          gh attestation verify "$f" --repo "$GITHUB_REPOSITORY"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: "22" }
+      - name: A new enough npm (trusted publishing needs 11.5.1 or later)
+        run: npm install -g npm@11.21.3 && npm -v
+      - name: Publish to npm
+        run: npm publish "built/omnarchon-cryptarch-$VERSION.tgz" --access public --tag alpha
