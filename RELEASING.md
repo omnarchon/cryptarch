@@ -79,34 +79,34 @@ The tag starts the Release workflow, which builds the files, adds `SHA256SUMS` a
 attestation, and creates a **draft pre-release** with the notes from the CHANGELOG. It
 publishes nothing. `main` is protected, so the tag is the only thing you push.
 
-## 6. Publish the Rust crate (irreversible)
+## 6 and 7. Publish the crate and the npm package (irreversible)
 
-Needs a crates.io account (log in with GitHub) and an API token that you create yourself.
-Do not paste the token anywhere but your own terminal.
+Run the "Publish to crates.io and npm" workflow (`publish-registries.yml`): Actions, Run workflow on
+`main`, the tag, and `both` (or one of them). No token exists anywhere: crates.io and npm each trust
+this workflow file and its environment (`crates-io`, `npm`) through trusted publishing (OIDC), and
+hand it a publish token that lives a few minutes.
 
-```sh
-cargo login                    # paste the token when asked
-cargo publish --dry-run
-cargo publish                  # a version can be yanked, never deleted
-```
+Both jobs publish the files the Release workflow built for the tag, not a new build. The crate job
+packages the tag again and refuses to go on unless the result is byte-identical to the Release
+build; the npm job refuses unless the `.tgz` matches its build attestation. The npm package goes out
+under the `alpha` tag, so `npm install @omnarchon/cryptarch` does not pick up a pre-release.
 
-docs.rs builds the documentation with all features (see `[package.metadata.docs.rs]`).
+**One-time setup (the maintainer's, in each registry's website):**
+
+* crates.io: the `cryptarch` crate, Settings, Trusted Publishing, add a GitHub publisher: owner
+  `omnarchon`, repository `cryptarch`, workflow `publish-registries.yml`, environment `crates-io`.
+* npm: the `@omnarchon/cryptarch` package, Settings, Trusted Publisher, GitHub Actions: owner
+  `omnarchon`, repository `cryptarch`, workflow `publish-registries.yml`, environment `npm`.
+* GitHub: the environments `crates-io` and `npm` are created by the first run. Add yourself as a
+  required reviewer on each, so a run waits for your approval.
+
+By hand (without the workflow), with a token you made yourself and typed only into your own terminal
+(`read -rs CARGO_REGISTRY_TOKEN && export CARGO_REGISTRY_TOKEN`): `cargo publish --locked` from a clean
+checkout of the tag, and `npm publish <the .tgz from the release> --access public --tag alpha`.
+
 Only the core crate goes to crates.io now: `cryptarch-kt` and `cryptarch-groups` are
 `publish = false` until their dependency on the core crate has a version number instead of
-a path.
-
-## 7. Publish the npm package (irreversible)
-
-Needs an npm account with two-factor authentication, and the `@omnarchon` scope.
-
-```sh
-npm login
-npm publish omnarchon-cryptarch-0.1.0-alpha.tgz --access public --tag alpha
-```
-
-Take the `.tgz` from the draft release (it is the file the workflow built and attested).
-`--tag alpha` keeps `npm install @omnarchon/cryptarch` from picking up a pre-release by
-default.
+a path. docs.rs builds the documentation with all features (see `[package.metadata.docs.rs]`).
 
 ## 8. Swift package (Mac only)
 
@@ -136,10 +136,8 @@ devices, and the quick start in the README runs against it.
 
 ## 9. Not set up yet
 
-* Android on Maven Central: the AAR is attached to each release, and a manual workflow publishes it
-  (see "Android library" below), but that workflow has not been run yet.
 * macOS C libraries, and Windows or Linux ARM builds.
-* crates.io and npm "trusted publishing" from GitHub Actions, which would replace the tokens.
+* An emulator or device test of the Android library.
 
 ## Android library (AAR) and Maven Central
 
@@ -184,9 +182,9 @@ last step, reads the secrets to sign and upload. It uploads an **unreleased** de
 Maven Central can never be changed or removed, so check first. Maven versions are independent of git
 tags, but keep them equal to the crate's.
 
-The published AAR is rebuilt by this workflow, so it is not byte-identical to the one attached to the
-GitHub release (a zip carries timestamps, and the Rust build is not guaranteed reproducible). Both
-come from the same tag and the same checks, but only the release file carries the build attestation.
+The AAR is rebuilt by this workflow. For 0.1.0-alpha.2 the result was byte-identical to the one attached
+to the GitHub release (same SHA-256), but that is not guaranteed: compare the checksums after a publish.
+Only the release file carries the build attestation.
 
 **Locally (not recommended):** needs JDK 17, Gradle 9, `cargo-ndk`, the Rust Android targets and an
 NDK 28 or newer (an older NDK builds the 64-bit libraries without 16 KB alignment unless you set
