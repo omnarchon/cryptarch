@@ -136,12 +136,48 @@ devices, and the quick start in the README runs against it.
 
 ## 9. Not set up yet
 
-* Android: the `android` job in the Bindings workflow builds the shared library for `arm64-v8a`,
-  `armeabi-v7a` and `x86_64` and generates the Kotlin source (uploaded as the `android` artifact).
-  Still missing: a Gradle project that packs them into an AAR, attaching the AAR to the release,
-  and Maven Central (it needs a verified namespace such as `io.github.omnarchon` and a signing key).
+* Android on Maven Central: the AAR builds (see "Android library" below) but nothing has been
+  published. Attaching the AAR to the GitHub release is not automated either.
 * macOS C libraries, and Windows or Linux ARM builds.
 * crates.io and npm "trusted publishing" from GitHub Actions, which would replace the tokens.
+
+## Android library (AAR) and Maven Central
+
+`bindings/android/` is a Gradle project that packs the native library (`arm64-v8a`, `armeabi-v7a`,
+`x86_64`), the generated Kotlin and a JNA dependency into `cryptarch-release.aar`. The `android` job
+in the Bindings workflow builds it on every change and checks its contents and that the 64-bit
+libraries are 16 KB aligned (the 32-bit one is not, and does not need to be). Locally:
+`cd bindings && ./android/build-aar.sh`. The version is read from `bindings/Cargo.toml`.
+
+Not tested yet: running it on a device or emulator, and the publish step below.
+
+**One-time setup (the maintainer's, nothing here can be done for you):**
+
+1. An account at <https://central.sonatype.com> (Sonatype Central Portal).
+2. A verified namespace. `io.github.omnarchon` is verified by creating a public GitHub repository
+   with the name the portal shows you; delete it afterwards. The coordinates are then
+   `io.github.omnarchon:cryptarch-android`.
+3. A GPG key for signing. Publish its public half to a keyserver (`keys.openpgp.org`). Export the
+   private half as ASCII (`gpg --armor --export-secret-keys <id>`) and keep it, and its passphrase,
+   out of the repository.
+4. A user token from the portal (Account, Generate User Token): a username and a password.
+
+**For each release:**
+
+```sh
+cd bindings
+export ORG_GRADLE_PROJECT_mavenCentralUsername=...        # the portal token's two halves
+export ORG_GRADLE_PROJECT_mavenCentralPassword=...
+export ORG_GRADLE_PROJECT_signingInMemoryKey="$(cat private-key.asc)"
+export ORG_GRADLE_PROJECT_signingInMemoryKeyPassword=...
+./android/build-aar.sh
+cd android && gradle --no-daemon -PVERSION_NAME="$(sed -n 's/^version = "\(.*\)"/\1/p' ../Cargo.toml | head -1)" :cryptarch:publishToMavenCentral
+```
+
+The config leaves the release unreleased (`automaticRelease = false`): open the deployment at
+<https://central.sonatype.com/publishing/deployments>, check the files, and press Publish. A version on
+Maven Central can never be changed or removed, so check first. Maven versions are independent of git
+tags, but keep them equal to the crate's.
 
 ## Publishing `cryptarch-kt` and `cryptarch-groups` (not decided yet)
 
