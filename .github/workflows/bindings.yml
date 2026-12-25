@@ -153,6 +153,63 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # The Android library on an emulator: the instrumented tests in bindings/android/cryptarch/src/androidTest
+  # (the same checks as bindings/kotlin/Example.kt) run with the native library as it ships in the AAR.
+  # Two system images: API 30 (4 KB pages) and API 35 with 16 KB pages, which is what the 64-bit
+  # alignment check in the `android` job is for. Both are x86_64: the arm64-v8a and armeabi-v7a libraries
+  # are built and checked for contents there, but not run.
+  android-emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { api-level: 30, target: default }
+          - { api-level: 35, target: google_apis_ps16k }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with: { toolchain: stable, targets: "aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android" }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with: { save-if: "${{ github.ref == 'refs/heads/main' }}", workspaces: bindings, key: android }
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with: { gradle-version: "9.9.4" }
+      - run: cargo install --locked cargo-ndk@4.1.2
+      - name: Build the native libraries, the Kotlin bindings and the AAR
+        working-directory: bindings
+        run: |
+          set -eu
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          ./android/build-aar.sh
+          echo "VERSION_NAME=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" >> "$GITHUB_ENV"
+      # The emulator needs hardware acceleration.
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Instrumented tests on an emulator (API ${{ matrix.api-level }}, ${{ matrix.target }})
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: ${{ matrix.api-level }}
+          target: ${{ matrix.target }}
+          arch: x86_64
+          working-directory: bindings/android
+          script: gradle --no-daemon -PVERSION_NAME=${{ env.VERSION_NAME }} :cryptarch:connectedDebugAndroidTest
+      - name: Show the device line from the test log
+        if: always()
+        run: grep -rh "cryptarch test device" bindings/android/cryptarch/build 2>/dev/null | head -3 || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: android-test-report-api${{ matrix.api-level }}
+          path: bindings/android/cryptarch/build/reports/androidTests
+          if-no-files-found: ignore
+          retention-days: 14
+
   wasm:
     runs-on: ubuntu-latest
     timeout-minutes: 30

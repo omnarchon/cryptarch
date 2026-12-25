@@ -16,6 +16,7 @@ android {
     defaultConfig {
         minSdk = 24
         consumerProguardFiles("consumer-rules.pro")
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     compileOptions {
@@ -31,6 +32,10 @@ dependencies {
     // JNA is how the generated Kotlin calls the native library. The AAR form carries
     // the small JNA dispatch library for each Android ABI.
     api("net.java.dev.jna:jna:5.17.0@aar")
+
+    // Instrumented tests (src/androidTest), run on an emulator or device. Not part of the AAR.
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
+    androidTestImplementation("androidx.test:runner:1.7.0")
 }
 
 mavenPublishing {
