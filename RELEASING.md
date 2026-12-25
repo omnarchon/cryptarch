@@ -6,11 +6,11 @@ undone, so each of those steps is run by the maintainer, by hand, on purpose.
 
 | Where | Name | State (checked 25 Dec 2026) |
 |---|---|---|
-| crates.io | `cryptarch` | published: `0.1.0-alpha` and `0.1.0-alpha.1` (25 Dec 2026) |
-| npm | `@omnarchon/cryptarch` | published: `0.1.0-alpha` and `0.1.0-alpha.1` (tag `alpha` points at the newer one, `latest` at a placeholder). Plain `cryptarch` belongs to an unrelated package, so the package is scoped |
-| GitHub release | `omnarchon/cryptarch` | published: `v0.1.0-alpha` and `v0.1.0-alpha.1` (pre-releases) |
-| Swift package | this repository, tag `v0.1.0-alpha.1` | published (step 8) |
-| Maven Central | `io.github.omnarchon:cryptarch-android` | not published yet (workflow: `publish-android.yml`) |
+| crates.io | `cryptarch` | published: `0.1.0-alpha`, `0.1.0-alpha.1` and `0.1.0-alpha.2` (25 Dec 2026) |
+| npm | `@omnarchon/cryptarch` | published: `0.1.0-alpha`, `0.1.0-alpha.1` and `0.1.0-alpha.2` (tag `alpha` points at the newer one, `latest` at a placeholder). Plain `cryptarch` belongs to an unrelated package, so the package is scoped |
+| GitHub release | `omnarchon/cryptarch` | published: `v0.1.0-alpha`, `v0.1.0-alpha.1` and `v0.1.0-alpha.2` (pre-releases) |
+| Swift package | this repository, tag `v0.1.0-alpha.2` | published (step 8) |
+| Maven Central | `io.github.omnarchon:cryptarch-android` | published: `0.1.0-alpha.2` (workflow: `publish-android.yml`) |
 
 Publishing is irreversible: crates.io and npm let you yank or deprecate a version, never
 delete it, and a name, once used, stays yours but its history stays public.
@@ -116,7 +116,7 @@ that has it: do this *before* step 5 for that release.
 
 ```sh
 cd bindings
-./swift/make-package.sh 0.1.0-alpha.1     # the version you are about to tag
+./swift/make-package.sh 0.1.0-alpha.2     # the version you are about to tag
 ```
 
 It builds `CryptarchFFI.xcframework`, zips it, computes the SwiftPM checksum, copies the generated
@@ -126,10 +126,10 @@ root with the release URL and checksum. Open a PR with those two files and merge
 fits those exact bytes):
 
 ```sh
-gh release upload v0.1.0-alpha.1 bindings/target/xcframework/CryptarchFFI.xcframework.zip
+gh release upload v0.1.0-alpha.2 bindings/target/xcframework/CryptarchFFI.xcframework.zip
 ```
 
-People then add it with `.package(url: "https://github.com/omnarchon/cryptarch", from: "0.1.0-alpha.1")`
+People then add it with `.package(url: "https://github.com/omnarchon/cryptarch", from: "0.1.0-alpha.2")`
 (or `exact:`). The package declares iOS 15 and macOS 12, which is what Xcode 27 can build for. Tested on this
 Mac with a local copy of the package: it builds for macOS, the iOS simulator (arm64 and x86_64) and iOS
 devices, and the quick start in the README runs against it.

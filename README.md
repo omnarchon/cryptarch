@@ -21,8 +21,8 @@ protection. It glues together well-known, already-reviewed crypto crates
 | v2 Phase 5 PQ groups | Separate crate [`cryptarch-groups`](groups/): MLS via OpenMLS with the hybrid X-Wing (X25519 + ML-KEM-768) + ML-DSA suite, hybrid identities as credentials, checked on every change (SPEC §28) | 🚧 built and tested, not reviewed; Audit B to come |
 | v2 Phase 6 Less metadata | Padding to size buckets (on by default for hybrid identities), cover messages, post-quantum sealed-sender envelopes; what stays visible is in `docs/METADATA.md` (SPEC §29) | 🚧 built and tested, not reviewed |
 
-`0.1.0-alpha` was the first release and `0.1.0-alpha.1` is the current one (it adds the Swift package; the code is
-the same). It is **experimental**: the wire and
+`0.1.0-alpha` was the first release and `0.1.0-alpha.2` is the current one (`alpha.1` added the Swift package and
+`alpha.2` the Android library; the Rust code is the same). It is **experimental**: the wire and
 storage formats may still change, nothing has been audited, and the
 post-quantum ratchet stays behind a feature flag. See
 [`docs/SPEC.md`](docs/SPEC.md) §24–§25 for what M5 checked and what it
@@ -134,19 +134,19 @@ redacted `Debug`.
 
 ## Use it from your language
 
-**Published so far (version `0.1.0-alpha.1`):** the Rust crate on [crates.io](https://crates.io/crates/cryptarch), the
+**Published so far (version `0.1.0-alpha.2`):** the Rust crate on [crates.io](https://crates.io/crates/cryptarch), the
 JavaScript package on [npm](https://www.npmjs.com/package/@omnarchon/cryptarch), the Swift package (Swift Package
-Manager, from this repository), and a Linux x86-64 C library on the
-[GitHub release](https://github.com/omnarchon/cryptarch/releases/tag/v0.1.0-alpha.1). **Not published:** Maven Central,
-so Kotlin builds from this repository (an AAR build script is in `bindings/android/`). It is experimental and unaudited: do not use it to protect real people yet.
+Manager, from this repository), the Android library on
+[Maven Central](https://central.sonatype.com/artifact/io.github.omnarchon/cryptarch-android), and a Linux x86-64 C library on the
+[GitHub release](https://github.com/omnarchon/cryptarch/releases/tag/v0.1.0-alpha.2). It is experimental and unaudited: do not use it to protect real people yet.
 
 | Language | What you get | How |
 |---|---|---|
-| Rust | the full library: sessions, sealed sender, padding, storage | `cargo add cryptarch@0.1.0-alpha.1` (below) |
+| Rust | the full library: sessions, sealed sender, padding, storage | `cargo add cryptarch@0.1.0-alpha.2` (below) |
 | Swift (iOS 15+, macOS 12+) | the `Cryptarch` Swift package | Swift Package Manager (below), or `bindings/swift/build-xcframework.sh` |
 | Kotlin (Android, JVM) | an Android AAR, or generated Kotlin plus a native library per ABI | `bindings/android/build-aar.sh` (below) |
 | C | `cryptarch.h` and `libcryptarch.a` | the release tarball (Linux x86-64), or `cargo build -p cryptarch-c --release` |
-| JavaScript (browser, Node) | an npm package with TypeScript types | `npm install @omnarchon/cryptarch@0.1.0-alpha.1`, or `bindings/wasm/build.sh` |
+| JavaScript (browser, Node) | an npm package with TypeScript types | `npm install @omnarchon/cryptarch@0.1.0-alpha.2`, or `bindings/wasm/build.sh` |
 
 The Swift, Kotlin, C and JavaScript bindings share one API, so a session, a prekey bundle or a saved blob means the
 same thing in every language. Their first-time setup, the full API table and **the rules every app must follow**
@@ -159,20 +159,20 @@ it, and Bob replies. A message that decrypts to nothing is a cover message: show
 ### Rust
 
 ```sh
-cargo add cryptarch@0.1.0-alpha.1 rand_core@0.10          # name the version: it is a pre-release
+cargo add cryptarch@0.1.0-alpha.2 rand_core@0.10          # name the version: it is a pre-release
 cargo add getrandom@0.4 --features sys_rng              # the examples need an RNG
 # for the post-quantum Triple Ratchet add: --features experimental-spqr to the first command
 ```
 
-Pin the exact version (`=0.1.0-alpha.1`): before 1.0 any release may break. The code is in [Example](#example) above.
+Pin the exact version (`=0.1.0-alpha.2`): before 1.0 any release may break. The code is in [Example](#example) above.
 
 ### Swift
 
 In Xcode, choose File, Add Package Dependencies, enter `https://github.com/omnarchon/cryptarch` and pin the exact
-version `0.1.0-alpha.1`. Or in `Package.swift`:
+version `0.1.0-alpha.2`. Or in `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/omnarchon/cryptarch", exact: "0.1.0-alpha.1")
+.package(url: "https://github.com/omnarchon/cryptarch", exact: "0.1.0-alpha.2")
 // and in your target: .product(name: "Cryptarch", package: "cryptarch")
 ```
 
@@ -207,8 +207,13 @@ if let text = try started.session.decrypt(message: reply) { print(String(decodin
 
 ### Kotlin (Android and JVM)
 
-Not on Maven Central yet. For Android, build the library as an AAR (it needs the Android SDK and NDK, `cargo-ndk`
-and Gradle 9):
+For Android, add the library from Maven Central (it brings JNA with it):
+
+```kotlin
+dependencies { implementation("io.github.omnarchon:cryptarch-android:0.1.0-alpha.2") }
+```
+
+Or build the AAR yourself (it needs the Android SDK and NDK, `cargo-ndk` and Gradle 9):
 
 ```sh
 cd bindings && ./android/build-aar.sh
@@ -217,7 +222,8 @@ cd bindings && ./android/build-aar.sh
 
 The AAR holds the native library for `arm64-v8a`, `armeabi-v7a` and `x86_64`, the generated Kotlin (package
 `dev.cryptarch`) and ProGuard rules, and depends on `net.java.dev.jna:jna:5.17.0@aar`. It needs Android 7 (API 24)
-or later. CI builds it on every change, but it has not been run on a device or emulator. For the JVM on a desktop, `KOTLINC=... JNA_JAR=... ./kotlin/run.sh` builds and runs
+or later. CI builds it on every change and checks its contents and 16 KB alignment, but it has not been run on a device
+or emulator. For the JVM on a desktop, `KOTLINC=... JNA_JAR=... ./kotlin/run.sh` builds and runs
 [`bindings/kotlin/Example.kt`](bindings/kotlin/Example.kt).
 
 ```kotlin
@@ -241,8 +247,8 @@ started.session.decrypt(reply)?.let { println(String(it)) }
 
 ### C
 
-On Linux x86-64, download `cryptarch-c-0.1.0-alpha.1-x86_64-unknown-linux-gnu.tar.gz` from the
-[release](https://github.com/omnarchon/cryptarch/releases/tag/v0.1.0-alpha.1) (it holds `include/cryptarch.h`,
+On Linux x86-64, download `cryptarch-c-0.1.0-alpha.2-x86_64-unknown-linux-gnu.tar.gz` from the
+[release](https://github.com/omnarchon/cryptarch/releases/tag/v0.1.0-alpha.2) (it holds `include/cryptarch.h`,
 `libcryptarch.a`, `libcryptarch.so` and the licences) and check it against `SHA256SUMS`. Anywhere else, build it:
 
 ```sh
@@ -301,7 +307,7 @@ int main(void) {
 ### JavaScript (browser and Node)
 
 ```sh
-npm install @omnarchon/cryptarch@0.1.0-alpha.1
+npm install @omnarchon/cryptarch@0.1.0-alpha.2
 ```
 
 The npm package is the browser build: an ES module with TypeScript types, and `init()` must be called once first. Its
