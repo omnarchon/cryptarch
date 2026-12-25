@@ -137,7 +137,7 @@ devices, and the quick start in the README runs against it.
 ## 9. Not set up yet
 
 * macOS C libraries, and Windows or Linux ARM builds.
-* An emulator or device test of the Android library.
+* A real-device test of the Android library, and arm64 or 32-bit ARM runs (the CI emulators are x86_64).
 
 ## Android library (AAR) and Maven Central
 
@@ -147,7 +147,9 @@ in the Bindings workflow builds it on every change and checks its contents and t
 libraries are 16 KB aligned (the 32-bit one is not, and does not need to be). Locally:
 `cd bindings && ./android/build-aar.sh`. The version is read from `bindings/Cargo.toml`.
 
-Not tested yet: running it on a device or emulator, and the publish workflow below (it has never run).
+The `android-emulator` job runs the instrumented tests (`bindings/android/cryptarch/src/androidTest`, the same
+checks as `bindings/kotlin/Example.kt`) on x86_64 emulators: API 30 and API 35 with 16 KB pages, where the test
+asserts the page size. Not covered: real devices, and the arm64 and 32-bit ARM libraries.
 
 **One-time setup (the maintainer's, nothing here can be done for you):**
 

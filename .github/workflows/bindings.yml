@@ -165,8 +165,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { api-level: 30, target: default }
-          - { api-level: 35, target: google_apis_ps16k }
+          - { api-level: 30, target: default, page-size: 4096 }
+          - { api-level: 35, target: google_apis_ps16k, page-size: 16384 }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -198,10 +198,7 @@ jobs:
           target: ${{ matrix.target }}
           arch: x86_64
           working-directory: bindings/android
-          script: gradle --no-daemon -PVERSION_NAME=${{ env.VERSION_NAME }} :cryptarch:connectedDebugAndroidTest
-      - name: Show the device line from the test log
-        if: always()
-        run: grep -rh "cryptarch test device" bindings/android/cryptarch/build 2>/dev/null | head -3 || true
+          script: gradle --no-daemon -PVERSION_NAME=${{ env.VERSION_NAME }} -Pandroid.testInstrumentationRunnerArguments.expectedPageSize=${{ matrix.page-size }} :cryptarch:connectedDebugAndroidTest
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

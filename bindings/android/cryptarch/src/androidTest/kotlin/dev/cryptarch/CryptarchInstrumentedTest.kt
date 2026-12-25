@@ -7,6 +7,7 @@ import android.os.Build
 import android.system.Os
 import android.system.OsConstants
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -52,6 +53,11 @@ class CryptarchInstrumentedTest {
         val pageSize = Os.sysconf(OsConstants._SC_PAGESIZE)
         println("cryptarch test device: abis=${Build.SUPPORTED_ABIS.toList()} sdk=${Build.VERSION.SDK_INT} pageSize=$pageSize")
         assertTrue(pageSize >= 4096)
+        // CI passes -Pandroid.testInstrumentationRunnerArguments.expectedPageSize=... so a 16 KB image
+        // that quietly ran with 4 KB pages (or the reverse) fails here instead of passing for nothing.
+        InstrumentationRegistry.getArguments().getString("expectedPageSize")?.let {
+            assertEquals("memory page size of the device", it.toLong(), pageSize)
+        }
         assertEquals(1u, apiVersion())
     }
 
