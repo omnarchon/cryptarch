@@ -294,7 +294,7 @@ dependencies = [
 
 [[package]]
 name = "cryptarch"
-version = "0.1.0-alpha"
+version = "0.1.0-alpha.1"
 dependencies = [
  "chacha20poly1305",
  "curve25519-dalek",
@@ -313,7 +313,7 @@ dependencies = [
 
 [[package]]
 name = "cryptarch-c"
-version = "0.1.0-alpha"
+version = "0.1.0-alpha.1"
 dependencies = [
  "cryptarch-embed",
  "zeroize",
@@ -321,7 +321,7 @@ dependencies = [
 
 [[package]]
 name = "cryptarch-embed"
-version = "0.1.0-alpha"
+version = "0.1.0-alpha.1"
 dependencies = [
  "cryptarch",
  "getrandom",
@@ -333,7 +333,7 @@ dependencies = [
 
 [[package]]
 name = "cryptarch-uniffi"
-version = "0.1.0-alpha"
+version = "0.1.0-alpha.1"
 dependencies = [
  "cryptarch-embed",
  "uniffi",
@@ -342,7 +342,7 @@ dependencies = [
 
 [[package]]
 name = "cryptarch-wasm"
-version = "0.1.0-alpha"
+version = "0.1.0-alpha.1"
 dependencies = [
  "cryptarch-embed",
  "js-sys",

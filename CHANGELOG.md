@@ -6,6 +6,34 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0-alpha.1] - 2026-12-25
+
+Adds the Swift package. **Experimental, not audited: do not use to protect real people yet.**
+
+### Highlights
+- **Swift package:** add `https://github.com/omnarchon/cryptarch` with Swift Package Manager (iOS 15 and
+  later, macOS 12 and later). It uses a prebuilt `CryptarchFFI.xcframework`, attached to this release, and
+  the generated Swift wrapper. The XCFramework has slices for iOS devices, the iOS simulator (arm64 and
+  x86_64) and macOS (arm64 and x86_64).
+- **No code change:** no Rust source file changed since `0.1.0-alpha`, so the cryptography and the wire and
+  storage formats are the same. The crates.io and npm packages are republished under the new number so that
+  every package has the same version as the tag.
+- **Review state is unchanged:** five AI auditors and a verifying pass, formal models, fuzzing. **No human has
+  audited it.**
+- **Start here:** the README ("Use it from your language"), `docs/SPEC.md` and `docs/THREAT_MODEL.md`.
+
+### Added
+- `Package.swift` at the repository root and `bindings/swift/make-package.sh`, which builds the XCFramework,
+  computes the SwiftPM checksum and writes the manifest (`RELEASING.md` step 8).
+- An `android` CI job: it builds the shared library for `arm64-v8a`, `armeabi-v7a` and `x86_64` with the NDK and
+  generates the Kotlin source. Nothing Android-related is published yet (no AAR, no Maven Central).
+
+### Changed
+- `cryptarch-kt` and `cryptarch-groups` now contain `LICENSE-APACHE` and `LICENSE-MIT` (they are still not
+  published).
+- README: how to use it from Rust, Swift, Kotlin, C and JavaScript, and what is published.
+- The release workflow's notes are the Highlights block plus a link to this file.
+
 ## [0.1.0-alpha] - 2026-12-25
 
 First release. **Experimental, not audited: do not use to protect real
