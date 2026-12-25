@@ -170,6 +170,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "cryptarch"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "chacha20poly1305",
+ "curve25519-dalek",
+ "ed25519-dalek",
+ "hkdf",
+ "hmac",
+ "ml-dsa",
+ "ml-kem",
+ "rand_core",
+ "reed-solomon-simd",
+ "sha2",
+ "subtle",
+ "x25519-dalek",
+ "zeroize",
+]
+
+[[package]]
+name = "cryptarch-ct-checks"
+version = "0.0.0"
+dependencies = [
+ "chacha20",
+ "cryptarch",
+ "dudect-bencher",
+ "rand",
+ "rand_core",
+]
+
+[[package]]
 name = "crypto-common"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -506,36 +536,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85eae3c4ed2f50dcfe72643da4befc30deadb458a9b590d720cde2f2b1e97da9"
 dependencies = [
  "zerocopy",
-]
-
-[[package]]
-name = "cryptarch"
-version = "0.1.0-alpha"
-dependencies = [
- "chacha20poly1305",
- "curve25519-dalek",
- "ed25519-dalek",
- "hkdf",
- "hmac",
- "ml-dsa",
- "ml-kem",
- "rand_core",
- "reed-solomon-simd",
- "sha2",
- "subtle",
- "x25519-dalek",
- "zeroize",
-]
-
-[[package]]
-name = "cryptarch-ct-checks"
-version = "0.0.0"
-dependencies = [
- "chacha20",
- "dudect-bencher",
- "cryptarch",
- "rand",
- "rand_core",
 ]
 
 [[package]]

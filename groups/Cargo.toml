@@ -1,6 +1,6 @@
 [package]
 name = "cryptarch-groups"
-version = "0.1.0-alpha"
+version = "0.1.0-alpha.1"
 edition = "2024"
 # OpenMLS 0.9 needs Rust 1.91.
 rust-version = "1.91"
@@ -16,7 +16,7 @@ publish = false
 default = []
 
 [dependencies]
-cryptarch = { path = "..", version = "0.1.0-alpha" }
+cryptarch = { path = "..", version = "0.1.0-alpha.1" }
 # The post-quantum cipher suites are behind OpenMLS's draft feature, because
 # draft-ietf-mls-pq-ciphersuites has not assigned final code points (SPEC §28.2).
 openmls = { version = "0.9.2", default-features = false, features = ["draft-ietf-mls-pq-ciphersuites"] }

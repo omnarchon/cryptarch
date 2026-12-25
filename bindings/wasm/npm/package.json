@@ -1,6 +1,6 @@
 {
   "name": "@omnarchon/cryptarch",
-  "version": "0.1.0-alpha",
+  "version": "0.1.0-alpha.1",
   "description": "EXPERIMENTAL, UNAUDITED post-quantum end-to-end encryption (PQXDH + ratchets) for browsers, compiled from Rust. Do not use to protect real people yet.",
   "license": "Apache-2.0 OR MIT",
   "repository": { "type": "git", "url": "https://github.com/omnarchon/cryptarch" },
