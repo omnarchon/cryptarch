@@ -105,6 +105,45 @@ jobs:
         with: { save-if: "${{ github.ref == 'refs/heads/main' }}", workspaces: bindings }
       - run: ./swift/run.sh
 
+  # Android: the shared library for each ABI, built with the NDK that the runner image carries,
+  # and the generated Kotlin source. This is what an Android app (or an AAR) is made from.
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with: { toolchain: stable, targets: "aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android" }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with: { save-if: "${{ github.ref == 'refs/heads/main' }}", workspaces: bindings, key: android }
+      - run: cargo install --locked cargo-ndk@4.1.2
+      - name: Build the library for each ABI
+        run: |
+          set -eu
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          echo "NDK: $ANDROID_NDK_HOME"
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o target/android/jniLibs \
+            build -p cryptarch-uniffi --release --locked
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            f="target/android/jniLibs/$abi/libcryptarch_uniffi.so"
+            test -s "$f"
+            echo "$abi: $(wc -c < "$f") bytes"
+          done
+      - name: Generate the Kotlin source from a built library
+        run: |
+          cargo run -q -p cryptarch-uniffi --features cli --bin uniffi-bindgen --release -- \
+            generate --library target/android/jniLibs/arm64-v8a/libcryptarch_uniffi.so \
+            --language kotlin --no-format --out-dir target/android/kotlin
+          test -s target/android/kotlin/dev/cryptarch/cryptarch.kt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android
+          path: |
+            bindings/target/android/jniLibs
+            bindings/target/android/kotlin
+          if-no-files-found: error
+          retention-days: 14
+
   wasm:
     runs-on: ubuntu-latest
     timeout-minutes: 30
