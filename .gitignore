@@ -12,3 +12,9 @@
 /cross-checks/target/
 /groups/target/
 /kt/target/
+/bindings/android/.gradle/
+/bindings/android/build/
+/bindings/android/cryptarch/build/
+/bindings/android/cryptarch/src/main/jniLibs/
+/bindings/android/cryptarch/src/main/kotlin/
+/bindings/android/local.properties

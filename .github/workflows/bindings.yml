@@ -109,38 +109,45 @@ jobs:
   # and the generated Kotlin source. This is what an Android app (or an AAR) is made from.
   android:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with: { toolchain: stable, targets: "aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android" }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with: { save-if: "${{ github.ref == 'refs/heads/main' }}", workspaces: bindings, key: android }
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with: { gradle-version: "9.9.4" }
       - run: cargo install --locked cargo-ndk@4.1.2
-      - name: Build the library for each ABI
+      - name: Build the Android library (AAR)
+        working-directory: bindings
         run: |
-          set -eu
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           echo "NDK: $ANDROID_NDK_HOME"
-          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o target/android/jniLibs \
-            build -p cryptarch-uniffi --release --locked
-          for abi in arm64-v8a armeabi-v7a x86_64; do
-            f="target/android/jniLibs/$abi/libcryptarch_uniffi.so"
-            test -s "$f"
-            echo "$abi: $(wc -c < "$f") bytes"
-          done
-      - name: Generate the Kotlin source from a built library
+          ./android/build-aar.sh
+      - name: Check the AAR
+        working-directory: bindings
         run: |
-          cargo run -q -p cryptarch-uniffi --features cli --bin uniffi-bindgen --release -- \
-            generate --library target/android/jniLibs/arm64-v8a/libcryptarch_uniffi.so \
-            --language kotlin --no-format --out-dir target/android/kotlin
-          test -s target/android/kotlin/dev/cryptarch/cryptarch.kt
+          set -eu
+          aar=android/cryptarch/build/outputs/aar/cryptarch-release.aar
+          unzip -l "$aar"
+          mkdir -p target/aar-check && cd target/aar-check && unzip -qo "../../$aar"
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            f="jni/$abi/libcryptarch_uniffi.so"
+            test -s "$f"
+            # Android 15 and later need native libraries aligned to 16 KB pages.
+            align=$(readelf -lW "$f" | awk '$1 == "LOAD" { print $NF }' | sort -u | tr '\n' ' ')
+            echo "$abi: $(wc -c < "$f") bytes, LOAD alignment: $align"
+            for a in $align; do [ $((a)) -ge 16384 ] || { echo "::error::$f is not 16 KB aligned ($a)"; exit 1; }; done
+          done
+          unzip -l classes.jar | grep -q "dev/cryptarch/" || { echo "::error::no dev/cryptarch classes in the AAR"; exit 1; }
+          test -s R.txt -o -s AndroidManifest.xml
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: android
-          path: |
-            bindings/target/android/jniLibs
-            bindings/target/android/kotlin
+          path: bindings/android/cryptarch/build/outputs/aar/cryptarch-release.aar
           if-no-files-found: error
           retention-days: 14
 
