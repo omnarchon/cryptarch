@@ -138,13 +138,13 @@ redacted `Debug`.
 JavaScript package on [npm](https://www.npmjs.com/package/@omnarchon/cryptarch), the Swift package (Swift Package
 Manager, from this repository), and a Linux x86-64 C library on the
 [GitHub release](https://github.com/omnarchon/cryptarch/releases/tag/v0.1.0-alpha.1). **Not published:** Maven Central,
-so Kotlin builds from this repository. It is experimental and unaudited: do not use it to protect real people yet.
+so Kotlin builds from this repository (an AAR build script is in `bindings/android/`). It is experimental and unaudited: do not use it to protect real people yet.
 
 | Language | What you get | How |
 |---|---|---|
 | Rust | the full library: sessions, sealed sender, padding, storage | `cargo add cryptarch@0.1.0-alpha.1` (below) |
 | Swift (iOS 15+, macOS 12+) | the `Cryptarch` Swift package | Swift Package Manager (below), or `bindings/swift/build-xcframework.sh` |
-| Kotlin (Android, JVM) | generated Kotlin plus a native library per ABI | `cargo ndk` and the UniFFI generator |
+| Kotlin (Android, JVM) | an Android AAR, or generated Kotlin plus a native library per ABI | `bindings/android/build-aar.sh` (below) |
 | C | `cryptarch.h` and `libcryptarch.a` | the release tarball (Linux x86-64), or `cargo build -p cryptarch-c --release` |
 | JavaScript (browser, Node) | an npm package with TypeScript types | `npm install @omnarchon/cryptarch@0.1.0-alpha.1`, or `bindings/wasm/build.sh` |
 
@@ -207,16 +207,17 @@ if let text = try started.session.decrypt(message: reply) { print(String(decodin
 
 ### Kotlin (Android and JVM)
 
+Not on Maven Central yet. For Android, build the library as an AAR (it needs the Android SDK and NDK, `cargo-ndk`
+and Gradle 9):
+
 ```sh
-cd bindings
-# Android: one library per ABI, then the Kotlin source (needs the NDK and cargo-ndk)
-cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o app/src/main/jniLibs build -p cryptarch-uniffi --release
-cargo run -p cryptarch-uniffi --features cli --bin uniffi-bindgen -- \
-  generate --library <one of the built libraries> --language kotlin --out-dir app/src/main/java
+cd bindings && ./android/build-aar.sh
+# writes android/cryptarch/build/outputs/aar/cryptarch-release.aar
 ```
 
-Add `net.java.dev.jna:jna:5.17.0@aar` to the app's dependencies. The generated package is `dev.cryptarch`. Android
-builds are not in CI yet. For the JVM on a desktop, `KOTLINC=... JNA_JAR=... ./kotlin/run.sh` builds and runs
+The AAR holds the native library for `arm64-v8a`, `armeabi-v7a` and `x86_64`, the generated Kotlin (package
+`dev.cryptarch`) and ProGuard rules, and depends on `net.java.dev.jna:jna:5.17.0@aar`. It needs Android 7 (API 24)
+or later. CI builds it on every change, but it has not been run on a device or emulator. For the JVM on a desktop, `KOTLINC=... JNA_JAR=... ./kotlin/run.sh` builds and runs
 [`bindings/kotlin/Example.kt`](bindings/kotlin/Example.kt).
 
 ```kotlin
