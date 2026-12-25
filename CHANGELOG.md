@@ -6,6 +6,33 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0-alpha.2] - 2026-12-25
+
+Adds the Android library. **Experimental, not audited: do not use to protect real people yet.**
+
+### Highlights
+- **Android library (AAR):** `io.github.omnarchon:cryptarch-android` on Maven Central, and the same file
+  attached to this release. It holds the native library for `arm64-v8a`, `armeabi-v7a` and `x86_64`, the
+  generated Kotlin (package `dev.cryptarch`) and ProGuard rules, and needs Android 7 (API 24) or later. CI builds
+  it and checks its contents and the 16 KB alignment of the 64-bit libraries; **it has not been run on a device
+  or emulator yet**.
+- **No code change:** no Rust source file changed since `0.1.0-alpha.1`, so the cryptography and the wire and
+  storage formats are the same. The crates.io, npm and Swift packages move to the new number so that every
+  package has the same version as the tag.
+- **Review state is unchanged:** five AI auditors and a verifying pass, formal models, fuzzing. **No human has
+  audited it.**
+- **Start here:** the README ("Use it from your language"), `docs/SPEC.md` and `docs/THREAT_MODEL.md`.
+
+### Added
+- `bindings/android/`: a Gradle project that builds the AAR (`build-aar.sh`) and, with the maintainer's Central
+  Portal account and signing key, publishes it (`RELEASING.md`).
+- The release workflow builds the AAR and attaches it to the draft release with the other files.
+
+### Changed
+- The `android` CI job now builds the AAR and checks it instead of only building the shared library.
+- README, `bindings/README.md` and `RELEASING.md` say what is published (Swift package included) and how to build
+  or publish the Android library.
+
 ## [0.1.0-alpha.1] - 2026-12-25
 
 Adds the Swift package. **Experimental, not audited: do not use to protect real people yet.**

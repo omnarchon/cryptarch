@@ -18,3 +18,4 @@
 /bindings/android/cryptarch/src/main/jniLibs/
 /bindings/android/cryptarch/src/main/kotlin/
 /bindings/android/local.properties
+/.build/

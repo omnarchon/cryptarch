@@ -243,7 +243,7 @@ dependencies = [
 
 [[package]]
 name = "cryptarch"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "chacha20poly1305",
  "curve25519-dalek",
@@ -262,7 +262,7 @@ dependencies = [
 
 [[package]]
 name = "cryptarch-c"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "cryptarch-embed",
  "zeroize",
@@ -270,7 +270,7 @@ dependencies = [
 
 [[package]]
 name = "cryptarch-embed"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "cryptarch",
  "getrandom",
