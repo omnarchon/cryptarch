@@ -6,8 +6,8 @@ undone, so each of those steps is run by the maintainer, by hand, on purpose.
 
 | Where | Name | State (checked 25 Dec 2026) |
 |---|---|---|
-| crates.io | `cryptarch` | free |
-| npm | `@omnarchon/cryptarch` | free. Plain `cryptarch` belongs to an unrelated package, and the `@omnarchon` scope needs an npm user or organisation of that name owned by the maintainer |
+| crates.io | `cryptarch` | published: `0.1.0-alpha` (25 Dec 2026) |
+| npm | `@omnarchon/cryptarch` | published: `0.1.0-alpha`. Plain `cryptarch` belongs to an unrelated package, so the package is scoped |
 | GitHub release | `omnarchon/cryptarch` | exists |
 | Swift package, Maven Central | not decided | see steps 8 and 9 |
 

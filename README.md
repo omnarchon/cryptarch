@@ -133,16 +133,19 @@ redacted `Debug`.
 
 ## Use it from your language
 
-**Nothing is published yet** (not crates.io, npm, Maven Central or Swift Package Manager), so every route below builds from
-this repository. It is experimental and unaudited: do not use it to protect real people yet.
+**Published so far (version `0.1.0-alpha`):** the Rust crate on [crates.io](https://crates.io/crates/cryptarch), the
+JavaScript package on [npm](https://www.npmjs.com/package/@omnarchon/cryptarch), and a Linux x86-64 C library on the
+[GitHub release](https://github.com/omnarchon/cryptarch/releases/tag/v0.1.0-alpha). **Not published:** Swift Package
+Manager and Maven Central, so Swift and Kotlin build from this repository. It is experimental and unaudited: do not use
+it to protect real people yet.
 
 | Language | What you get | How |
 |---|---|---|
-| Rust | the full library: sessions, sealed sender, padding, storage | a git dependency (below) |
+| Rust | the full library: sessions, sealed sender, padding, storage | `cargo add cryptarch@0.1.0-alpha` (below) |
 | Swift (iOS, macOS) | `Cryptarch.swift` and `CryptarchFFI.xcframework` | `bindings/swift/build-xcframework.sh` |
 | Kotlin (Android, JVM) | generated Kotlin plus a native library per ABI | `cargo ndk` and the UniFFI generator |
-| C | `cryptarch.h` and `libcryptarch.a` | `cargo build -p cryptarch-c --release` |
-| JavaScript (browser, Node) | an npm package with TypeScript types | `bindings/wasm/build.sh` |
+| C | `cryptarch.h` and `libcryptarch.a` | the release tarball (Linux x86-64), or `cargo build -p cryptarch-c --release` |
+| JavaScript (browser, Node) | an npm package with TypeScript types | `npm install @omnarchon/cryptarch@0.1.0-alpha`, or `bindings/wasm/build.sh` |
 
 The Swift, Kotlin, C and JavaScript bindings share one API, so a session, a prekey bundle or a saved blob means the
 same thing in every language. Their first-time setup, the full API table and **the rules every app must follow**
@@ -154,15 +157,13 @@ it, and Bob replies. A message that decrypts to nothing is a cover message: show
 
 ### Rust
 
-```toml
-[dependencies]
-cryptarch = { git = "https://github.com/omnarchon/cryptarch", rev = "<a commit of main>" }
-# add features = ["experimental-spqr"] for the post-quantum Triple Ratchet
-rand_core = "0.10"                                        # the examples need an RNG
-getrandom = { version = "0.4", features = ["sys_rng"] }
+```sh
+cargo add cryptarch@0.1.0-alpha rand_core@0.10          # name the version: it is a pre-release
+cargo add getrandom@0.4 --features sys_rng              # the examples need an RNG
+# for the post-quantum Triple Ratchet add: --features experimental-spqr to the first command
 ```
 
-Pin a commit with `rev`: before 1.0 any release may break. The code is in [Example](#example) above.
+Pin the exact version (`=0.1.0-alpha`): before 1.0 any release may break. The code is in [Example](#example) above.
 
 ### Swift
 
@@ -228,6 +229,10 @@ started.session.decrypt(reply)?.let { println(String(it)) }
 
 ### C
 
+On Linux x86-64, download `cryptarch-c-0.1.0-alpha-x86_64-unknown-linux-gnu.tar.gz` from the
+[release](https://github.com/omnarchon/cryptarch/releases/tag/v0.1.0-alpha) (it holds `include/cryptarch.h`,
+`libcryptarch.a`, `libcryptarch.so` and the licences) and check it against `SHA256SUMS`. Anywhere else, build it:
+
 ```sh
 cd bindings && cargo build -p cryptarch-c --release
 cc -std=c11 -Ic/include quickstart.c target/release/libcryptarch.a -lpthread -ldl -lm -o quickstart
@@ -282,6 +287,14 @@ int main(void) {
 ```
 
 ### JavaScript (browser and Node)
+
+```sh
+npm install @omnarchon/cryptarch@0.1.0-alpha
+```
+
+The npm package is the browser build: an ES module with TypeScript types, and `init()` must be called once first. Its
+example is in [`bindings/wasm/npm/README.md`](bindings/wasm/npm/README.md). To build it yourself, or to get the Node
+build used in the example below:
 
 ```sh
 rustup target add wasm32-unknown-unknown

@@ -181,5 +181,6 @@ ML-DSA-65 keys and signatures); a short message is about 120 bytes.
   error variants surface as `Internal` and new wire kinds as
   `MessageKind.Other`, so the bindings keep building.
 * Identity upgrades (classic to hybrid) through the bindings.
-* Publishing: npm, Maven Central, a Swift package and a C release tarball.
+* Publishing: Maven Central and a Swift package. (npm and crates.io have `0.1.0-alpha`; the GitHub release has a Linux
+  x86-64 C tarball.)
 * Android CI, and stack measurement on a real bare-metal target.
