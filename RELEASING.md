@@ -157,9 +157,11 @@ Not tested yet: running it on a device or emulator, and the publish step below.
 2. A verified namespace. `io.github.omnarchon` is verified by creating a public GitHub repository
    with the name the portal shows you; delete it afterwards. The coordinates are then
    `io.github.omnarchon:cryptarch-android`.
-3. A GPG key for signing. Publish its public half to a keyserver (`keys.openpgp.org`). Export the
-   private half as ASCII (`gpg --armor --export-secret-keys <id>`) and keep it, and its passphrase,
-   out of the repository.
+3. A GPG key for signing. Make it with the GitHub no-reply address as its email, not a work or personal
+   one: the address is public on the keyserver. Publish its public half to `keyserver.ubuntu.com`
+   (`keys.openpgp.org` hides a user ID until its email is verified, which a no-reply address cannot do).
+   Export the private half as ASCII (`gpg --armor --export-secret-keys <id>`) and keep it, and its
+   passphrase, out of the repository.
 4. A user token from the portal (Account, Generate User Token): a username and a password.
 
 **For each release:**
