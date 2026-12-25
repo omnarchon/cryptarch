@@ -1,0 +1,102 @@
+name: Publish Android (Maven Central)
+
+# Builds the Android library (AAR) from a release tag, signs it and uploads it to the
+# Central Portal as an UNRELEASED deployment. It does not release anything: the maintainer
+# opens https://central.sonatype.com/publishing/deployments, checks the files and presses
+# Publish. A version on Maven Central can never be changed or removed.
+#
+# Manual only. The signing key and the portal token live in the "maven-central" GitHub
+# environment (required reviewer, `main` only), and only the last step can read them.
+# See RELEASING.md, "Android library (AAR) and Maven Central".
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish, for example v0.1.0-alpha.2"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-android
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: maven-central
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Only from main
+        run: |
+          set -eu
+          [ "$GITHUB_REF" = "refs/heads/main" ] || { echo "::error::run this workflow from main, not $GITHUB_REF"; exit 1; }
+      - name: Check the tag name
+        run: |
+          set -eu
+          printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' \
+            || { echo "::error::not a version tag: $TAG"; exit 1; }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tag must be on main and match the crate version
+        run: |
+          set -eu
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor HEAD FETCH_HEAD \
+            || { echo "::error::$TAG is not a commit on main"; exit 1; }
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' bindings/Cargo.toml | head -1)
+          [ "v$version" = "$TAG" ] || { echo "::error::bindings/Cargo.toml says $version, the tag is $TAG"; exit 1; }
+          echo "publishing $version from $(git rev-parse HEAD)"
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with: { toolchain: stable, targets: "aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android" }
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          gradle-version: "9.9.4"
+          cache-disabled: true   # nothing restored from, or saved to, a cache in a job that signs
+      - run: cargo install --locked cargo-ndk@4.1.2
+      # No secrets in this step or any step before the last one.
+      - name: Build the AAR
+        working-directory: bindings
+        run: |
+          set -eu
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          ./android/build-aar.sh
+      - name: Check the AAR
+        working-directory: bindings
+        run: |
+          set -eu
+          aar=android/cryptarch/build/outputs/aar/cryptarch-release.aar
+          unzip -l "$aar"
+          mkdir -p target/aar-check && cd target/aar-check && unzip -qo "../../$aar"
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            f="jni/$abi/libcryptarch_uniffi.so"
+            test -s "$f"
+            align=$(readelf -lW "$f" | awk '$1 == "LOAD" { print $NF }' | sort -u | tr '\n' ' ')
+            echo "$abi: $(wc -c < "$f") bytes, LOAD alignment: $align"
+            [ "$abi" = armeabi-v7a ] && continue
+            for a in $align; do [ $((a)) -ge 16384 ] || { echo "::error::$f is not 16 KB aligned ($a)"; exit 1; }; done
+          done
+          unzip -l classes.jar | grep -q "dev/cryptarch/" || { echo "::error::no dev/cryptarch classes in the AAR"; exit 1; }
+      - name: Sign and upload to the Central Portal (not released)
+        working-directory: bindings/android
+        env:
+          ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.SIGNING_KEY }}
+          ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          set -eu
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' ../Cargo.toml | head -1)
+          gradle --no-daemon -PVERSION_NAME="$version" :cryptarch:publishToMavenCentral
+          echo "Uploaded io.github.omnarchon:cryptarch-android:$version, still unreleased." >> "$GITHUB_STEP_SUMMARY"
+          echo "Check it and press Publish at https://central.sonatype.com/publishing/deployments" >> "$GITHUB_STEP_SUMMARY"

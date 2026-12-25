@@ -10,7 +10,7 @@ undone, so each of those steps is run by the maintainer, by hand, on purpose.
 | npm | `@omnarchon/cryptarch` | published: `0.1.0-alpha` and `0.1.0-alpha.1` (tag `alpha` points at the newer one, `latest` at a placeholder). Plain `cryptarch` belongs to an unrelated package, so the package is scoped |
 | GitHub release | `omnarchon/cryptarch` | published: `v0.1.0-alpha` and `v0.1.0-alpha.1` (pre-releases) |
 | Swift package | this repository, tag `v0.1.0-alpha.1` | published (step 8) |
-| Maven Central | not decided | see step 9 |
+| Maven Central | `io.github.omnarchon:cryptarch-android` | not published yet (workflow: `publish-android.yml`) |
 
 Publishing is irreversible: crates.io and npm let you yank or deprecate a version, never
 delete it, and a name, once used, stays yours but its history stays public.
@@ -136,8 +136,8 @@ devices, and the quick start in the README runs against it.
 
 ## 9. Not set up yet
 
-* Android on Maven Central: the AAR builds (see "Android library" below) but nothing has been
-  published. Attaching the AAR to the GitHub release is not automated either.
+* Android on Maven Central: the AAR is attached to each release, and a manual workflow publishes it
+  (see "Android library" below), but that workflow has not been run yet.
 * macOS C libraries, and Windows or Linux ARM builds.
 * crates.io and npm "trusted publishing" from GitHub Actions, which would replace the tokens.
 
@@ -149,7 +149,7 @@ in the Bindings workflow builds it on every change and checks its contents and t
 libraries are 16 KB aligned (the 32-bit one is not, and does not need to be). Locally:
 `cd bindings && ./android/build-aar.sh`. The version is read from `bindings/Cargo.toml`.
 
-Not tested yet: running it on a device or emulator, and the publish step below.
+Not tested yet: running it on a device or emulator, and the publish workflow below (it has never run).
 
 **One-time setup (the maintainer's, nothing here can be done for you):**
 
@@ -164,22 +164,36 @@ Not tested yet: running it on a device or emulator, and the publish step below.
    passphrase, out of the repository.
 4. A user token from the portal (Account, Generate User Token): a username and a password.
 
-**For each release:**
+5. In the repository, Settings, Environments, New environment `maven-central`: tick "Required
+   reviewers" (yourself) and under "Deployment branches and tags" allow only `main`. Add four
+   environment secrets (type them into the GitHub page, never into a chat or a file in the repository):
 
-```sh
-cd bindings
-export ORG_GRADLE_PROJECT_mavenCentralUsername=...        # the portal token's two halves
-export ORG_GRADLE_PROJECT_mavenCentralPassword=...
-export ORG_GRADLE_PROJECT_signingInMemoryKey="$(cat private-key.asc)"
-export ORG_GRADLE_PROJECT_signingInMemoryKeyPassword=...
-./android/build-aar.sh
-cd android && gradle --no-daemon -PVERSION_NAME="$(sed -n 's/^version = "\(.*\)"/\1/p' ../Cargo.toml | head -1)" :cryptarch:publishToMavenCentral
-```
+   | Secret | Value |
+   |---|---|
+   | `MAVEN_CENTRAL_USERNAME` | the portal token's username half |
+   | `MAVEN_CENTRAL_PASSWORD` | the portal token's password half |
+   | `SIGNING_KEY` | the whole ASCII-armoured private key (on a Mac: `pbcopy < private-key.asc`, then paste) |
+   | `SIGNING_KEY_PASSWORD` | the key's passphrase |
 
-The config leaves the release unreleased (`automaticRelease = false`): open the deployment at
+**For each release (from GitHub Actions):** Actions, "Publish Android (Maven Central)", Run workflow
+on `main`, tag `v0.1.0-alpha.2` (the tag must be a commit on `main` and match `bindings/Cargo.toml`).
+Approve the deployment when GitHub asks. The workflow builds the AAR from the tag with the same
+toolchain as the Release workflow, checks its contents and 16 KB alignment, and only then, in its
+last step, reads the secrets to sign and upload. It uploads an **unreleased** deployment: open
 <https://central.sonatype.com/publishing/deployments>, check the files, and press Publish. A version on
 Maven Central can never be changed or removed, so check first. Maven versions are independent of git
 tags, but keep them equal to the crate's.
+
+The published AAR is rebuilt by this workflow, so it is not byte-identical to the one attached to the
+GitHub release (a zip carries timestamps, and the Rust build is not guaranteed reproducible). Both
+come from the same tag and the same checks, but only the release file carries the build attestation.
+
+**Locally (not recommended):** needs JDK 17, Gradle 9, `cargo-ndk`, the Rust Android targets and an
+NDK 28 or newer (an older NDK builds the 64-bit libraries without 16 KB alignment unless you set
+`RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"`). Export the four values as
+`ORG_GRADLE_PROJECT_mavenCentralUsername`, `…Password`, `…signingInMemoryKey`, `…signingInMemoryKeyPassword`,
+run `./android/build-aar.sh`, then in `bindings/android`:
+`gradle --no-daemon -PVERSION_NAME=<version> :cryptarch:publishToMavenCentral`.
 
 ## Publishing `cryptarch-kt` and `cryptarch-groups` (not decided yet)
 
