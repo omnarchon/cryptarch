@@ -130,6 +130,21 @@ that the version tag then points at. This is not set up yet.
 * macOS C libraries, and Windows or Linux ARM builds.
 * crates.io and npm "trusted publishing" from GitHub Actions, which would replace the tokens.
 
+## Publishing `cryptarch-kt` and `cryptarch-groups` (not decided yet)
+
+Both are `publish = false` on purpose. Before removing that line, decide:
+
+* **`cryptarch-groups`:** its README says the draft MLS cipher suites' code points are provisional, so
+  the crate is not published. Publish only once that is no longer true, or reword the README to say
+  what an alpha user is accepting.
+* **`cryptarch-kt`:** its wire format (version 3) is a prototype (SPEC §27.10). An alpha is fine if
+  the README keeps saying so.
+
+When decided: remove `publish = false`, publish from a clean checkout after the core crate is
+on crates.io (`cargo package` first: it builds each crate against the published core), in this order,
+from each crate's own folder: `cryptarch-kt`, then `cryptarch-groups`. Each folder carries its own copy
+of `LICENSE-APACHE` and `LICENSE-MIT` (cargo packages only what is inside the folder).
+
 ## 10. Publish the GitHub release
 
 Open the draft, read the notes, check the file list and `SHA256SUMS`, keep **pre-release**
