@@ -107,20 +107,31 @@ Take the `.tgz` from the draft release (it is the file the workflow built and at
 `--tag alpha` keeps `npm install @omnarchon/cryptarch` from picking up a pre-release by
 default.
 
-## 8. Mac-only files (Swift package, macOS libraries)
+## 8. Swift package (Mac only)
 
-CI does not build these (the macOS runners are often unavailable).
+CI does not build this (the macOS runners are often unavailable). SwiftPM needs a tag that
+contains a `Package.swift`, so the Swift package ships with a release whose tag points at a commit
+that has it: do this *before* step 5 for that release.
 
 ```sh
-cd bindings && ./swift/build-xcframework.sh       # needs Xcode; writes target/xcframework/
-cd target/xcframework && zip -r CryptarchFFI.xcframework.zip CryptarchFFI.xcframework
-swift package compute-checksum CryptarchFFI.xcframework.zip
+cd bindings
+./swift/make-package.sh 0.1.0-alpha.1     # the version you are about to tag
 ```
 
-Upload the zip and `Cryptarch.swift` to the draft release. To let people add it with Swift
-Package Manager, add a `Package.swift` at the repository root with a `binaryTarget` whose
-`url` is the zip's release URL and whose `checksum` is the value printed above, in a commit
-that the version tag then points at. This is not set up yet.
+It builds `CryptarchFFI.xcframework`, zips it, computes the SwiftPM checksum, copies the generated
+`Cryptarch.swift` to `bindings/swift/Sources/Cryptarch/` and writes `Package.swift` at the repository
+root with the release URL and checksum. Open a PR with those two files and merge it, tag that commit
+(step 5), and when the Release workflow has made the draft, upload **the same zip** (the checksum only
+fits those exact bytes):
+
+```sh
+gh release upload v0.1.0-alpha.1 bindings/target/xcframework/CryptarchFFI.xcframework.zip
+```
+
+People then add it with `.package(url: "https://github.com/omnarchon/cryptarch", from: "0.1.0-alpha.1")`
+(or `exact:`). The package declares iOS 15 and macOS 12, which is what Xcode 27 can build for. Tested on this
+Mac with a local copy of the package: it builds for macOS, the iOS simulator (arm64 and x86_64) and iOS
+devices, and the quick start in the README runs against it.
 
 ## 9. Not set up yet
 
