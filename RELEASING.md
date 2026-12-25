@@ -124,9 +124,10 @@ that the version tag then points at. This is not set up yet.
 
 ## 9. Not set up yet
 
-* Android: the AAR (`cargo ndk` plus the UniFFI Kotlin source) has no CI job. Add one, attach
-  the AAR to the release, and consider Maven Central later (it needs a verified namespace
-  such as `io.github.omnarchon` and a signing key).
+* Android: the `android` job in the Bindings workflow builds the shared library for `arm64-v8a`,
+  `armeabi-v7a` and `x86_64` and generates the Kotlin source (uploaded as the `android` artifact).
+  Still missing: a Gradle project that packs them into an AAR, attaching the AAR to the release,
+  and Maven Central (it needs a verified namespace such as `io.github.omnarchon` and a signing key).
 * macOS C libraries, and Windows or Linux ARM builds.
 * crates.io and npm "trusted publishing" from GitHub Actions, which would replace the tokens.
 
