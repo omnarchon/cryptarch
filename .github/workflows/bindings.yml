@@ -94,8 +94,16 @@ jobs:
 
   # macOS: free here (public repository). On a private repository set
   # `if: github.event_name != 'pull_request'` to keep it off every change.
+  #
+  # Runs on an Intel image on purpose. `macos-latest` is macOS 26 on arm64, a pool with so little capacity
+  # that the job was never given a machine and GitHub cancelled it after 15 minutes ("The job was not
+  # acquired by Runner of type hosted ... Due to capacity constraints, jobs targeting macOS arm64 runners
+  # may experience longer queue times"). The Intel pool picks the job up in about two minutes.
+  # GitHub retires the last Intel image (macos-15-intel) in August 2027: then use an arm64 label again,
+  # or a self-hosted or larger runner. Not covered here: Apple-silicon (arm64) macOS, tested by hand with
+  # swift/make-package.sh.
   swift:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
