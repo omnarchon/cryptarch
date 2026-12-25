@@ -16,12 +16,13 @@ protection. It glues together well-known, already-reviewed crypto crates
 | M2 Double Ratchet | Per-message keys, DH ratchet, capped skipped-key cache for late and out-of-order messages, old keys wiped | ✅ done |
 | M3 Sessions + wire format | `Session` API, versioned wire format, encrypted export / import, safety numbers, fuzz targets, chat example | ✅ done (fuzzing: 20-minute runs so far, plan asks for 24 h) |
 | M4 PQ ratchet | Triple Ratchet: SPQR with ML-KEM-768 chunks mixed into every message key (feature `experimental-spqr`, **experimental**) | ✅ done (deviations D6–D8 in SPEC §21) |
-| M5 Hardening | Constant-time audit and dudect timing checks, complete API docs, benchmarks, cargo-deny / cargo-audit clean, `0.1.0-alpha` | ✅ done (release not yet tagged or published) |
+| M5 Hardening | Constant-time audit and dudect timing checks, complete API docs, benchmarks, cargo-deny / cargo-audit clean, `0.1.0-alpha` | ✅ done (released as `0.1.0-alpha`) |
 | v2 Phase 1 Hybrid identities | Ed25519 + ML-DSA-65 identities (RFC 10073 composite signatures), handshake transcript binding, optional initiator signature, wire format v2, migration by cross-signing, downgrade protection (SPEC §26) | 🚧 built and tested, not reviewed |
 | v2 Phase 5 PQ groups | Separate crate [`cryptarch-groups`](groups/): MLS via OpenMLS with the hybrid X-Wing (X25519 + ML-KEM-768) + ML-DSA suite, hybrid identities as credentials, checked on every change (SPEC §28) | 🚧 built and tested, not reviewed; Audit B to come |
 | v2 Phase 6 Less metadata | Padding to size buckets (on by default for hybrid identities), cover messages, post-quantum sealed-sender envelopes; what stays visible is in `docs/METADATA.md` (SPEC §29) | 🚧 built and tested, not reviewed |
 
-`0.1.0-alpha` is the first release. It is **experimental**: the wire and
+`0.1.0-alpha` was the first release and `0.1.0-alpha.1` is the current one (it adds the Swift package; the code is
+the same). It is **experimental**: the wire and
 storage formats may still change, nothing has been audited, and the
 post-quantum ratchet stays behind a feature flag. See
 [`docs/SPEC.md`](docs/SPEC.md) §24–§25 for what M5 checked and what it
@@ -133,19 +134,19 @@ redacted `Debug`.
 
 ## Use it from your language
 
-**Published so far (version `0.1.0-alpha`):** the Rust crate on [crates.io](https://crates.io/crates/cryptarch), the
-JavaScript package on [npm](https://www.npmjs.com/package/@omnarchon/cryptarch), and a Linux x86-64 C library on the
-[GitHub release](https://github.com/omnarchon/cryptarch/releases/tag/v0.1.0-alpha). **Not published:** Swift Package
-Manager and Maven Central, so Swift and Kotlin build from this repository. It is experimental and unaudited: do not use
-it to protect real people yet.
+**Published so far (version `0.1.0-alpha.1`):** the Rust crate on [crates.io](https://crates.io/crates/cryptarch), the
+JavaScript package on [npm](https://www.npmjs.com/package/@omnarchon/cryptarch), the Swift package (Swift Package
+Manager, from this repository), and a Linux x86-64 C library on the
+[GitHub release](https://github.com/omnarchon/cryptarch/releases/tag/v0.1.0-alpha.1). **Not published:** Maven Central,
+so Kotlin builds from this repository. It is experimental and unaudited: do not use it to protect real people yet.
 
 | Language | What you get | How |
 |---|---|---|
-| Rust | the full library: sessions, sealed sender, padding, storage | `cargo add cryptarch@0.1.0-alpha` (below) |
-| Swift (iOS, macOS) | `Cryptarch.swift` and `CryptarchFFI.xcframework` | `bindings/swift/build-xcframework.sh` |
+| Rust | the full library: sessions, sealed sender, padding, storage | `cargo add cryptarch@0.1.0-alpha.1` (below) |
+| Swift (iOS 15+, macOS 12+) | the `Cryptarch` Swift package | Swift Package Manager (below), or `bindings/swift/build-xcframework.sh` |
 | Kotlin (Android, JVM) | generated Kotlin plus a native library per ABI | `cargo ndk` and the UniFFI generator |
 | C | `cryptarch.h` and `libcryptarch.a` | the release tarball (Linux x86-64), or `cargo build -p cryptarch-c --release` |
-| JavaScript (browser, Node) | an npm package with TypeScript types | `npm install @omnarchon/cryptarch@0.1.0-alpha`, or `bindings/wasm/build.sh` |
+| JavaScript (browser, Node) | an npm package with TypeScript types | `npm install @omnarchon/cryptarch@0.1.0-alpha.1`, or `bindings/wasm/build.sh` |
 
 The Swift, Kotlin, C and JavaScript bindings share one API, so a session, a prekey bundle or a saved blob means the
 same thing in every language. Their first-time setup, the full API table and **the rules every app must follow**
@@ -158,17 +159,27 @@ it, and Bob replies. A message that decrypts to nothing is a cover message: show
 ### Rust
 
 ```sh
-cargo add cryptarch@0.1.0-alpha rand_core@0.10          # name the version: it is a pre-release
+cargo add cryptarch@0.1.0-alpha.1 rand_core@0.10          # name the version: it is a pre-release
 cargo add getrandom@0.4 --features sys_rng              # the examples need an RNG
 # for the post-quantum Triple Ratchet add: --features experimental-spqr to the first command
 ```
 
-Pin the exact version (`=0.1.0-alpha`): before 1.0 any release may break. The code is in [Example](#example) above.
+Pin the exact version (`=0.1.0-alpha.1`): before 1.0 any release may break. The code is in [Example](#example) above.
 
 ### Swift
 
+In Xcode, choose File, Add Package Dependencies, enter `https://github.com/omnarchon/cryptarch` and pin the exact
+version `0.1.0-alpha.1`. Or in `Package.swift`:
+
+```swift
+.package(url: "https://github.com/omnarchon/cryptarch", exact: "0.1.0-alpha.1")
+// and in your target: .product(name: "Cryptarch", package: "cryptarch")
+```
+
+To build it yourself instead (on a Mac with Xcode):
+
 ```sh
-cd bindings && ./swift/build-xcframework.sh   # on a Mac with Xcode
+cd bindings && ./swift/build-xcframework.sh
 ```
 
 This writes `bindings/target/xcframework/`: add `CryptarchFFI.xcframework` and `Cryptarch.swift` to your app target.
@@ -229,8 +240,8 @@ started.session.decrypt(reply)?.let { println(String(it)) }
 
 ### C
 
-On Linux x86-64, download `cryptarch-c-0.1.0-alpha-x86_64-unknown-linux-gnu.tar.gz` from the
-[release](https://github.com/omnarchon/cryptarch/releases/tag/v0.1.0-alpha) (it holds `include/cryptarch.h`,
+On Linux x86-64, download `cryptarch-c-0.1.0-alpha.1-x86_64-unknown-linux-gnu.tar.gz` from the
+[release](https://github.com/omnarchon/cryptarch/releases/tag/v0.1.0-alpha.1) (it holds `include/cryptarch.h`,
 `libcryptarch.a`, `libcryptarch.so` and the licences) and check it against `SHA256SUMS`. Anywhere else, build it:
 
 ```sh
@@ -289,7 +300,7 @@ int main(void) {
 ### JavaScript (browser and Node)
 
 ```sh
-npm install @omnarchon/cryptarch@0.1.0-alpha
+npm install @omnarchon/cryptarch@0.1.0-alpha.1
 ```
 
 The npm package is the browser build: an ES module with TypeScript types, and `init()` must be called once first. Its

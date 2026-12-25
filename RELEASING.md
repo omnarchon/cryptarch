@@ -6,10 +6,11 @@ undone, so each of those steps is run by the maintainer, by hand, on purpose.
 
 | Where | Name | State (checked 25 Dec 2026) |
 |---|---|---|
-| crates.io | `cryptarch` | published: `0.1.0-alpha` (25 Dec 2026) |
-| npm | `@omnarchon/cryptarch` | published: `0.1.0-alpha`. Plain `cryptarch` belongs to an unrelated package, so the package is scoped |
-| GitHub release | `omnarchon/cryptarch` | exists |
-| Swift package, Maven Central | not decided | see steps 8 and 9 |
+| crates.io | `cryptarch` | published: `0.1.0-alpha` and `0.1.0-alpha.1` (25 Dec 2026) |
+| npm | `@omnarchon/cryptarch` | published: `0.1.0-alpha` and `0.1.0-alpha.1` (tag `alpha` points at the newer one, `latest` at a placeholder). Plain `cryptarch` belongs to an unrelated package, so the package is scoped |
+| GitHub release | `omnarchon/cryptarch` | published: `v0.1.0-alpha` and `v0.1.0-alpha.1` (pre-releases) |
+| Swift package | this repository, tag `v0.1.0-alpha.1` | published (step 8) |
+| Maven Central | not decided | see step 9 |
 
 Publishing is irreversible: crates.io and npm let you yank or deprecate a version, never
 delete it, and a name, once used, stays yours but its history stays public.
