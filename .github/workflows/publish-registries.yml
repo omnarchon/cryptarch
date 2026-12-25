@@ -78,9 +78,9 @@ jobs:
           run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release.yml --event push --branch "$TAG" --status success --limit 1 --json databaseId --jq '.[0].databaseId')
           [ -n "$run" ] || { echo "::error::no successful Release run for $TAG"; exit 1; }
           echo "Release run: $run"
-          gh run download "$run" --repo "$GITHUB_REPOSITORY" -n crate -D built
+          gh run download "$run" --repo "$GITHUB_REPOSITORY" -n crate -D "$RUNNER_TEMP/built"   # outside the checkout: cargo refuses a dirty tree
           cargo package --locked
-          a=$(sha256sum "built/cryptarch-$VERSION.crate" | cut -d' ' -f1)
+          a=$(sha256sum "$RUNNER_TEMP/built/cryptarch-$VERSION.crate" | cut -d' ' -f1)
           b=$(sha256sum "target/package/cryptarch-$VERSION.crate" | cut -d' ' -f1)
           echo "release build: $a"; echo "packaged now:  $b"
           [ "$a" = "$b" ] || { echo "::error::the crate differs from the Release workflow's build"; exit 1; }
@@ -130,15 +130,16 @@ jobs:
           run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release.yml --event push --branch "$TAG" --status success --limit 1 --json databaseId --jq '.[0].databaseId')
           [ -n "$run" ] || { echo "::error::no successful Release run for $TAG"; exit 1; }
           echo "Release run: $run"
-          gh run download "$run" --repo "$GITHUB_REPOSITORY" -n npm -D built
-          find built -type f -exec ls -l {} +
-          f="built/omnarchon-cryptarch-$VERSION.tgz"
+          gh run download "$run" --repo "$GITHUB_REPOSITORY" -n npm -D "$RUNNER_TEMP/built"
+          find "$RUNNER_TEMP/built" -type f -exec ls -l {} +
+          f="$RUNNER_TEMP/built/omnarchon-cryptarch-$VERSION.tgz"
           test -s "$f"
-          [ "$(find built -type f | wc -l)" = 1 ] || { echo "::error::expected exactly one file in the npm artifact"; exit 1; }
+          [ "$(find "$RUNNER_TEMP/built" -type f | wc -l)" = 1 ] || { echo "::error::expected exactly one file in the npm artifact"; exit 1; }
           gh attestation verify "$f" --repo "$GITHUB_REPOSITORY"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: { node-version: "22" }
       - name: A new enough npm (trusted publishing needs 11.5.1 or later)
         run: npm install -g npm@11.21.3 && npm -v
       - name: Publish to npm
-        run: npm publish "built/omnarchon-cryptarch-$VERSION.tgz" --access public --tag alpha
+        # An absolute path: npm reads a bare "built/x.tgz" as a GitHub user/repo shorthand.
+        run: npm publish "$RUNNER_TEMP/built/omnarchon-cryptarch-$VERSION.tgz" --access public --tag alpha
