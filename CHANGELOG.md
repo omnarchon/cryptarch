@@ -6,6 +6,8 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+- Android: instrumented tests run the library on emulators in CI (API 30, and API 35 with 16 KB pages).
+
 ## [0.1.0-alpha.2] - 2026-12-25
 
 Adds the Android library. **Experimental, not audited: do not use to protect real people yet.**

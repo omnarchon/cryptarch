@@ -222,8 +222,10 @@ cd bindings && ./android/build-aar.sh
 
 The AAR holds the native library for `arm64-v8a`, `armeabi-v7a` and `x86_64`, the generated Kotlin (package
 `dev.cryptarch`) and ProGuard rules, and depends on `net.java.dev.jna:jna:5.17.0@aar`. It needs Android 7 (API 24)
-or later. CI builds it on every change and checks its contents and 16 KB alignment, but it has not been run on a device
-or emulator. For the JVM on a desktop, `KOTLINC=... JNA_JAR=... ./kotlin/run.sh` builds and runs
+or later. CI builds it on every change, checks its contents and 16 KB alignment, and runs the tests in
+[`bindings/android/cryptarch/src/androidTest`](bindings/android/cryptarch/src/androidTest) on x86_64 emulators (Android 11,
+and Android 15 with 16 KB pages). It has not been run on a real device, and the arm64 and 32-bit ARM libraries are
+not run in CI. For the JVM on a desktop, `KOTLINC=... JNA_JAR=... ./kotlin/run.sh` builds and runs
 [`bindings/kotlin/Example.kt`](bindings/kotlin/Example.kt).
 
 ```kotlin
