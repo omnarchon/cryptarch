@@ -31,7 +31,22 @@ Design, sizes and open questions: [SPEC §28](../docs/SPEC.md#28-group-chats-on-
 * `cargo test --release --test large -- --ignored` — a 1,000-member group.
 * `cargo run --release --example sizes` — message sizes against classic MLS.
 
-Needs Rust 1.91 (OpenMLS 0.9). The draft cipher suites' code points are
-provisional, so this crate is not published yet.
+Needs Rust 1.91 (OpenMLS 0.9).
+
+```sh
+cargo add cryptarch-groups@=0.1.0-alpha.2 cryptarch@=0.1.0-alpha.2   # exact versions: they are pre-releases
+```
+
+## What an alpha user accepts
+
+* **The cipher suites are from an IETF draft, and their code points are provisional**
+  (draft-ietf-mls-pq-ciphersuites, SPEC §28.2). Until the final RFC assigns them, groups made by one release
+  may not interoperate with another release, or with other MLS software. A later version may change the
+  suite identifiers, which would make groups made now unreadable by it. Do not keep groups you could not
+  recreate, and pin the exact version.
+* **Not reviewed.** The group code (and OpenMLS as used here) has had no outside audit. The core crate's own
+  status is in the [main README](../README.md).
+* **No server.** Your app supplies the delivery service (the `DeliveryService` trait). The Kotlin, Swift,
+  JavaScript and C bindings do not include groups.
 
 Licence: Apache-2.0 OR MIT.

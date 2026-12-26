@@ -10,7 +10,6 @@ readme = "README.md"
 keywords = ["cryptography", "e2ee", "post-quantum", "mls", "group-chat"]
 categories = ["cryptography"]
 repository = "https://github.com/omnarchon/cryptarch"
-publish = false
 
 [features]
 default = []

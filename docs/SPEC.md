@@ -1908,7 +1908,7 @@ RustCrypto `ml-kem` / `ml-dsa`, the same primitives this crate uses.
   secrets (§28.4, pure-ciphertext policy).
 * The code points are provisional. Until the RFC is out, groups made by
   one release may not interoperate with another, which is why the crate
-  is versioned and published separately (`publish = false` for now).
+  is versioned and published separately, as an alpha with that warning in its README.
 
 ### 28.3 Credential: one identity for chats and groups
 
