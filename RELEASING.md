@@ -34,7 +34,7 @@ cargo deny check
 cargo audit
 (cd ct-checks && cargo run --release)                # every |t| < 5, control fails
 cargo bench --all-features                           # update docs/BENCHMARKS.md if it moved
-(cd bindings && ./swift/run.sh)                      # on a Mac: the CI swift job often gets no runner
+(cd bindings && ./swift/run.sh)                      # CI runs it on an Intel macOS image; run it on a Mac too (Apple silicon)
 ```
 
 ## 2. Version and notes
@@ -110,7 +110,8 @@ a path. docs.rs builds the documentation with all features (see `[package.metada
 
 ## 8. Swift package (Mac only)
 
-CI does not build this (the macOS runners are often unavailable). SwiftPM needs a tag that
+CI does not build the xcframework or the package (the `swift` job only runs the example, on an Intel macOS image:
+the arm64 macOS pool has no capacity). SwiftPM needs a tag that
 contains a `Package.swift`, so the Swift package ships with a release whose tag points at a commit
 that has it: do this *before* step 5 for that release.
 
