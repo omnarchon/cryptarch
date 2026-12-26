@@ -6,6 +6,8 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+- `cryptarch-groups` 0.1.0-alpha.2 is on crates.io (alpha, Rust only). `publish-registries.yml` gained a `groups` job for later versions: it refuses unless the tag is on `main` and the groups CI jobs passed on it, but it cannot compare with a Release build, because the Release workflow does not build groups.
+
 - `cryptarch-groups` is publishable (alpha). Its README now says what an alpha user accepts: provisional draft cipher suite code points, no audit, no server, not in the bindings.
 
 - CI: the Swift job runs on an Intel macOS image, because the arm64 pool never gave it a machine (it was cancelled on every run).
