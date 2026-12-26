@@ -9,7 +9,10 @@ readme = "README.md"
 keywords = ["cryptography", "e2ee", "post-quantum", "key-transparency"]
 categories = ["cryptography", "no-std"]
 repository = "https://github.com/omnarchon/cryptarch"
-publish = false
+
+[package.metadata.docs.rs]
+# The reference log is part of the documented API; the test-util methods that fake a lying log are not.
+features = ["reference-log"]
 
 [features]
 default = []

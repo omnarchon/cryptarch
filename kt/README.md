@@ -66,4 +66,27 @@ evidence through an auditor's head, vouching on a 300-entry log, a
 failed batch rolling back, and saving and resuming (also across a log
 key rotation).
 
+## Using it
+
+```sh
+cargo add cryptarch-kt@0.1.0-alpha.2 cryptarch@0.1.0-alpha.2   # name the versions: they are pre-releases
+```
+
+Pin the exact version (`=0.1.0-alpha.2`): before 1.0 any release may break, and the wire format is a prototype.
+The crate is `#![no_std]` (with `alloc`), pure Rust, no `unsafe`.
+
+**From native Android code.** Rust code in an Android app (built with the NDK, for example through
+[`cargo-ndk`](https://github.com/bbqsrc/cargo-ndk)) can use the crate directly. There is no JNI layer and nothing
+native to ship besides your own library. CI checks that it compiles for the three Android targets:
+
+```sh
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+cargo install cargo-ndk
+cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o app/src/main/jniLibs build --release   # your own crate that depends on cryptarch-kt
+```
+
+It is **not** part of the Android library on Maven Central (`cryptarch-android`) or of the Swift, JavaScript and C
+bindings: those expose the messaging API only. A Kotlin or Java app, or C++ code, cannot call the verifier until a
+binding for it exists; write the verifier side in Rust and call it through your own binding.
+
 Licensed under Apache-2.0 or MIT, at your option.

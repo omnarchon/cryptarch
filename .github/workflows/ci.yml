@@ -113,7 +113,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with: { toolchain: stable, components: "clippy,rustfmt", targets: thumbv7em-none-eabihf }
+        with: { toolchain: stable, components: "clippy,rustfmt", targets: "thumbv7em-none-eabihf,aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android" }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with: { save-if: "${{ github.ref == 'refs/heads/main' }}", workspaces: kt }
       - run: cd kt && cargo fmt --check
@@ -123,6 +123,16 @@ jobs:
       - run: cd kt && cargo doc --locked --no-deps --all-features
         env: { RUSTDOCFLAGS: -D warnings }
       - run: cd kt && cargo build --locked --target thumbv7em-none-eabihf
+      # Native Android code (Rust through the NDK) can use the crate: it is pure Rust, no JNI. A library
+      # build needs no linker, so the targets alone are enough to check that it compiles for each ABI.
+      - name: Builds for the Android targets
+        run: |
+          set -eu
+          cd kt
+          for t in aarch64-linux-android armv7-linux-androideabi x86_64-linux-android; do
+            cargo build --locked --target "$t"
+            cargo build --locked --target "$t" --all-features
+          done
 
   no_std-and-wasm:
     runs-on: ubuntu-latest

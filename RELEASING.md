@@ -104,9 +104,10 @@ By hand (without the workflow), with a token you made yourself and typed only in
 (`read -rs CARGO_REGISTRY_TOKEN && export CARGO_REGISTRY_TOKEN`): `cargo publish --locked` from a clean
 checkout of the tag, and `npm publish <the .tgz from the release> --access public --tag alpha`.
 
-Only the core crate goes to crates.io now: `cryptarch-kt` and `cryptarch-groups` are
-`publish = false` until their dependency on the core crate has a version number instead of
-a path. docs.rs builds the documentation with all features (see `[package.metadata.docs.rs]`).
+The core crate goes out through the workflow. `cryptarch-kt` is publishable (no `publish = false`): its first
+version is published by hand, because crates.io cannot set up trusted publishing for a crate that does not
+exist yet (see "Publishing `cryptarch-kt`" below). `cryptarch-groups` is still `publish = false`. docs.rs builds
+the documentation with all features (see `[package.metadata.docs.rs]`; for `cryptarch-kt`, with `reference-log`).
 
 ## 8. Swift package (Mac only)
 
@@ -196,20 +197,36 @@ NDK 28 or newer (an older NDK builds the 64-bit libraries without 16 KB alignmen
 run `./android/build-aar.sh`, then in `bindings/android`:
 `gradle --no-daemon -PVERSION_NAME=<version> :cryptarch:publishToMavenCentral`.
 
-## Publishing `cryptarch-kt` and `cryptarch-groups` (not decided yet)
+## Publishing `cryptarch-kt`
 
-Both are `publish = false` on purpose. Before removing that line, decide:
+Decided: it is published as an alpha, because its README says plainly that it is experimental, unaudited and a
+prototype wire format (SPEC §27.10), and it is pure Rust that also builds for the Android targets (checked in CI).
 
-* **`cryptarch-groups`:** its README says the draft MLS cipher suites' code points are provisional, so
-  the crate is not published. Publish only once that is no longer true, or reword the README to say
-  what an alpha user is accepting.
-* **`cryptarch-kt`:** its wire format (version 3) is a prototype (SPEC §27.10). An alpha is fine if
-  the README keeps saying so.
+**First version, by hand** (crates.io cannot set up trusted publishing before the crate exists). Make a token at
+<https://crates.io/settings/tokens> with only the `publish-new` scope, restricted to the crate name `cryptarch-kt`,
+expiring in a day, and type it into your own terminal only:
 
-When decided: remove `publish = false`, publish from a clean checkout after the core crate is
-on crates.io (`cargo package` first: it builds each crate against the published core), in this order,
-from each crate's own folder: `cryptarch-kt`, then `cryptarch-groups`. Each folder carries its own copy
-of `LICENSE-APACHE` and `LICENSE-MIT` (cargo packages only what is inside the folder).
+```sh
+git clone --branch cryptarch-kt-v0.1.0-alpha.2 https://github.com/omnarchon/cryptarch ~/cryptarch-kt-publish
+cd ~/cryptarch-kt-publish/kt
+read -rs CARGO_REGISTRY_TOKEN && export CARGO_REGISTRY_TOKEN
+cargo publish --dry-run --locked
+cargo publish --locked
+unset CARGO_REGISTRY_TOKEN        # then delete the token on crates.io
+```
+
+The tag `cryptarch-kt-v<version>` marks the commit a kt version came from (the Release workflow only reacts to
+`v*` tags, so it does not start). **After it is published:** on crates.io, `cryptarch-kt`, Settings, Trusted
+Publishing: owner `omnarchon`, repository `cryptarch`, workflow `publish-registries.yml`, environment
+`crates-io`, then extend that workflow with a job for `kt/` and run later versions through it.
+
+## Publishing `cryptarch-groups` (not decided yet)
+
+`publish = false` on purpose. Its README says the draft MLS cipher suites' code points are provisional, so the
+crate is not published. Publish only once that is no longer true, or reword the README to say what an alpha user
+is accepting. When decided: remove `publish = false`, run `cargo package` from its folder (it builds against the
+published core), and publish after `cryptarch-kt`. Each folder carries its own copy of `LICENSE-APACHE` and
+`LICENSE-MIT` (cargo packages only what is inside the folder).
 
 ## 10. Publish the GitHub release
 
