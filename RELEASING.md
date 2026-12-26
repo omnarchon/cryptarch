@@ -7,6 +7,7 @@ undone, so each of those steps is run by the maintainer, by hand, on purpose.
 | Where | Name | State (checked 25 Dec 2026) |
 |---|---|---|
 | crates.io | `cryptarch` | published: `0.1.0-alpha`, `0.1.0-alpha.1` and `0.1.0-alpha.2` (25 Dec 2026) |
+| crates.io | `cryptarch-groups` | published: `0.1.0-alpha.2` (26 Dec 2026, by hand: the first version of a crate cannot use trusted publishing). Rust only: not in the npm, Maven or Swift packages |
 | npm | `@omnarchon/cryptarch` | published: `0.1.0-alpha`, `0.1.0-alpha.1` and `0.1.0-alpha.2` (tag `alpha` points at the newer one, `latest` at a placeholder). Plain `cryptarch` belongs to an unrelated package, so the package is scoped |
 | GitHub release | `omnarchon/cryptarch` | published: `v0.1.0-alpha`, `v0.1.0-alpha.1` and `v0.1.0-alpha.2` (pre-releases) |
 | Swift package | this repository, tag `v0.1.0-alpha.2` | published (step 8) |
@@ -104,9 +105,9 @@ By hand (without the workflow), with a token you made yourself and typed only in
 (`read -rs CARGO_REGISTRY_TOKEN && export CARGO_REGISTRY_TOKEN`): `cargo publish --locked` from a clean
 checkout of the tag, and `npm publish <the .tgz from the release> --access public --tag alpha`.
 
-The core crate goes out through the workflow. `cryptarch-groups` is publishable (see "Publishing `cryptarch-groups`"
-below); its first version is published by hand, because crates.io cannot set up trusted publishing for a crate that
-does not exist yet. `cryptarch-kt` is still `publish = false`. docs.rs builds the documentation with all features
+The core crate goes out through the workflow. `cryptarch-groups` is published too (see "Publishing `cryptarch-groups`"
+below): its first version went out by hand, because crates.io cannot set up trusted publishing for a crate that
+did not exist yet, and later versions use the workflow's `groups` job. `cryptarch-kt` is still `publish = false`. docs.rs builds the documentation with all features
 (see `[package.metadata.docs.rs]`).
 
 ## 8. Swift package (Mac only)
@@ -216,11 +217,19 @@ cargo publish --locked
 unset CARGO_REGISTRY_TOKEN        # then delete the token on crates.io
 ```
 
-The tag `cryptarch-groups-v<version>` marks the commit a groups version came from (the Release workflow only
-reacts to `v*` tags, so it does not start). **After it is published:** on crates.io, `cryptarch-groups`,
-Settings, Trusted Publishing: owner `omnarchon`, repository `cryptarch`, workflow `publish-registries.yml`,
-environment `crates-io`, then extend that workflow with a job for `groups/` and run later versions through it.
-Needs Rust 1.91, so its CI job (`groups (1.91)`) is the one to watch.
+`0.1.0-alpha.2` was published this way on 26 Dec 2026 (the tag `cryptarch-groups-v0.1.0-alpha.2`, commit `6cef6ae`).
+
+**Later versions**, through the workflow. One-time set-up: on crates.io, `cryptarch-groups`, Settings, Trusted
+Publishing: owner `omnarchon`, repository `cryptarch`, workflow `publish-registries.yml`, environment `crates-io`.
+Then bump `version` in `groups/Cargo.toml`, merge, tag the merge commit `cryptarch-groups-v<version>` (annotated; the
+Release workflow only reacts to `v*` tags, so it does not start), and run *Publish to crates.io and npm* from `main`
+with `which` = `groups` and `tag` = that tag.
+
+The `groups` job is weaker than the `crates` job, and says so: the Release workflow does not build `cryptarch-groups`,
+so there is no earlier build to compare with. It refuses unless the tag is on `main`, its version matches
+`groups/Cargo.toml`, and the CI jobs `groups (stable)` and `groups (1.91)` passed on the tagged commit; then it packages
+and publishes that commit itself. It has not been run yet: the first run is its test. Needs Rust 1.91, so the
+`groups (1.91)` job is the one to watch.
 
 ## Publishing `cryptarch-kt` (not decided yet)
 

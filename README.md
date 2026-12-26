@@ -134,7 +134,8 @@ redacted `Debug`.
 
 ## Use it from your language
 
-**Published so far (version `0.1.0-alpha.2`):** the Rust crate on [crates.io](https://crates.io/crates/cryptarch), the
+**Published so far (version `0.1.0-alpha.2`):** the Rust crate on [crates.io](https://crates.io/crates/cryptarch) (and, separately, the
+alpha group-chat crate [`cryptarch-groups`](https://crates.io/crates/cryptarch-groups): Rust only, not in the packages below), the
 JavaScript package on [npm](https://www.npmjs.com/package/@omnarchon/cryptarch), the Swift package (Swift Package
 Manager, from this repository), the Android library on
 [Maven Central](https://central.sonatype.com/artifact/io.github.omnarchon/cryptarch-android), and a Linux x86-64 C library on the

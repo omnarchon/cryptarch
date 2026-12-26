@@ -4,9 +4,12 @@ name: Publish to crates.io and npm
 # long-lived token anywhere: each registry trusts this workflow file (and its GitHub
 # environment) through "trusted publishing" (OpenID Connect). Manual only.
 #
-# Both jobs publish the files the Release workflow built for the tag, not a fresh
-# build: they take them from that run's artifacts and refuse to go on unless the file
+# The crates and npm jobs publish the files the Release workflow built for the tag, not a
+# fresh build: they take them from that run's artifacts and refuse to go on unless the file
 # matches its build attestation (npm) or the freshly packaged crate is byte-identical (crates.io).
+# The groups job is weaker, and says so: the Release workflow does not build cryptarch-groups,
+# so there is no earlier build to compare with. It packages the tagged commit itself, and
+# refuses unless that commit is on main and passed the groups CI jobs.
 #
 # Publishing is irreversible (a version can be yanked or deprecated, never deleted).
 # Set-up, once, by the maintainer (RELEASING.md, steps 6 and 7):
@@ -15,20 +18,22 @@ name: Publish to crates.io and npm
 #   npm:       package @omnarchon/cryptarch, Settings, Trusted Publisher: GitHub Actions,
 #              owner omnarchon, repository cryptarch, workflow publish-registries.yml,
 #              environment npm.
+#   crates.io: crate "cryptarch-groups", the same settings (its first version was published by
+#              hand, because a crate must exist before it can have a trusted publisher).
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to publish, for example v0.1.0-alpha.2"
+        description: "Tag to publish: v0.1.0-alpha.2 for crates or npm, cryptarch-groups-v0.1.0-alpha.3 for groups"
         required: true
         type: string
       which:
-        description: "What to publish"
+        description: "What to publish (both = cryptarch on crates.io and npm; groups = cryptarch-groups)"
         required: true
         type: choice
         default: both
-        options: [both, crates, npm]
+        options: [both, crates, npm, groups]
 
 permissions:
   contents: read
@@ -39,7 +44,7 @@ concurrency:
 
 jobs:
   crates:
-    if: inputs.which != 'npm'
+    if: inputs.which == 'both' || inputs.which == 'crates'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: crates-io
@@ -91,8 +96,59 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: cargo publish --locked
 
+  groups:
+    if: inputs.which == 'groups'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: crates-io
+    permissions:
+      contents: read
+      checks: read
+      id-token: write    # the OIDC token crates.io exchanges for a short-lived publish token
+    env:
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Only from main, and a cryptarch-groups version tag
+        run: |
+          set -eu
+          [ "$GITHUB_REF" = "refs/heads/main" ] || { echo "::error::run this workflow from main, not $GITHUB_REF"; exit 1; }
+          printf '%s' "$TAG" | grep -Eq '^cryptarch-groups-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' \
+            || { echo "::error::not a cryptarch-groups tag: $TAG"; exit 1; }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tag must be on main, match the crate version, and have passed the groups CI jobs
+        run: |
+          set -eu
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor HEAD FETCH_HEAD || { echo "::error::$TAG is not a commit on main"; exit 1; }
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' groups/Cargo.toml | head -1)
+          [ "cryptarch-groups-v$version" = "$TAG" ] || { echo "::error::groups/Cargo.toml says $version, the tag is $TAG"; exit 1; }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          sha=$(git rev-parse HEAD)
+          for job in "groups (stable)" "groups (1.91)"; do
+            c=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?per_page=100" --jq "[.check_runs[] | select(.name == \"$job\")] | map(.conclusion) | join(\",\")")
+            echo "$job on $sha: ${c:-none}"
+            [ "$c" = "success" ] || { echo "::error::the CI job '$job' did not pass on $sha (got: ${c:-none})"; exit 1; }
+          done
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with: { toolchain: stable }
+      - name: Package the crate (a dry run of exactly what is published)
+        working-directory: groups
+        run: cargo package --locked
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+      - name: Publish to crates.io
+        working-directory: groups
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --locked
+
   npm:
-    if: inputs.which != 'crates'
+    if: inputs.which == 'both' || inputs.which == 'npm'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: npm
