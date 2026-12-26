@@ -104,9 +104,10 @@ By hand (without the workflow), with a token you made yourself and typed only in
 (`read -rs CARGO_REGISTRY_TOKEN && export CARGO_REGISTRY_TOKEN`): `cargo publish --locked` from a clean
 checkout of the tag, and `npm publish <the .tgz from the release> --access public --tag alpha`.
 
-Only the core crate goes to crates.io now: `cryptarch-kt` and `cryptarch-groups` are
-`publish = false` until their dependency on the core crate has a version number instead of
-a path. docs.rs builds the documentation with all features (see `[package.metadata.docs.rs]`).
+The core crate goes out through the workflow. `cryptarch-groups` is publishable (see "Publishing `cryptarch-groups`"
+below); its first version is published by hand, because crates.io cannot set up trusted publishing for a crate that
+does not exist yet. `cryptarch-kt` is still `publish = false`. docs.rs builds the documentation with all features
+(see `[package.metadata.docs.rs]`).
 
 ## 8. Swift package (Mac only)
 
@@ -196,20 +197,36 @@ NDK 28 or newer (an older NDK builds the 64-bit libraries without 16 KB alignmen
 run `./android/build-aar.sh`, then in `bindings/android`:
 `gradle --no-daemon -PVERSION_NAME=<version> :cryptarch:publishToMavenCentral`.
 
-## Publishing `cryptarch-kt` and `cryptarch-groups` (not decided yet)
+## Publishing `cryptarch-groups`
 
-Both are `publish = false` on purpose. Before removing that line, decide:
+Decided: it is published as an alpha. Its README says what an alpha user accepts: the draft cipher suites'
+code points are provisional, so groups made by one release may not interoperate with another (SPEC §28.2), and
+nothing is audited.
 
-* **`cryptarch-groups`:** its README says the draft MLS cipher suites' code points are provisional, so
-  the crate is not published. Publish only once that is no longer true, or reword the README to say
-  what an alpha user is accepting.
-* **`cryptarch-kt`:** its wire format (version 3) is a prototype (SPEC §27.10). An alpha is fine if
-  the README keeps saying so.
+**First version, by hand** (crates.io cannot set up trusted publishing before the crate exists). Make a token at
+<https://crates.io/settings/tokens> with only the `publish-new` scope, restricted to the crate name
+`cryptarch-groups`, expiring in a day, and type it into your own terminal only:
 
-When decided: remove `publish = false`, publish from a clean checkout after the core crate is
-on crates.io (`cargo package` first: it builds each crate against the published core), in this order,
-from each crate's own folder: `cryptarch-kt`, then `cryptarch-groups`. Each folder carries its own copy
-of `LICENSE-APACHE` and `LICENSE-MIT` (cargo packages only what is inside the folder).
+```sh
+git clone --branch cryptarch-groups-v0.1.0-alpha.2 https://github.com/omnarchon/cryptarch ~/cryptarch-groups-publish
+cd ~/cryptarch-groups-publish/groups
+read -rs CARGO_REGISTRY_TOKEN && export CARGO_REGISTRY_TOKEN
+cargo publish --dry-run --locked
+cargo publish --locked
+unset CARGO_REGISTRY_TOKEN        # then delete the token on crates.io
+```
+
+The tag `cryptarch-groups-v<version>` marks the commit a groups version came from (the Release workflow only
+reacts to `v*` tags, so it does not start). **After it is published:** on crates.io, `cryptarch-groups`,
+Settings, Trusted Publishing: owner `omnarchon`, repository `cryptarch`, workflow `publish-registries.yml`,
+environment `crates-io`, then extend that workflow with a job for `groups/` and run later versions through it.
+Needs Rust 1.91, so its CI job (`groups (1.91)`) is the one to watch.
+
+## Publishing `cryptarch-kt` (not decided yet)
+
+`publish = false`. It is key transparency (not Kotlin), a verifier for a log server that does not exist, with a
+prototype wire format (SPEC §27.10) and no review. Publish it when someone builds on it or the format is frozen.
+When decided: remove `publish = false`, run `cargo package` from `kt/`, and publish by hand the first time.
 
 ## 10. Publish the GitHub release
 

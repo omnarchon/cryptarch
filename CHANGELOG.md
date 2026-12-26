@@ -6,6 +6,8 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+- `cryptarch-groups` is publishable (alpha). Its README now says what an alpha user accepts: provisional draft cipher suite code points, no audit, no server, not in the bindings.
+
 - CI: the Swift job runs on an Intel macOS image, because the arm64 pool never gave it a machine (it was cancelled on every run).
 
 - Android: instrumented tests run the library on emulators in CI (API 30, and API 35 with 16 KB pages).
